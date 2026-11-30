@@ -151,20 +151,24 @@ INPUT_PATH_ARGUMENTS = frozenset(
         "response_sampling_covariance",
         "root_source",
         "seqin",
+        "constraint",
         "species_list",
         "species_map_tsv",
         "species_name_tsv",
+        "verified_images_tsv",
         "species_tree",
         "species_traits",
         "support_source",
         "table",
         "taxid_tsv",
         "tip_image_manifest",
+        "panel_table",
         "tip_likelihoods",
         "trait",
         "transition_graph",
         "tree",
         "tree_ensemble",
+        "vertlife_file",
         "weight_tsv",
         "densitree_trees",
     )
@@ -365,7 +369,9 @@ def _skip_declared_input_argument(args, argument):
         or getattr(args, "document", None)
         or (
             getattr(args, "command", None) == "draw"
-            and getattr(args, "comparison", None)
+            and (
+                getattr(args, "comparison", None) or getattr(args, "panel_table", None)
+            )
         )
     ):
         return True
@@ -396,8 +402,34 @@ def _declared_input_path_candidates(args):
     return candidates
 
 
+def _verified_image_input_paths(args):
+    path = getattr(args, "verified_images_tsv", None)
+    if (
+        getattr(args, "command", None) != "image"
+        or not path
+        or not os.path.isfile(path)
+    ):
+        return []
+    from nwkit.image_workflow import read_verified_rows
+
+    directory = os.path.dirname(os.path.realpath(path))
+    return [
+        ("verified_images_tsv:asset", os.path.join(directory, row["local_path"]))
+        for row in read_verified_rows(path)
+        if row.get("local_path")
+    ]
+
+
 def _input_path_candidates(args):
     candidates = _declared_input_path_candidates(args)
+    candidates.extend(_verified_image_input_paths(args))
+    if getattr(args, "command", None) == "draw" and getattr(args, "panel_table", None):
+        from nwkit.draw_panels import read_panel_table
+
+        candidates.extend(
+            ("panel_table:infile", str(path))
+            for _, path in read_panel_table(args.panel_table)
+        )
     if getattr(args, "command", None) == "draw" and getattr(args, "comparison", None):
         from nwkit.reconciliation_view import read_comparison
 
@@ -407,13 +439,19 @@ def _input_path_candidates(args):
         )
 
     if (
-        getattr(args, "command", None) == "mcmctree"
+        getattr(args, "command", None) in {"mcmctree-tree", "mcmctree"}
         and getattr(args, "angiocal", "no") == "v1.0"
         and not getattr(args, "angiocal_file", None)
     ):
         from nwkit.angiocal import angiocal_input_path
 
         candidates.append(("angiocal_cache", str(angiocal_input_path(args))))
+    if getattr(args, "vertlife_dataset", None) is not None and not getattr(
+        args, "vertlife_file", None
+    ):
+        from nwkit.vertlife import vertlife_input_path
+
+        candidates.append(("vertlife_cache", str(vertlife_input_path(args))))
     if getattr(args, "radte_prefix", None):
         from nwkit.result_plot_data import radte_plot_protected_paths
 
@@ -790,6 +828,7 @@ def _external_context(args):
         "species_parser",
         "species_regex",
         "species_map_tsv",
+        "vertlife_dataset",
     )
     return {
         key: _json_value(getattr(args, key))
@@ -986,11 +1025,23 @@ def validate_command_path_roles(args):
         # Regression already validates its raw, precomputed and bundle paths.
         # Keep its established input-overwrite diagnostics at the CLI boundary.
         return
-    if args.command == "mcmctree" and getattr(args, "angiocal", "no") == "v1.0":
+    if (
+        args.command in {"mcmctree-tree", "mcmctree"}
+        and getattr(args, "angiocal", "no") == "v1.0"
+    ):
         from nwkit.angiocal import angiocal_protected_paths
 
         validate_outputs_do_not_replace_inputs(
             angiocal_protected_paths(args),
+            _audit_collision_candidates(args, getattr(args, "audit", None)),
+        )
+    if getattr(args, "vertlife_dataset", None) is not None and not getattr(
+        args, "vertlife_file", None
+    ):
+        from nwkit.vertlife import vertlife_cache_lock_paths
+
+        validate_outputs_do_not_replace_inputs(
+            vertlife_cache_lock_paths(args),
             _audit_collision_candidates(args, getattr(args, "audit", None)),
         )
     inputs = _input_path_candidates(args)
@@ -1105,6 +1156,11 @@ def _runtime_input_file_records(args):
     if angiocal_source:
         return _input_file_records(
             args, input_candidates=[("angiocal_cache", angiocal_source)]
+        )
+    vertlife_source = getattr(args, "_nwkit_vertlife_cache", None)
+    if vertlife_source:
+        return _input_file_records(
+            args, input_candidates=[("vertlife_cache", vertlife_source)]
         )
     if getattr(args, "command", None) != "draw":
         return []

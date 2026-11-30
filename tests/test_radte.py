@@ -12,10 +12,12 @@ from nwkit.cli import main, parser
 from nwkit.radte import dated_newick, radte_paths, result_tables
 from nwkit.radte_inputs import build_chronology, read_inputs
 from nwkit.radte_model import (
+    DatingOptimizationError,
     DatingProblem,
     fit_dates,
     laplace_intervals,
     rate_precision,
+    solve_problem,
 )
 from nwkit.radte_uncertainty import bootstrap_intervals, profile_intervals
 from nwkit.reconcile import build_reconciliation_table
@@ -128,6 +130,27 @@ def test_clock_gradient_and_covariance_match_dense_gaussian(rho):
             )
 
 
+@pytest.mark.parametrize("rho", [0, 0.4, 0.95])
+def test_root_rate_marginalization_matches_dense_covariance(rho):
+    c = small_chronology(gene_text="(A_1:0.1,(B_1:0.2,(B_2:0.3,B_3:0.4)D:0.1)S:0.1)R;")
+    precision, _ = rate_precision(c, rho)
+    problem = DatingProblem(c, rho=rho, omit_root_observations=True)
+    observed = [i for i, edge in enumerate(c.edges) if edge.up is not c.gene]
+    covariance = np.linalg.inv(precision.toarray())[np.ix_(observed, observed)]
+    np.testing.assert_array_equal(problem.observation_indices, observed)
+    np.testing.assert_allclose(
+        problem.precision.toarray(), np.linalg.inv(covariance), atol=1e-12
+    )
+    assert problem.logdet == pytest.approx(np.linalg.slogdet(covariance)[1], abs=1e-12)
+    x = problem.initial_parameters()
+    _, analytic = problem.value_gradient(x)
+    step = 1e-5 * np.eye(len(x))
+    numeric = np.array(
+        [(problem.value(x + dx) - problem.value(x - dx)) / 2e-5 for dx in step]
+    )
+    np.testing.assert_allclose(analytic, numeric, atol=1e-6)
+
+
 def test_shared_interval_is_one_variable_and_duplications_track_species_age(tmp_path):
     bounds = tmp_path / "bounds.tsv"
     bounds.write_text("node\tage_min\tage_max\nAB\t8\t12\n")
@@ -186,10 +209,31 @@ def test_bootstrap_reproducible_and_does_not_change_inputs():
     fit, problem = fit_dates(c)
     bootstrap_intervals(fit, problem, replicates=20, seed=6)
     first = fit.samples.copy()
-    bootstrap_intervals(fit, problem, replicates=20, seed=6)
+    bootstrap_intervals(fit, problem, replicates=20, seed=6, workers=2)
     np.testing.assert_array_equal(first, fit.samples)
     assert [n.dist for n in c.edges] == original
     assert fit.interval_status == "conditional-parametric-rate-bootstrap"
+
+
+def test_parallel_sequence_bootstrap_matches_serial():
+    from nwkit.radte_sequence import SequenceLikelihood
+
+    chronology = small_chronology(max_age=100)
+    rng = np.random.default_rng(90)
+    matrix = np.tile(rng.integers(0, 4, size=480), (4, 1))
+    for row in matrix:
+        changed = rng.choice(row.size, 68, replace=False)
+        row[changed] = rng.integers(0, 4, size=len(changed))
+    likelihood = SequenceLikelihood(
+        chronology, None, model="hky", matrix=(1 << matrix).astype(np.uint32)
+    )
+    fit, problem = fit_dates(chronology, likelihood=likelihood, rate_sd=0.4, starts=1)
+    options = dict(replicates=40, rate_sd=0.4, starts=2, seed=33)
+    bootstrap_intervals(fit, problem, **options)
+    samples = fit.samples.copy()
+    bootstrap_intervals(fit, problem, workers=2, **options)
+    np.testing.assert_array_equal(fit.samples, samples)
+    assert fit.interval_status == "site-bootstrap"
 
 
 @pytest.mark.parametrize(
@@ -425,6 +469,74 @@ def test_no_successful_optimizer_attempt_is_an_error(monkeypatch):
         fit_dates(small_chronology(), starts=1)
 
 
+@pytest.mark.parametrize(
+    ("objective", "reason"),
+    [(1.0, "chronology constraints violated"), (np.inf, "non-finite objective")],
+)
+def test_successful_optimizer_reports_why_candidate_was_rejected(
+    monkeypatch, objective, reason
+):
+    from scipy.optimize import OptimizeResult
+
+    chronology = small_chronology()
+    monkeypatch.setattr(
+        "nwkit.radte_model.minimize",
+        lambda *a, **kw: OptimizeResult(
+            success=True,
+            x=np.array([1.0]),
+            fun=objective,
+            nit=1,
+            message="Optimization terminated successfully",
+        ),
+    )
+    with pytest.raises(ValueError, match=reason):
+        fit_dates(chronology, starts=1)
+
+
+def test_duplication_fit_respects_duration_at_fixed_species_boundary():
+    species = Tree("(((A:2,B:2)AB:2,C:4)ABC:4,(D:4,E:4)DE:4)ROOT;", parser=1)
+    gene = Tree(
+        "((((A_1:0.07732,A_2:0.00030)dupA:0.00276,C_1:0.01965)abc:0.00002,"
+        "(B_1:2.0194,B_2:0.84652)dupB:0.00007)x:0.00023,"
+        "((D_1:0.0181,D_2:0.01418)dupD:1.85745,E_1:0.54255)de:0.00055)g;",
+        parser=1,
+    )
+    events = build_reconciliation_table(
+        gene, species, {node.name: node.name.split("_")[0] for node in gene.leaves()}
+    )
+    chronology = build_chronology(gene, species, events)
+    fit, problem = fit_dates(chronology, starts=1)
+    durations = problem.constraints @ fit.ages
+    assert durations.min() >= chronology.min_duration
+    ages = result_tables(chronology, fit)["nodes"].set_index("gene_name").estimated_age
+    assert ages["dupB"] == pytest.approx(2 - chronology.scale * chronology.min_duration)
+    assert fit.objective == pytest.approx(79.11029667)
+
+
+def test_age_bounds_can_pin_the_last_free_coordinate():
+    species = Tree("((A:2,B:2)AB:2,C:4)ABC;", parser=1)
+    gene = Tree("((A_1:1,A_2:1)D:1,C_1:2)R;", parser=1)
+    events = build_reconciliation_table(
+        gene, species, {node.name: node.name.split("_")[0] for node in gene.leaves()}
+    )
+    chronology = build_chronology(gene, species, events)
+    # The calibration upper limit coincides with the supplied lower limit.
+    lower = chronology.lower.copy()
+    lower[chronology.upper > lower] = 0.25
+    chronology = replace(chronology, lower=lower, min_duration=0.25)
+    fit, problem = fit_dates(chronology, starts=1)
+    assert fit.ages[problem.free].tolist() == [0.25]
+    assert (problem.constraints @ fit.ages).min() == chronology.min_duration
+
+
+def test_fixed_age_fit_rejects_zero_duration():
+    chronology = small_chronology()
+    ages = chronology.lower.copy()
+    problem = DatingProblem(replace(chronology, lower=ages, upper=ages))
+    with pytest.raises(DatingOptimizationError, match="fixed ages violate chronology"):
+        solve_problem(problem)
+
+
 def test_scale_invariance_of_time_and_substitution_units():
     c = small_chronology()
     before, _ = fit_dates(c)
@@ -512,3 +624,16 @@ def test_profile_retains_calibration_limited_endpoint():
     assert fit.interval_status == "conditional-profile-calibration-limited"
     assert fit.interval_upper[group] == problem.chronology.upper[group]
     assert fit.interval_lower[group] < fit.ages[group]
+
+
+def test_profile_domain_retains_minimum_age_gap_at_calibration():
+    species = Tree("((A:2,B:2)AB:2,C:4)ABC;", parser=1)
+    gene = Tree("((A_1:1,A_2:1)D:0.01,C_1:2)R;", parser=1)
+    events = build_reconciliation_table(
+        gene, species, {node.name: node.name.split("_")[0] for node in gene.leaves()}
+    )
+    chronology = build_chronology(gene, species, events)
+    fit, problem = fit_dates(chronology, rate_sd=0.4)
+    profile_intervals(fit, problem)
+    assert fit.interval_status == "conditional-profile-calibration-limited"
+    assert fit.interval_upper[problem.free[0]] == 0.5 - chronology.min_duration

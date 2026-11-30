@@ -32,6 +32,12 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
             "Optional branch_id,regime TSV covering all non-root input branches.",
         ),
         (
+            "fixed-events-tsv",
+            None,
+            str,
+            "Condition on fixed branch_id,retention,event_fraction,multiplicity rows; scan other branches.",
+        ),
+        (
             "candidate-branches",
             None,
             str,
@@ -68,6 +74,36 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
             "Null bootstrap datasets (default 0: exploratory scan with no p-values).",
         ),
         ("seed", 1, int, "Nonnegative seed for local simulation RNG (default 1)."),
+        (
+            "scan-workers",
+            1,
+            int,
+            "Concurrent WGD-position and branch-burst fits before calibration; use one BLAS thread per worker (default 1).",
+        ),
+        (
+            "bootstrap-workers",
+            1,
+            int,
+            "Concurrent null refits; use one BLAS thread per worker (default 1).",
+        ),
+        (
+            "fit-checkpoint",
+            None,
+            str,
+            "Resume the converged background and completed position and burst fits.",
+        ),
+        (
+            "bootstrap-checkpoint",
+            None,
+            str,
+            "Save completed null refits and resume with identical settings except for an optional larger draw target.",
+        ),
+        (
+            "background-adequacy-draws",
+            0,
+            int,
+            "Optional fitted-background adequacy simulations (0 or at least 4); requires --model-out.",
+        ),
         (
             "alpha",
             0.05,
@@ -109,6 +145,12 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
         choices=["homogeneous", "terminal-internal"],
         default="terminal-internal",
         help="Background rate groups (default terminal-internal); explicit rate-group TSV overrides this.",
+    )
+    parser.add_argument(
+        "--background-only",
+        "--background_only",
+        action="store_true",
+        help="Fit only the background and save it to --fit-checkpoint.",
     )
     parser.set_defaults(handler=_command_wgd_count)
 

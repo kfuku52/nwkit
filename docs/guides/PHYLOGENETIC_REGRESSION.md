@@ -628,6 +628,8 @@ The low-level `contrast` command supports `brownian`, `lambda`, `ou`, `kappa`,
 parameterized model. NWKIT calculates PICs on the exactly equivalent
 transformed tree and records the model, parameter, and branch-length mode in
 each output row. `delta` and contrast-based `ou` require an ultrametric tree.
+Their variance transforms use the original edge length so that short positive
+branches survive rounding in root-to-node depths.
 An arbitrary `custom` tip covariance is not accepted here because it need not
 factor into independent local tree contrasts; use it only in conventional
 tip-level PGLS.
@@ -875,6 +877,13 @@ bootstrap is a plug-in approximation, not the GLMM null-bootstrap test. `--boots
 with fewer than 20 unique species events and fits at a variance boundary are
 flagged. Conditional event deviations and lineage slopes can be written with
 `--random-effects-out`.
+
+`--bootstrap-workers 4` fits bootstrap replicates with four processes. The
+default is one worker. Ordinary and reconciled regression retain the same draws,
+retry rules and reduction order for a fixed seed. Each null-bootstrap replicate
+refits both hypotheses in the same worker. Use one BLAS thread per worker
+(for example `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`) and reserve memory
+for each fit.
 
 `--inference studentized-bootstrap` is an opt-in Gaussian coefficient method.
 Each draw refits the covariance and computes the selected coefficient and its

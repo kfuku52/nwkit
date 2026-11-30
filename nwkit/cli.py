@@ -1,6 +1,7 @@
 import argparse
 import math
 import sys
+from pathlib import Path
 
 from nwkit import __version__
 from nwkit.asr_models import model_names
@@ -241,6 +242,20 @@ p_download.add_argument(
     dest="refresh_taxonomy_cache",
     action="store_true",
     help="Force a checksum check and rebuild the ETE4 taxonomy cache when NCBI has a newer archive.",
+)
+
+p_vertlife = NwkitArgumentParser(add_help=False)
+p_vertlife.add_argument(
+    "--vertlife-dataset",
+    "--vertlife_dataset",
+    metavar="ID",
+    help="Use the specified VertLife reference. Supported: amphibians-2018-consensus.",
+)
+p_vertlife.add_argument(
+    "--vertlife-file",
+    "--vertlife_file",
+    metavar="PATH",
+    help="Use a local checksum-verified copy of the selected VertLife reference.",
 )
 
 p_tree_input = NwkitArgumentParser(add_help=False, parents=[p_audit])
@@ -1482,7 +1497,7 @@ def command_constrain(args):
 pconstrain = subparsers.add_parser(
     "constrain",
     help="Generate a species-tree-like Newick file for topological constraint",
-    parents=[p_parent, p_download, p_species],
+    parents=[p_parent, p_download, p_species, p_vertlife],
 )
 pconstrain.add_argument(
     "--species-list",
@@ -1514,19 +1529,33 @@ pconstrain.add_argument(
 )
 pconstrain.add_argument(
     "--backbone",
-    metavar="ncbi|ncbi_apgiv|ncbi_apgv|ncbi_user|user",
+    metavar="ncbi|ncbi_apgiv|ncbi_apgv|ncbi_user|user|vertlife",
     default="ncbi",
     type=str,
     required=False,
     action="store",
-    choices=["ncbi", "ncbi_apgiv", "ncbi_apgv", "ncbi_user", "user"],
+    choices=["ncbi", "ncbi_apgiv", "ncbi_apgv", "ncbi_user", "user", "vertlife"],
     help="default=%(default)s: The backbone for tree constraint. "
-    '--infile is not required except for "user". '
+    '--infile is required for "user" and "ncbi_user". '
     "ncbi: Infer NCBI Taxonomy ID from species name, and generate a tree based on the ranks. "
     "ncbi_apgiv: Infer NCBI Taxonomy ID from species name, and match it with the order-level angiosperm phylogeny in APG IV (https://doi.org/10.1111/boj.12385). "
     "ncbi_apgv: Infer NCBI Taxonomy ID from species name, and match it with the APG V angiosperm backbone (66 orders plus Huaceae and Columelliaceae; https://doi.org/10.1111/jse.70096). "
     "ncbi_user: Infer NCBI Taxonomy ID from species name, and match the ranks with the labels of the user-provided tree. "
-    "user: User-provided tree in --infile.",
+    "user: User-provided tree in --infile. "
+    "vertlife: Match species against the tree selected by --vertlife-dataset.",
+)
+pconstrain.add_argument(
+    "--branch-length",
+    "--branch_length",
+    choices=["none", "original"],
+    default="none",
+    help="default=none: Output topology only. With --backbone vertlife, "
+    "original preserves the reference's dated branch lengths in millions of years.",
+)
+pconstrain.add_argument(
+    "--report",
+    metavar="PATH",
+    help="Optional per-input TSV of matches, anchors, free taxa and backbone provenance.",
 )
 pconstrain.add_argument(
     "--rank",
@@ -1551,6 +1580,29 @@ pconstrain.add_argument(
     "The output file may be used as a species tree for phylogeny reconciliation. ",
 )
 pconstrain.set_defaults(handler=command_constrain)
+
+
+def command_check_constraint(args):
+    from nwkit.constraint_check import check_main
+
+    return check_main(args)
+
+
+pcheck = subparsers.add_parser(
+    "check-constraint",
+    parents=[p_parent],
+    help="Verify inferred tree tips and unrooted splits on the constrained subset",
+)
+pcheck.add_argument(
+    "--constraint", required=True, help="Partial or full constraint Newick"
+)
+pcheck.add_argument(
+    "--species-list",
+    "--species_list",
+    required=True,
+    help="All alignment tip IDs, one per line",
+)
+pcheck.set_defaults(handler=command_check_constraint)
 
 
 def command_collapse(args):
@@ -2305,6 +2357,14 @@ pdist.set_defaults(handler=command_dist)
 
 
 def command_draw(args):
+    if getattr(args, "panel_columns", None) is not None and not getattr(
+        args, "panel_table", None
+    ):
+        raise ValueError("--panel-columns requires --panel-table.")
+    if getattr(args, "panel_table", None):
+        from nwkit.draw_panels import draw_panels
+
+        return draw_panels(args)
     if (
         getattr(args, "document", None)
         or getattr(args, "comparison", None)
@@ -2344,6 +2404,19 @@ pdraw = subparsers.add_parser(
     "draw",
     help="Draw a phylogenetic tree with tip images, support, categorical properties, and node-probability annotations",
     parents=[p_tree_input, p_species, p_tip_table_policy],
+)
+pdraw.add_argument(
+    "--panel-table",
+    "--panel_table",
+    metavar="TSV",
+    help="Draw a grid from a TSV with title and infile columns. Tree paths are relative to the TSV. Drawing options apply to each panel.",
+)
+pdraw.add_argument(
+    "--panel-columns",
+    "--panel_columns",
+    type=int,
+    metavar="INT",
+    help="Number of columns in a panel grid (default 2).",
 )
 pdraw.add_argument(
     "-o",
@@ -2684,6 +2757,13 @@ pdraw.add_argument(
     default=None,
     type=str,
     help="default=None: Map a categorical Newick/NHX branch property to color.",
+)
+pdraw.add_argument(
+    "--branch-color-scope",
+    "--branch_color_scope",
+    choices=["branch", "clade"],
+    default="branch",
+    help="Colour the annotated incoming branch, or its entire clade. Nested annotations override inherited colours.",
 )
 pdraw.add_argument(
     "--branch-width-property",
@@ -3287,6 +3367,49 @@ pimage.add_argument(
     help="default=style-dependent: Comma-separated provider priority list. "
     "Supported sources are phylopic, bioicons, inaturalist, wikimedia, gbif, eol, idigbio, openverse, and ncbi. "
     "When ncbi appears after other providers, it is used as a lazy fallback because it may download the NCBI taxonomy image dump.",
+)
+pimage.add_argument(
+    "--verified-images-tsv",
+    "--verified_images_tsv",
+    metavar="PATH",
+    help="Use one verified image per listed leaf, with source, attribution, and license metadata.",
+)
+pimage.add_argument(
+    "--synonyms",
+    metavar="yes|no",
+    type=strtobool,
+    default=False,
+    help="Try unambiguous NCBI Taxonomy names for the same TaxID after direct searches fail.",
+)
+pimage.add_argument(
+    "--wikimedia-depicts",
+    "--wikimedia_depicts",
+    metavar="yes|no",
+    type=strtobool,
+    default=False,
+    help="Prefer Commons files with a structured depiction of the matching scientific name.",
+)
+pimage.add_argument(
+    "--first-available",
+    "--first_available",
+    metavar="yes|no",
+    type=strtobool,
+    default=False,
+    help="Stop after saving enough suitable images. Defer known fallback photos until other providers have been tried.",
+)
+pimage.add_argument(
+    "--resume",
+    metavar="yes|no",
+    type=strtobool,
+    default=False,
+    help="Checkpoint completed taxa and reuse their verified local images on a compatible run.",
+)
+pimage.add_argument(
+    "--provider-interval",
+    "--provider_interval",
+    metavar="SOURCE=SECONDS",
+    action="append",
+    help="Set minimum spacing between a provider's API requests across lookup workers. Repeat for different providers.",
 )
 pimage.add_argument(
     "--license-max",
@@ -4622,6 +4745,12 @@ pregress_inference.add_argument(
     help="default=%(default)s: Number of simulations for bootstrap inference.",
 )
 pregress_inference.add_argument(
+    "--bootstrap-workers",
+    type=int,
+    default=1,
+    help="Concurrent bootstrap refits (default: 1).",
+)
+pregress_inference.add_argument(
     "--seed",
     metavar="INT",
     default=1,
@@ -4922,9 +5051,10 @@ def command_mcmctree(args):
 
 
 pmcmctree = subparsers.add_parser(
-    "mcmctree",
-    help="Prepare MCMCtree calibrations or summarize its posterior node ages",
-    parents=[p_tree_input, p_download, p_species],
+    "mcmctree-tree",
+    aliases=["mcmctree"],
+    help="Prepare a calibrated tree or convert MCMCtree posterior ages to a tree",
+    parents=[p_tree_input, p_download, p_species, p_vertlife],
 )
 pmcmctree.add_argument(
     "-o",
@@ -4934,7 +5064,8 @@ pmcmctree.add_argument(
     type=str,
     required=False,
     action="store",
-    help='default=%(default)s: Output MCMCtree calibration tree or posterior dated NHX tree. Use "-" for STDOUT.',
+    help="default=%(default)s: Output MCMCtree calibration tree or posterior dated NHX tree. "
+    'With --vertlife-dataset, write the input tree alongside the age report. Use "-" for STDOUT.',
 )
 pmcmctree.add_argument(
     "--left-species",
@@ -5101,7 +5232,8 @@ pmcmctree.add_argument(
     "--report",
     metavar="PATH",
     default=None,
-    help="default=None: AngioCal TSV with each fossil's placement, bounds, references and exclusion reason.",
+    help="AngioCal fossil placement TSV, or required VertLife TSV with reference ages "
+    "for matching clades. VertLife ages are reported as estimates without assigning priors.",
 )
 pmcmctree.add_argument(
     "--higher-rank-search",
@@ -5179,6 +5311,63 @@ pmcmctree.add_argument(
     help="default=%(default)s: Keep every INT-th posterior row.",
 )
 pmcmctree.set_defaults(handler=command_mcmctree)
+
+
+def command_mcmctree_run(args):
+    from nwkit.mcmctree_runner import mcmctree_run_main
+
+    return mcmctree_run_main(args)
+
+
+pmcmctree_run = subparsers.add_parser(
+    "mcmctree-run",
+    help="Run four MCMCtree chains and extend them until convergence criteria are met",
+)
+pmcmctree_run.add_argument(
+    "-i",
+    "--control",
+    type=Path,
+    required=True,
+    help="Calibrated IQ2MC or upstream PAML control file for the initial run.",
+)
+pmcmctree_run.add_argument(
+    "--out-dir",
+    "--out_dir",
+    type=Path,
+    required=True,
+    help="Directory for the tree, summary, diagnostics and restart evidence.",
+)
+pmcmctree_run.add_argument(
+    "--run-store",
+    "--run_store",
+    type=Path,
+    help="Optional persistent directory for raw chains and checkpoint evidence (default: OUT_DIR/runs).",
+)
+pmcmctree_run.add_argument(
+    "--max-generations",
+    "--max_generations",
+    type=int,
+    help="Total generations per chain, including burn-in. Default: burn-in plus 64 times the initial sampling generations, within PAML's integer range.",
+)
+pmcmctree_run.add_argument(
+    "--burnin-percentages",
+    "--burnin_percentages",
+    default="",
+    help="Optional comma-separated percentages of total generations (e.g. 2.5,5,10,20,40). The smallest passing extra burn-in is confirmed at the next check.",
+)
+pmcmctree_run.add_argument(
+    "--jobs",
+    type=int,
+    default=4,
+    help="Worker budget for sampling and diagnostics (default: %(default)s). Sampling runs at most four chains.",
+)
+pmcmctree_run.add_argument(
+    "--seed",
+    type=int,
+    default=1729,
+    help="Base seed for independent chains and resumed segments (default: %(default)s).",
+)
+pmcmctree_run.set_defaults(handler=command_mcmctree_run)
 
 
 def command_monophyly(args):
@@ -5410,7 +5599,7 @@ def command_root(args):
 proot = subparsers.add_parser(
     "root",
     help="Place or transfer the tree root",
-    parents=[p_parent, p_download, p_species],
+    parents=[p_parent, p_download, p_species, p_vertlife],
 )
 proot.add_argument(
     "-i2",
@@ -5546,8 +5735,9 @@ proot.add_argument(
     help='default=%(default)s: Comma-separated taxonomy/tree sources used when --method "taxonomy" is selected. '
     "Each source is tried in order until rooting succeeds. When taxids are inferred from leaf labels, "
     "taxonomy queries are controlled by --species-parser/--species-regex/--species-map-tsv. "
-    "Repeated species labels are allowed for timetree/opentree only when their tips are monophyletic. "
-    "Supported sources: ncbi, timetree, opentree.",
+    "For timetree, opentree, and vertlife, repeated species labels require monophyletic tips. "
+    "Supported sources: ncbi, timetree, opentree, vertlife. "
+    "VertLife requires --vertlife-dataset.",
 )
 proot.add_argument(
     "--taxid-tsv",
@@ -6512,11 +6702,14 @@ parser_help.add_argument("command", help="command name which help is shown")
 parser_help.set_defaults(handler=command_help)
 
 
+DEPRECATED_COMMAND_ALIASES = {"mcmctree": "mcmctree-tree"}
+
+
 def _add_input_rooting_options():
     from nwkit.rooting_state import ROOTING_INPUT_OPTIONS
 
     for command, command_parser in subparsers.choices.items():
-        if command in {"table2nwk", "help"}:
+        if command in {"table2nwk", "help"} or command in DEPRECATED_COMMAND_ALIASES:
             continue
         input_names = {action.dest for action in command_parser._actions}
         if command == "regress":
@@ -6542,10 +6735,12 @@ def _add_input_rooting_options():
 
 def _add_output_rooting_options():
     for command, command_parser in subparsers.choices.items():
+        if command in DEPRECATED_COMMAND_ALIASES:
+            continue
         outputs = {action.dest for action in command_parser._actions}
         if not outputs.intersection(
             {"outformat", "tree_outformat", "tree_out"}
-        ) and command not in {"convert", "radte", "mcmctree"}:
+        ) and command not in {"convert", "radte", "mcmctree-tree"}:
             continue
         command_parser.add_argument(
             "--rooting-token",
@@ -6694,6 +6889,12 @@ def main(argv=None):
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(raw_argv)
     if hasattr(args, "handler"):
+        if args.command in DEPRECATED_COMMAND_ALIASES:
+            canonical = DEPRECATED_COMMAND_ALIASES[args.command]
+            sys.stderr.write(
+                f"Warning: command '{args.command}' is deprecated; use '{canonical}' instead.\n"
+            )
+            args.command = canonical
         try:
             if getattr(args, "audit", None) == "-":
                 raise ValueError("'--audit' requires a file path, not '-'.")

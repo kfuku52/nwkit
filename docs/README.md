@@ -10,11 +10,13 @@ project entry points and release metadata.
 User-facing command, data-format, model, and mathematical documentation lives
 in [`guides/`](guides/):
 
+- [Partial constraints and inferred-tree verification](guides/PARTIAL_CONSTRAINTS.md)
 - [All optimal reconciliation roots and loss exports](guides/RECONCILIATION_EXPORTS.md)
 - [ASR and ancestral-trait models](guides/ASR.md)
 - [AngioCal fossil minimum-age constraints](guides/ANGIOCAL.md)
 - [Bounded conditional MUL/MSC estimation](guides/MUL_MSC_FIT.md)
 - [CLI and TSV conventions](guides/CLI_TSV_CONVENTIONS.md)
+- [Collect and verify taxon images](guides/IMAGE.md)
 - [Conditional allopolyploid MUL/MSC prototype](guides/MUL_MSC.md)
 - [Discrete stochastic maps](guides/STOCHASTIC_MAPS.md)
 - [Disparity through time](guides/DTT.md)
@@ -31,9 +33,11 @@ in [`guides/`](guides/):
 - [SHIFT inference](guides/SHIFT.md)
 - [Targeted gene-tree search and GeneRax evaluation](guides/GENE_TREE_SEARCH.md)
 - [Tree format conversion](guides/CONVERT.md)
+- [VertLife topology, rooting, and divergence ages](guides/VERTLIFE.md)
 
 The complete guide list is available in the directory; filenames retain the
 historical names used by the CLI and examples.
+- [Adaptive MCMCtree runs](guides/MCMCTREE_RUN.md)
 
 ## Validation and research notes
 

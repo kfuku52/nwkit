@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -8,6 +9,29 @@ from nwkit.cli import main, parser
 from nwkit.shift_native_model import ShiftLayout, ShiftTree
 from nwkit.util import read_tree
 from tests.test_shift_native_model import TREE
+
+
+def test_native_effect_table_preserves_small_normalized_ages():
+    from nwkit.shift_native_fit import fit_native_layout
+    from nwkit.shift_native_model import ShiftData
+    from nwkit.shift_native_output import native_tables
+
+    tree = read_tree("((a:1e-170,b:1e-170):1,c:1);", "auto", True, quiet=True)
+    data = ShiftData.build(tree, np.array([[1.0], [2.0], [4.0]]), ["x"])
+    tip = data.tree.compiled.leaf_index_by_name["a"]
+    layout = ShiftLayout.build(data.tree, [data.tree.branch_ids[tip]])
+    result = fit_native_layout(
+        data,
+        ShiftLayout.build(data.tree),
+        alpha_height=0.0,
+        process_variance=1.0,
+        measurement_variance=0.1,
+    )
+    result["layout"] = layout
+    result["traits"][0]["scaled_regime_coefficients"] = [0.0, 1e130]
+    result["fits"][0] = replace(result["fits"][0], alpha_height=1e-170)
+    _, effects, _, _ = native_tables(data, result)
+    assert effects[0]["mean_effect"] == pytest.approx(1e-40, rel=1e-15, abs=0)
 
 
 @pytest.mark.parametrize("selection", ["native", "calibrated", "ic"])
@@ -428,3 +452,27 @@ def test_native_support_repeats_global_gate_with_distinct_seeds(
     assert len(seeds) == len(set(seeds)) == 3
     model = json.loads((tmp_path / "model.json").read_text())
     assert model["selection_support"]["replicates"] == 2
+
+
+def test_parallel_native_calibration_and_support_match_serial(native_inputs, tmp_path):
+    index = native_inputs.index("--regime-map")
+    del native_inputs[index : index + 2]
+    native_inputs.extend(
+        [
+            "--max-shifts",
+            "1",
+            "--calibration-replicates",
+            "3",
+            "--calibration-level",
+            "0.3",
+            "--bootstrap",
+            "2",
+        ]
+    )
+    main(native_inputs)
+    model_path = tmp_path / "model.json"
+    serial = json.loads(model_path.read_text())
+    main(native_inputs + ["--bootstrap-workers", "2"])
+    parallel = json.loads(model_path.read_text())
+    for field in ("selection_calibration", "selection_support", "shift_branch_ids"):
+        assert serial[field] == parallel[field]
