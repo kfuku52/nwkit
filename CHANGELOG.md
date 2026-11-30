@@ -4,6 +4,10 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## 0.47.10 (2026-11-30)
+
+- Dependabot dependency update (automated metadata).
+
 ## [0.47.9] - 2026-11-28
 
 - Accelerate WGD count likelihoods with blocked log-space transitions,
