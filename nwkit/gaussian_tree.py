@@ -537,6 +537,9 @@ def _fill_affine_covariance(covariance, requested, lca, factors, loadings, varia
         covariance[row, row] = variances[first]
         for column in range(row + 1, len(requested)):
             second = requested[column]
+            if first == second:
+                covariance[row, column] = covariance[column, row] = variances[first]
+                continue
             ancestor = lca.common_ancestor_indices(first, second)
             factor = float(factors[ancestor])
             value = float(loadings[first]) * float(loadings[second]) * factor

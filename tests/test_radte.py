@@ -434,7 +434,12 @@ def test_transaction_preserves_previous_generation_on_failure(tmp_path, monkeypa
     inputs = cli_inputs(tmp_path)
     prefix = str(tmp_path / "run")
     argv = ["radte", *inputs, "--reconcile", "lca", "--out-prefix", prefix]
-    main(argv)
+    audit = tmp_path / "audit.jsonl"
+    main([*argv, "--audit", str(audit)])
+    record = json.loads(audit.read_text())
+    expected = set(radte_paths(prefix).values())
+    assert {item["path"] for item in record["planned_outputs"]} == expected
+    assert {item["path"] for item in record["outputs"]} == expected
     old = {key: open(path, "rb").read() for key, path in radte_paths(prefix).items()}
     import nwkit.output_transaction as transactions
 

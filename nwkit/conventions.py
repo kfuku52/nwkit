@@ -51,6 +51,7 @@ STDIN_INPUT_DESTS = (
     "ks_tsv",
     "detection_tsv",
     "rate_groups_tsv",
+    "fixed_events_tsv",
     "table",
     "taxid_tsv",
     "weight_tsv",
@@ -60,6 +61,7 @@ STDIN_INPUT_DESTS = (
     "species_list",
     "reference",
     "reconciliation",
+    "response_contrasts",
     "predictor_contrasts",
     "expression",
     "gene_tree",
@@ -79,23 +81,24 @@ STDIN_INPUT_DESTS = (
 )
 
 
+def uses_primary_infile(args: Any) -> bool:
+    command = getattr(args, "command", None)
+    if command == "draw":
+        return not any(
+            getattr(args, name, None)
+            for name in ("radte_prefix", "document", "comparison", "panel_table")
+        )
+    if command == "constrain":
+        return getattr(args, "backbone", None) in {"user", "ncbi_user"}
+    return True
+
+
 def get_stdin_input_options(args: Any) -> list[tuple[str, str]]:
     options = [
-        (dest, "--{}".format(dest.replace("_", "-")))
+        (dest, "--" + dest.replace("_", "-"))
         for dest in STDIN_INPUT_DESTS
         if getattr(args, dest, None) == "-"
-        and not (
-            dest == "infile"
-            and (
-                getattr(args, "radte_prefix", None)
-                or getattr(args, "document", None)
-                or getattr(args, "panel_table", None)
-                or (
-                    getattr(args, "command", None) == "constrain"
-                    and getattr(args, "backbone", None) == "vertlife"
-                )
-            )
-        )
+        and (dest != "infile" or uses_primary_infile(args))
     ]
     options.extend(
         ("property_source", "--property-source")

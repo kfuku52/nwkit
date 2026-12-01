@@ -2,7 +2,6 @@
 
 import math
 from dataclasses import dataclass
-from io import StringIO
 from typing import Any, Callable
 
 import numpy as np
@@ -35,7 +34,7 @@ from nwkit.model_specs import (
     evolution_model_spec as evolution_model_spec,
 )
 from nwkit.sparse_laplace import SparseCovarianceModel
-from nwkit.util import read_input_text
+from nwkit.util import read_input_text, read_tsv_frame
 
 
 @dataclass(frozen=True)
@@ -484,28 +483,11 @@ def read_custom_covariance(path: str, leaf_names) -> np.ndarray:
     text = read_input_text(path)
     if text.strip() == "":
         raise ValueError("'--evolution-covariance' is empty.")
-    header = text.splitlines()[0].split("\t")
-    if not header or header[0] != "leaf_name":
+    dataframe = read_tsv_frame(text, dtype=str, option_name="'--evolution-covariance'")
+    if dataframe.columns[0] != "leaf_name":
         raise ValueError(
             "'--evolution-covariance' must be a wide TSV whose first column is 'leaf_name'."
         )
-    duplicated = sorted({name for name in header if header.count(name) > 1})
-    if duplicated:
-        raise ValueError(
-            "'--evolution-covariance' contains duplicated column(s): {}.".format(
-                ", ".join(duplicated)
-            )
-        )
-    try:
-        dataframe = pd.read_csv(
-            StringIO(text),
-            sep="\t",
-            dtype=str,
-            keep_default_na=False,
-            na_filter=False,
-        )
-    except Exception as exc:
-        raise ValueError("'--evolution-covariance' is not a valid TSV.") from exc
     if dataframe["leaf_name"].duplicated().any():
         raise ValueError("'--evolution-covariance' contains duplicated leaf_name rows.")
     dataframe = dataframe.set_index("leaf_name")

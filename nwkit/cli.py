@@ -6900,6 +6900,7 @@ def main(argv=None):
                 raise ValueError("'--audit' requires a file path, not '-'.")
             from nwkit.provenance import validate_command_path_roles
 
+            _validate_stdin_ownership(args)
             validate_command_path_roles(args)
 
             def invoke_handler(parsed_args):
@@ -6914,7 +6915,6 @@ def main(argv=None):
                         for option in raw_argv
                     )
                 _warn_deprecated_option_aliases(raw_argv, parsed_args.command)
-                _validate_stdin_ownership(parsed_args)
                 return parsed_args.handler(parsed_args)
 
             if getattr(args, "audit", None):
