@@ -251,10 +251,41 @@ def evaluate_candidates(
     timeout=3600,
     rounds=2,
 ):
+    records = read_alignment(alignment, mapping, subst_model=subst_model)
+    return _evaluate_records(
+        candidates,
+        species_tree,
+        mapping,
+        records,
+        workdir,
+        command=command,
+        subst_model=subst_model,
+        rec_model=rec_model,
+        root_policy=root_policy,
+        seed=seed,
+        timeout=timeout,
+        rounds=rounds,
+    )
+
+
+def _evaluate_records(
+    candidates,
+    species_tree,
+    mapping,
+    records,
+    workdir,
+    *,
+    command,
+    subst_model,
+    rec_model,
+    root_policy,
+    seed,
+    timeout,
+    rounds,
+):
     workdir = Path(workdir).resolve()
     # Never reuse a directory containing old scores or overwrite an input there.
     names = tuple(sorted(mapping))
-    records = read_alignment(alignment, names, subst_model=subst_model)
     if len(names) < 3:
         raise ValueError("GeneRax evaluation requires at least three gene tips.")
     if not subst_model or any(c.isspace() for c in subst_model):
@@ -281,7 +312,11 @@ def evaluate_candidates(
         raise ValueError("GeneRax family-file models cannot contain '#'.")
     workdir.mkdir(parents=True, exist_ok=False)
     aligned = workdir / "alignment.fasta"
-    aligned.write_text("".join(f">{n}\n{records[n]}\n" for n in names))
+    with aligned.open("w") as stream:
+        for name in names:
+            stream.write(f">{name}\n")
+            stream.write(records[name])
+            stream.write("\n")
     species = workdir / "species.nwk"
     species.write_text(tree_text(species_tree, declaration=False))
     mapfile = workdir / "mapping.tsv"
