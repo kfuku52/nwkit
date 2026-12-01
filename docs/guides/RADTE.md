@@ -504,10 +504,22 @@ The unmodified official IQ-TREE 3.1.4 validation also compares sibling codon
 branches near `8e-11` and `6e-11` with independent SciPy matrix-exponential
 pruning. The original run passed the IQ2MC text-export tolerances of `2e-5`
 absolute for NLL and `1e-5` relative plus `3e-4` absolute for the score.
-On macOS 27.0.1 ARM64 with the official 3.1.4 CLI, the tiny-branch NLL was
-`1574.15409235` against the SciPy 1.17.1 reference of `1574.154035500391`.
-This difference exceeds the NLL tolerance. The score passed, and both
-ordinary-length controls agreed in NLL to within `1e-9`.
+Replaying the same FASTA, Newick, frozen `GY{0.5,2}+FQ` model and seed directly
+with the official ARM64 3.1.4 CLI binaries gave the following negative log
+likelihoods. The CLI columns come directly from `CandidateSet.0` in the IQ-TREE
+checkpoint. Independent SciPy 1.17.1 matrix-exponential pruning agreed on both
+platforms at the precision shown.
+
+| Branch lengths | Linux ARM64 CLI | macOS 27.0.1 ARM64 CLI | SciPy reference |
+| --- | ---: | ---: | ---: |
+| Ordinary | 1320.67130570 | 1320.67130570 | 1320.67130570 |
+| Tiny sibling branches | 1574.15402982 | 1574.15409235 | 1574.15403550 |
+| Ordinary scaled by 1.02 | 1319.10190084 | 1319.10190084 | 1319.10190084 |
+
+The macOS tiny-branch NLL differs from the reference by `5.68e-5`, already in
+the external executable's output. The Linux difference is `5.68e-6`. The
+gradient passed its existing tolerance on both platforms. The regression case
+is `tests/test_radte_iqtree.py::test_official_cli_tiny_codon_branches_match_matrix_exponential`.
 
 ### Sequence initialization at a chronology boundary
 
