@@ -9,7 +9,8 @@ from queue import Empty
 from typing import Any
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import OptimizeResult, minimize
 
 from nwkit.wgd_count_model import CountLikelihood, MultiplicationEvent
 
@@ -75,6 +76,7 @@ def _objective_gradient(objective, parameters, bounds, *, step_factor=1.0):
         direction = 1 if parameters[column] + 2 * step <= high else -1
         central = low <= parameters[column] - step and parameters[column] + step <= high
         estimates = []
+        coarse_first_difference = None
         # Use the same stencil direction at both scales, including near bounds.
         for increment in (step, step / 2):
             first, second = parameters.copy(), parameters.copy()
@@ -88,9 +90,14 @@ def _objective_gradient(objective, parameters, bounds, *, step_factor=1.0):
                     value = np.asarray(objective(parameters))
                 first[column] += direction * increment
                 second[column] += direction * 2 * increment
-                difference = 4 * (np.asarray(objective(first)) - value) - (
+                first_difference = np.asarray(objective(first)) - value
+                second_difference = (
                     np.asarray(objective(second)) - value
+                    if coarse_first_difference is None
+                    else coarse_first_difference
                 )
+                difference = 4 * first_difference - second_difference
+                coarse_first_difference = first_difference
                 estimate = direction * np.sum(difference) / (2 * increment)
             estimates.append(estimate)
         gradient[column] = (4 * estimates[1] - estimates[0]) / 3
@@ -101,6 +108,53 @@ def _projected_gradient_norm(parameters, gradient, bounds):
     lower, upper = np.asarray(bounds).T
     return float(
         np.max(np.abs(parameters - np.clip(parameters - gradient, lower, upper)))
+    )
+
+
+def _free_curvature(objective, x, reference, free, steps):
+    """Differentiate family differences before summing, reusing axis evaluations."""
+    offsets = np.zeros((len(free), len(x)))
+    offsets[np.arange(len(free)), free] = steps
+    forward = [objective(x + offset) - reference for offset in offsets]
+    curvature = np.empty((len(free), len(free)))
+    for j, offset in enumerate(offsets):
+        backward = objective(x - offset) - reference
+        curvature[j, j] = np.sum(forward[j] + backward) / steps[j] ** 2
+        for k in range(j):
+            pair = objective(x + offset + offsets[k]) - reference
+            mixed = np.sum(pair - forward[j] - forward[k]) / (steps[j] * steps[k])
+            curvature[j, k] = curvature[k, j] = mixed
+    return curvature
+
+
+def _local_newton(objective, x, gradient, bounds, best_value):
+    """Propose one local correction on the free face of the parameter box."""
+    low, high = np.asarray(bounds).T
+    active = ((x == low) & (gradient > 0)) | ((x == high) & (gradient < 0))
+    free = np.flatnonzero(~active)
+    if not free.size:
+        return None
+    gap = np.minimum(x[free] - low[free], high[free] - x[free])
+    steps = np.minimum(1e-4 * np.maximum(1, np.abs(x[free])), gap / 5)
+    if np.any(steps <= np.spacing(np.maximum(1, np.abs(x[free])))):
+        return None
+    reference = objective(x)
+    curvature = _free_curvature(objective, x, reference, free, steps)
+    try:
+        delta = cho_solve(cho_factor(curvature), -gradient[free])
+    except (ValueError, np.linalg.LinAlgError):
+        return None
+    if not np.all(np.abs(delta) <= steps):
+        return None
+    point = x.copy()
+    point[free] += delta
+    values = objective(point)
+    value = float(np.sum(values))
+    roundoff = 4 * np.spacing(max(abs(best_value), 1.0))
+    if value > best_value + roundoff or np.sum(values - reference) > roundoff:
+        return None
+    return OptimizeResult(
+        x=point, fun=value, success=False, message="Bounded Newton correction", nit=1
     )
 
 
@@ -179,7 +233,7 @@ def revalidate_fit(model, fit, *, max_states, state_tolerance):
     gradient = _objective_gradient(family_objective, parameters, bounds, step_factor=2)
     projected = _projected_gradient_norm(parameters, gradient, bounds)
     error = model.convergence(fit.rates, fit.root_mean, fit.max_count, event)
-    if not np.isfinite(projected) or projected > 1e-5 or error > state_tolerance:
+    if not (projected <= 1e-5 and error <= state_tolerance):
         raise CountConvergenceError(
             f"Stored fit did not revalidate: projected gradient={projected:.6g}; state error={error:.6g}"
         )
@@ -235,6 +289,9 @@ def _fit_at_bound(
     valid, messages = [], []
     closest = None
 
+    best_value = min(result.fun for result in results)
+    near_best = best_value + 4 * np.spacing(max(1.0, abs(best_value)))
+
     def verify(result, label="", *, confirm_stagnation=False):
         nonlocal closest
         # Validation uses twice the polishing step, an independently evaluated
@@ -251,7 +308,7 @@ def _fit_at_bound(
             or not np.isfinite(projected)
             or projected > 1e-5
         ):
-            return
+            return projected, gradient
         stationary = result.success
         if not stationary and confirm_stagnation:
             confirmation = _objective_gradient(
@@ -263,18 +320,41 @@ def _fit_at_bound(
         if stationary:
             result.message = messages[-1]
             valid.append(result)
+        return projected, gradient
 
+    def correct(result, checked, remaining):
+        projected, gradient = checked
+        # A tiny residual can survive a line search at the floating-point floor.
+        # The wider trigger controls work only. Acceptance still uses 1e-5
+        # independently at both derivative scales.
+        if remaining > 0 and 1e-5 < projected <= 5e-4:
+            correction = _local_newton(
+                family_objective, result.x, gradient, bounds, best_value
+            )
+            if correction is not None:
+                verify(correction, confirm_stagnation=True)
+            return remaining - 1
+        return remaining
+
+    stalled_starts = []
     for result in sorted(results, key=lambda result: result.fun):
-        verify(result)
+        checked = verify(result)
         if valid:
             break
+        stalled_starts.append((result, checked))
+    polish_starts = []
+    if not valid or valid[0].fun > near_best:
+        for result, checked in stalled_starts:
+            remaining = correct(result, checked, max_iterations - int(result.nit))
+            polish_starts.append((result, remaining))
+            if valid and valid[-1].fun <= near_best:
+                break
     if not valid:
         # Function stagnation can precede true stationarity when the initial
         # three-point Jacobian is biased. Retain that failed attempt and use
         # the remaining per-start iteration budget with higher-order gradients.
         stalled = []
-        for result in results:
-            remaining = max_iterations - int(result.nit)
+        for result, remaining in polish_starts:
             if not np.isfinite(result.fun) or remaining <= 0:
                 continue
             # A large absolute log-likelihood can round away genuine
@@ -296,8 +376,10 @@ def _fit_at_bound(
                 options={"maxiter": remaining, "ftol": 0.0, "gtol": 1e-6, "maxls": 40},
             )
             polished.fun = objective(polished.x)
-            verify(polished, "Higher-order polish: ", confirm_stagnation=True)
+            checked = verify(polished, "Higher-order polish: ", confirm_stagnation=True)
             remaining -= int(polished.nit)
+            if not valid:
+                remaining = correct(polished, checked, remaining)
             if remaining > 0:
                 stalled.append((polished, remaining))
         if not valid and stalled:

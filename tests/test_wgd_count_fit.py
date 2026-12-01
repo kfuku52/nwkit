@@ -405,6 +405,68 @@ def test_stiff_root_profile_is_polished_without_relaxing_stationarity(monkeypatc
     assert phases == [40, 40, 37, 37]
 
 
+def test_newton_corrects_stalled_fit_on_free_face(monkeypatch):
+    from scipy.optimize import OptimizeResult
+
+    import nwkit.wgd_count_fit as fitting
+
+    data = model(np.ones((2, 3)))
+    center = np.array([-0.5, -0.7])
+    stalled = np.array([-0.5 + 2e-8, -0.7, 0.0])
+    curvature = np.array([[2000.0, 300.0], [300.0, 1000.0]])
+
+    def families(rates, root_mean, max_count, event=None, **kwargs):
+        dx = np.log(rates.ravel() * 0.5) - center
+        return -np.array(
+            [260000.0, 3.0 + 0.5 * dx @ curvature @ dx + 100.0 * np.log(root_mean)]
+        )
+
+    def stop(objective, start, **kwargs):
+        assert kwargs["jac"] == "3-point"
+        return OptimizeResult(
+            x=stalled.copy(),
+            fun=objective(stalled),
+            success=True,
+            nit=4,
+            message="stagnation",
+        )
+
+    monkeypatch.setattr(data, "family_log_likelihoods", families)
+    monkeypatch.setattr(fitting, "minimize", stop)
+    result = fit_counts(data, max_states=32)
+    assert result.converged and result.state_error == 0 and result.root_mean == 1
+    assert "Bounded Newton correction" in result.message
+    np.testing.assert_allclose(
+        np.log(result.rates.ravel() * 0.5), center, rtol=0, atol=2e-9
+    )
+
+
+def test_revalidation_rejects_nonfinite_state_error(monkeypatch):
+    from nwkit.wgd_count_fit import revalidate_fit
+
+    data = model(np.tile([2, 2, 1], (5, 1)))
+    result = fit_counts(data, max_states=64)
+    monkeypatch.setattr(data, "convergence", lambda *args: np.nan)
+    with pytest.raises(ValueError, match="state error=nan"):
+        revalidate_fit(data, result, max_states=64, state_tolerance=1e-7)
+
+
+def test_newton_rejects_indefinite_face_and_inferior_start():
+    from nwkit.wgd_count_fit import _local_newton
+
+    point = np.array([1e-8])
+    bounds = [(-1.0, 1.0)]
+
+    def quadratic(p):
+        return np.array([3.0, 1000.0 * p[0] ** 2])
+
+    gradient = 2000.0 * point
+    assert (
+        _local_newton(lambda p: -quadratic(p), point, -gradient, bounds, -3.0) is None
+    )
+    assert _local_newton(quadratic, point, gradient, bounds, 2.0) is None
+
+
 def test_bootstrap_inherits_exact_observed_search_and_rejects_changes(monkeypatch):
     import nwkit.wgd_count_fit as fitting
 

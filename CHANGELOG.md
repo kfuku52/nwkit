@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.12] - 2026-12-01
+
+- Recover near-stationary WGD fits with a curvature-based correction on free
+  parameters and independent gradient checks at two step sizes.
+
 ## [0.47.11] - 2026-12-01
 
 - Clip observed and simulated WGD tip counts with an optional per-cell cap.

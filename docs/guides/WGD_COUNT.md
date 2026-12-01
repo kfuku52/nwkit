@@ -128,6 +128,11 @@ When survival probabilities approach the floating-point limit, the likelihood
 computes observation conditioning in log space for the affected missingness
 patterns.
 
+When the likelihood stalls close to a constrained optimum, the fitter can
+take a Newton step along the free parameters. It checks positive curvature,
+compares the likelihood to the independent starts, and verifies the projected
+gradient at two difference scales against the same tolerance of `1e-5`.
+
 State probabilities and root tails are never renormalized to hide omitted
 mass. Every fitted model is checked by doubling the maximum count state and
 requiring the maximum per-family log-likelihood change to be below
