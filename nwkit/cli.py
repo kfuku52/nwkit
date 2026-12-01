@@ -133,8 +133,6 @@ p_audit.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Append a JSONL provenance record containing arguments, hashes, warnings, and runtime metadata.",
 )
 p_audit.add_argument(
@@ -151,8 +149,6 @@ p_parent.add_argument(
     metavar="PATH",
     default="-",
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Input Newick/NHX or supported PAML/MCMCtree tree container. Use "-" for STDIN.',
 )
 p_parent.add_argument(
@@ -161,8 +157,6 @@ p_parent.add_argument(
     metavar="PATH",
     default="-",
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Output newick file. Use "-" for STDOUT.',
 )
 p_parent.add_argument(
@@ -171,8 +165,6 @@ p_parent.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format. "
     '"auto-strict" fails on ambiguous unquoted numeric internal labels. '
     "See https://etetoolkit.github.io/ete/tutorial/tutorial_trees.html",
@@ -183,8 +175,6 @@ p_parent.add_argument(
     metavar="auto|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help='ETE tree format for --outfile. "auto" indicates the same format as --format.',
 )
 p_parent.add_argument(
@@ -194,8 +184,6 @@ p_parent.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether node names are quoted in the input file.",
 )
 p_preserve_properties = NwkitArgumentParser(add_help=False)
@@ -206,8 +194,6 @@ p_preserve_properties.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Preserve custom node properties such as NHX D/H/S annotations in output.",
 )
 
@@ -219,8 +205,6 @@ p_download.add_argument(
     metavar="PATH",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Shared download/cache directory for external resources such as the ETE4 "
     'NCBI taxonomy database. "auto" uses the ETE4 default cache location. '
     '"inferred" stores downloads under <outfile_dir>/downloads, or ./downloads when writing to STDOUT.',
@@ -232,8 +216,6 @@ p_download.add_argument(
     metavar="FLOAT",
     default=30.0,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Recheck the NCBI taxonomy archive after this many days. Use 0 to check every run.",
 )
 p_download.add_argument(
@@ -265,8 +247,6 @@ p_tree_input.add_argument(
     metavar="PATH",
     default="-",
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Input Newick/NHX or supported PAML/MCMCtree tree container. Use "-" for STDIN.',
 )
 p_tree_input.add_argument(
@@ -275,8 +255,6 @@ p_tree_input.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format. "
     '"auto-strict" fails on ambiguous unquoted numeric internal labels. '
     "See https://etetoolkit.github.io/ete/tutorial/tutorial_trees.html",
@@ -288,8 +266,6 @@ p_tree_input.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether node names are quoted in the input file.",
 )
 
@@ -300,8 +276,6 @@ p_table_output.add_argument(
     metavar="PATH",
     default="-",
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Output table file. Use "-" for STDOUT.',
 )
 
@@ -312,8 +286,6 @@ p_text_output.add_argument(
     metavar="PATH",
     default="-",
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Output text file. Use "-" for STDOUT.',
 )
 
@@ -324,8 +296,6 @@ p_table_input.add_argument(
     metavar="PATH",
     default="-",
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Input table file. Use "-" for STDIN.',
 )
 p_table_input.add_argument(
@@ -334,8 +304,6 @@ p_table_input.add_argument(
     metavar="PATH",
     default="-",
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Output newick file. Use "-" for STDOUT.',
 )
 p_table_input.add_argument(
@@ -344,8 +312,6 @@ p_table_input.add_argument(
     metavar="auto|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help='ETE tree format for --outfile. "auto" infers a suitable format from the input table.',
 )
 
@@ -356,7 +322,6 @@ p_species.add_argument(
     dest="species_parser",
     metavar="PRESET",
     default=DEFAULT_SPECIES_PARSER,
-    required=False,
     type=str,
     choices=list(SUPPORTED_SPECIES_PARSERS),
     help="default=%(default)s: Species parser preset. "
@@ -371,7 +336,6 @@ p_species.add_argument(
     dest="species_regex",
     metavar="REGEX",
     default=DEFAULT_SPECIES_REGEX,
-    required=False,
     type=str,
     help="default=%(default)s: Regular expression for extracting species IDs when --species-parser legacy is used. "
     "If the regex contains capture groups, non-empty captured groups are joined with underscores; "
@@ -384,7 +348,6 @@ p_species.add_argument(
     dest="species_map_tsv",
     metavar="PATH",
     default=None,
-    required=False,
     type=str,
     help="default=%(default)s: Optional TSV overriding parsed species labels and/or taxonomy queries. "
     'The file must contain a "leaf_name" column and at least one of "species_label" or "taxonomy_query". '
@@ -401,8 +364,6 @@ def _tip_table_policy_parent(*, unmatched_default="warn"):
         metavar="CSV",
         default=DEFAULT_TABLE_MISSING_VALUES_CSV,
         type=str,
-        required=False,
-        action="store",
         help="default=%(default)s: Comma-separated table values treated as missing.",
     )
     parent.add_argument(
@@ -410,8 +371,6 @@ def _tip_table_policy_parent(*, unmatched_default="warn"):
         metavar="warn|error|ignore",
         default=unmatched_default,
         type=str,
-        required=False,
-        action="store",
         choices=["warn", "error", "ignore"],
         help="default=%(default)s: Policy for table rows or tree tips without a counterpart.",
     )
@@ -439,7 +398,6 @@ pannotate.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="TSV containing a leaf_name column and one or more annotation columns.",
 )
 pannotate.add_argument(
@@ -447,8 +405,6 @@ pannotate.add_argument(
     metavar="COL1,COL2,...",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Columns attached to matching tips. By default all non-key columns are attached.",
 )
 pannotate.add_argument(
@@ -458,7 +414,6 @@ pannotate.add_argument(
     metavar="COLUMN=PROPERTY",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="Attach a table column under a different Newick property name. May be repeated.",
 )
@@ -467,7 +422,6 @@ pannotate.add_argument(
     metavar="COLUMN:METHOD[:PROPERTY]",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="Aggregate descendant-tip values onto internal nodes. Methods: unique, mode, count, mean, sum, min, max, list. May be repeated.",
 )
@@ -476,8 +430,6 @@ pannotate.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Optional TSV audit of attached, aggregated, missing, and unmatched values.",
 )
 pannotate.set_defaults(handler=command_annotate)
@@ -499,8 +451,6 @@ pasr.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='TSV containing "leaf_name" and trait columns; --within-species-covariance uses individual-keyed long data instead.',
 )
 pasr.add_argument(
@@ -510,8 +460,6 @@ pasr.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Trait column in --trait. Pagel models require exactly two comma-separated "
     "binary-trait columns; multivariate Gaussian models require two or more columns.",
 )
@@ -531,8 +479,6 @@ pasr.add_argument(
     metavar="STATE1,STATE2,...",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional comma-separated state order. Pagel models "
     "accept TRAIT1_STATE1,TRAIT1_STATE2;TRAIT2_STATE1,TRAIT2_STATE2. Unlisted "
     "observed states are rejected; required with --transition-graph ordered and THRESHOLD.",
@@ -542,8 +488,6 @@ pasr.add_argument(
     metavar="MODEL",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=model_names(),
     help="default=ER for discrete, BM for continuous: Discrete ER/SYM/ARD/F81/GTR/"
     "MK-DESIGN/PAGEL-INDEPENDENT/PAGEL-DEPENDENT/MK-REGIME/HRM/COVARION/"
@@ -556,8 +500,6 @@ pasr.add_argument(
     metavar="FLOAT",
     default=None,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Fixed ER off-diagonal rate; optimizer starting rate for other fitted discrete models.",
 )
 pasr.add_argument(
@@ -567,8 +509,6 @@ pasr.add_argument(
     metavar="MIN,MAX",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=1e-9,1e3: Positive bounds for fitted Mk rates and GTR exchangeabilities.",
 )
 pasr.add_argument(
@@ -748,8 +688,6 @@ pasr.add_argument(
     metavar="equal|empirical|stationary|flat|fixed|gaussian",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=["equal", "empirical", "stationary", "flat", "fixed", "gaussian"],
     help="model-specific default: Discrete equal (F81/GTR stationary), flat for BM-family "
     "models, and stationary for OU/OUM. OU also supports fixed or Gaussian roots. "
@@ -782,8 +720,6 @@ pasr.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='default=| for discrete: Separator for ambiguous or polymorphic states such as "A|B".',
 )
 pasr.add_argument(
@@ -791,8 +727,6 @@ pasr.add_argument(
     metavar="all|intnode,missing-leaf|leaf",
     default="all",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Comma-separated node classes to report. "
     'Use "missing-leaf" to report only imputed leaves. '
     'Legacy "tip" and "missing_tip" values remain accepted.',
@@ -802,8 +736,6 @@ pasr.add_argument(
     metavar="probabilities|map|summary|likelihood|prior-samples",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=["probabilities", "map", "summary", "likelihood", "prior-samples"],
     help="default=probabilities for discrete, summary for continuous: "
     "Report discrete probabilities/MAP states or continuous means, variances, and intervals. BRANCH-GAUSSIAN also supports likelihood and prior-samples.",
@@ -1018,8 +950,6 @@ pasr.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional TSV reporting the selected model, parameters, "
     "likelihood convention, optimizer diagnostics, and uncertainty contract.",
 )
@@ -1141,8 +1071,6 @@ pasr.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional Newick/NHX tree annotated with discrete states/probabilities "
     "or continuous means/uncertainties.",
 )
@@ -1153,8 +1081,6 @@ pasr.add_argument(
     metavar="auto|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --tree-out.",
 )
 pasr.add_argument(
@@ -1164,8 +1090,6 @@ pasr.add_argument(
     metavar="state|probability|map|mean|summary|all",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=["state", "probability", "map", "mean", "summary", "all"],
     help="default=map for discrete, summary for continuous: NHX properties written to --tree-out. "
     "Discrete accepts state/probability/map/all; continuous accepts mean/summary/all. "
@@ -1178,8 +1102,6 @@ pasr.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional TSV summarizing sampled stochastic-map transition counts per branch.",
 )
 for _map_option, _map_help in (
@@ -1231,8 +1153,6 @@ pasr.add_argument(
     metavar="INT",
     default=None,
     type=int,
-    required=False,
-    action="store",
     help="default=100 for discrete: Number of stochastic maps for count, history, summary, probability or map-figure output.",
 )
 pasr.add_argument(
@@ -1240,8 +1160,6 @@ pasr.add_argument(
     metavar="INT",
     default=None,
     type=int,
-    required=False,
-    action="store",
     help="default=1 for discrete: Number of parallel workers used for stochastic mapping simulations.",
 )
 pasr.add_argument(
@@ -1249,8 +1167,6 @@ pasr.add_argument(
     metavar="INT",
     default=None,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Random seed for stochastic mapping, liability MCMC, or continuous simulation diagnostics.",
 )
 pasr.add_argument(
@@ -1506,8 +1422,6 @@ pconstrain.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Text file containing species names, one per line. "
     'Expected formats are "GENUS SPECIES", "GENUS_SPECIES", or "GENUS_SPECIES_OTHERINFO". '
     "Species-aware parsing uses the genus and species fields only, ignoring any remaining suffix. "
@@ -1520,8 +1434,6 @@ pconstrain.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: TSV file containing species names in the "leaf_name" column and their NCBI Taxonomy IDs in the "taxid" column. '
     "When specified, the provided NCBI Taxonomy IDs are used instead of inferring them from species names. "
     "Either --species-list or --taxid-tsv must be specified, but not both. "
@@ -1532,8 +1444,6 @@ pconstrain.add_argument(
     metavar="ncbi|ncbi_apgiv|ncbi_apgv|ncbi_user|user|vertlife",
     default="ncbi",
     type=str,
-    required=False,
-    action="store",
     choices=["ncbi", "ncbi_apgiv", "ncbi_apgv", "ncbi_user", "user", "vertlife"],
     help="default=%(default)s: The backbone for tree constraint. "
     '--infile is required for "user" and "ncbi_user". '
@@ -1562,8 +1472,6 @@ pconstrain.add_argument(
     metavar="no|species|genus|family|order|...",
     default="no",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Constrain at a particular taxonomic rank and above. "
     'For example, if "family" is specified, "genus" and "species" are not considered. '
     "This option is currently compatible only with --backbone ncbi",
@@ -1573,8 +1481,6 @@ pconstrain.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help='default=%(default)s: For tip names of "GENUS_SPECIES_OTHERINFO", '
     "drop OTHERINFO and collapse clades if GENUS_SPECIES is identical. "
     "The output file may be used as a species tree for phylogeny reconciliation. ",
@@ -1623,8 +1529,6 @@ pcollapse.add_argument(
     metavar="FLOAT",
     default=None,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Collapse internal branches whose support is smaller than this threshold.",
 )
 pcollapse.add_argument(
@@ -1634,8 +1538,6 @@ pcollapse.add_argument(
     metavar="FLOAT",
     default=None,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Collapse internal branches whose branch length is at most this threshold.",
 )
 pcollapse.add_argument(
@@ -1645,8 +1547,6 @@ pcollapse.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Add the deleted branch length to descendant branches when collapsing.",
 )
 pcollapse.set_defaults(handler=command_collapse)
@@ -1668,8 +1568,6 @@ pcompose.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Optional JSON manifest defining root, name, support, length, and property sources.",
 )
 pcompose.add_argument(
@@ -1679,8 +1577,6 @@ pcompose.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Tree providing the root split.",
 )
 pcompose.add_argument(
@@ -1690,8 +1586,6 @@ pcompose.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Tree providing node names.",
 )
 pcompose.add_argument(
@@ -1701,8 +1595,6 @@ pcompose.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Tree providing internal-node support values.",
 )
 pcompose.add_argument(
@@ -1712,8 +1604,6 @@ pcompose.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Tree providing branch lengths.",
 )
 pcompose.add_argument(
@@ -1723,7 +1613,6 @@ pcompose.add_argument(
     metavar="SOURCE=TARGET@PATH",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="Tree providing an arbitrary NHX property. SOURCE@PATH preserves its name. May be repeated.",
 )
@@ -1734,8 +1623,6 @@ pcompose.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="Default ETE parser format for all source trees.",
 )
 pcompose.add_argument(
@@ -1745,8 +1632,6 @@ pcompose.add_argument(
     metavar="exact|intersection",
     default="exact",
     type=str,
-    required=False,
-    action="store",
     choices=["exact", "intersection"],
     help="Require identical tip sets or map unique clades projected onto shared tips.",
 )
@@ -1757,8 +1642,6 @@ pcompose.add_argument(
     metavar="clade|split",
     default="clade",
     type=str,
-    required=False,
-    action="store",
     choices=["clade", "split"],
     help="Match rooted descendant clades or root-independent canonical edge splits.",
 )
@@ -1769,7 +1652,6 @@ pcompose.add_argument(
     metavar="TARGET_PROPERTY=POLICY",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="Resolve root-edge ambiguity per target property. Policies: auto, skip, equal-only, matching-side, mean, min, max, edge-total. May be repeated.",
 )
@@ -1780,8 +1662,6 @@ pcompose.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Permit support and branch-length transfer through projected matches. Use only when shared-tip equivalence is sufficient.",
 )
 pcompose.add_argument(
@@ -1789,8 +1669,6 @@ pcompose.add_argument(
     metavar="compatible-only|strict",
     default="compatible-only",
     type=str,
-    required=False,
-    action="store",
     choices=["compatible-only", "strict"],
     help="Skip incompatible values, or require exact (not projected) matches for every requested value.",
 )
@@ -1799,8 +1677,6 @@ pcompose.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Optional per-clade TSV recording sources, matches, transferred values, and conflicts.",
 )
 pcompose.set_defaults(handler=command_compose)
@@ -1823,8 +1699,6 @@ pcladefreq.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional reference tree used to flag clades present in a named topology.",
 )
 pcladefreq.add_argument(
@@ -1835,8 +1709,6 @@ pcladefreq.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --reference.",
 )
 pcladefreq.add_argument(
@@ -1846,8 +1718,6 @@ pcladefreq.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional TSV assigning a positive weight to each input tree. "
     'The file must contain a "weight" column and may contain a 1-based "tree_id" column.',
 )
@@ -1858,8 +1728,6 @@ pcladefreq.add_argument(
     metavar="percent|proportion",
     default="percent",
     type=str,
-    required=False,
-    action="store",
     choices=["percent", "proportion"],
     help="default=%(default)s: Scale used for the reported clade frequencies.",
 )
@@ -1868,8 +1736,6 @@ pcladefreq.add_argument(
     metavar="INT",
     default=1,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Number of parallel workers used to parse and summarize input trees.",
 )
 pcladefreq.set_defaults(handler=command_cladefreq)
@@ -1892,8 +1758,6 @@ pconsensus.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional reference tree that receives consensus support values instead of building a de novo consensus tree.",
 )
 pconsensus.add_argument(
@@ -1904,8 +1768,6 @@ pconsensus.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --reference.",
 )
 pconsensus.add_argument(
@@ -1913,8 +1775,6 @@ pconsensus.add_argument(
     metavar="greedy|majority|strict",
     default="greedy",
     type=str,
-    required=False,
-    action="store",
     choices=["greedy", "majority", "strict"],
     help="default=%(default)s: Consensus-clade selection rule. "
     "greedy uses --min-freq, majority keeps clades with frequency > 0.5, and strict keeps only clades present in all trees.",
@@ -1934,8 +1794,6 @@ pconsensus.add_argument(
     metavar="0.0<=FLOAT<=1.0",
     default=0.5,
     type=unit_interval_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Minimum clade frequency retained when --method greedy is used.",
 )
 pconsensus.add_argument(
@@ -1945,8 +1803,6 @@ pconsensus.add_argument(
     metavar="none|mean|median",
     default="none",
     type=str,
-    required=False,
-    action="store",
     choices=["none", "mean", "median"],
     help="default=%(default)s: How branch lengths are assigned in the de novo consensus tree.",
 )
@@ -1957,8 +1813,6 @@ pconsensus.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional TSV assigning a positive weight to each input tree. "
     'The file must contain a "weight" column and may contain a 1-based "tree_id" column.',
 )
@@ -1969,8 +1823,6 @@ pconsensus.add_argument(
     metavar="percent|proportion",
     default="percent",
     type=str,
-    required=False,
-    action="store",
     choices=["percent", "proportion"],
     help="default=%(default)s: Scale used for consensus support values.",
 )
@@ -1979,8 +1831,6 @@ pconsensus.add_argument(
     metavar="INT",
     default=1,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Number of parallel workers used to parse and summarize input trees.",
 )
 pconsensus.set_defaults(handler=command_consensus)
@@ -2003,7 +1853,6 @@ pcontrast.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help='TSV file containing a "leaf_name" column and numeric trait columns.',
 )
 pcontrast.add_argument(
@@ -2012,7 +1861,6 @@ pcontrast.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="Comma-separated numeric columns in --trait for which contrasts are calculated.",
 )
 pcontrast.add_argument(
@@ -2020,8 +1868,6 @@ pcontrast.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional TSV from 'nwkit reconcile'. It supplies event annotations, species-branch mappings, lineage IDs, and contrast orientation.",
 )
 pcontrast.add_argument(
@@ -2031,8 +1877,6 @@ pcontrast.add_argument(
     metavar="TEXT",
     default="",
     type=str,
-    required=False,
-    action="store",
     help="default=empty: Stable gene-family/tree identifier. Required for unambiguous multi-tree aggregation.",
 )
 pcontrast.add_argument(
@@ -2042,8 +1886,6 @@ pcontrast.add_argument(
     metavar="all|speciation|duplication|transfer|unresolved",
     default="all",
     type=str,
-    required=False,
-    action="store",
     choices=["all", "speciation", "duplication", "transfer", "unresolved"],
     help="default=%(default)s: With --reconciliation, report only this event type.",
 )
@@ -2054,8 +1896,6 @@ pcontrast.add_argument(
     metavar="auto|yes|no",
     default=None,
     type=strtoautobool,
-    required=False,
-    action="store",
     help="default=auto: With --reconciliation, retain only eligible rows. Auto means yes for --event-type speciation and no for all other event selections.",
 )
 pcontrast.add_argument(
@@ -2065,8 +1905,6 @@ pcontrast.add_argument(
     metavar="complete|any",
     default="complete",
     type=str,
-    required=False,
-    action="store",
     choices=["complete", "any"],
     help="default=%(default)s: When eligible rows are requested, require complete sampling of both species-tree daughter clades or allow explicitly reported partial coverage.",
 )
@@ -2077,8 +1915,6 @@ pcontrast.add_argument(
     metavar="original|unit",
     default="original",
     type=str,
-    required=False,
-    action="store",
     choices=["original", "unit"],
     help="default=%(default)s: Use positive input branch lengths or replace every non-root branch length with one.",
 )
@@ -2108,8 +1944,6 @@ pcontrast.add_argument(
     metavar="COLUMN",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Column identifying independent biological observations. Its presence enables replicate-aware contrasts.",
 )
 pcontrast.add_argument(
@@ -2119,8 +1953,6 @@ pcontrast.add_argument(
     metavar="COLUMN",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional technical-replicate identifier nested within leaf and biological observation.",
 )
 pcontrast.add_argument(
@@ -2130,8 +1962,6 @@ pcontrast.add_argument(
     metavar="error|mean",
     default="error",
     type=str,
-    required=False,
-    action="store",
     choices=["error", "mean"],
     help="default=%(default)s: Reject technical replicates or explicitly average already transformed continuous values within each biological observation.",
 )
@@ -2140,8 +1970,6 @@ pcontrast.add_argument(
     metavar="COLUMN",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional categorical batch column fitted as a fixed observation-level effect; confounded designs are rejected.",
 )
 pcontrast.add_argument(
@@ -2151,8 +1979,6 @@ pcontrast.add_argument(
     metavar="pooled|leaf|known-se",
     default="pooled",
     type=str,
-    required=False,
-    action="store",
     choices=["pooled", "leaf", "known-se"],
     help="default=%(default)s: Estimate a pooled or leaf-specific biological variance, or read known standard errors.",
 )
@@ -2163,8 +1989,6 @@ pcontrast.add_argument(
     metavar="COLUMN1,COLUMN2,...",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=<TRAIT>_se: Comma-separated known-SE columns matching --columns when --within-variance known-se is selected.",
 )
 pcontrast.add_argument(
@@ -2174,8 +1998,6 @@ pcontrast.add_argument(
     metavar="COLUMN1,COLUMN2,...",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional positive-integer sample-size columns matching --columns for known-SE input and audit output.",
 )
 pcontrast.add_argument(
@@ -2185,8 +2007,6 @@ pcontrast.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Required replicate-aware long-form TSV containing propagated contrast sampling covariance.",
 )
 pcontrast.add_argument(
@@ -2196,8 +2016,6 @@ pcontrast.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional audit TSV of leaf means, biological sample sizes, within-leaf SDs, and standard errors.",
 )
 pcontrast.set_defaults(handler=command_contrast)
@@ -2221,7 +2039,6 @@ pdiff.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="Second Newick tree.",
 )
 pdiff.add_argument(
@@ -2230,8 +2047,6 @@ pdiff.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="ETE parser format for --infile2.",
 )
 pdiff.add_argument(
@@ -2241,8 +2056,6 @@ pdiff.add_argument(
     metavar="exact|intersection",
     default="exact",
     type=str,
-    required=False,
-    action="store",
     choices=["exact", "intersection"],
     help="Require identical tip sets or compare unique projections onto shared tips.",
 )
@@ -2251,8 +2064,6 @@ pdiff.add_argument(
     metavar="rooted|unrooted",
     default="rooted",
     type=str,
-    required=False,
-    action="store",
     choices=["rooted", "unrooted"],
     help="Compare rooted descendant clades or root-independent edge splits.",
 )
@@ -2261,8 +2072,6 @@ pdiff.add_argument(
     metavar="all|root|leaf|intnode",
     default="intnode",
     type=str,
-    required=False,
-    action="store",
     choices=["all", "root", "leaf", "intnode"],
     help="Node class included in detailed rows.",
 )
@@ -2271,7 +2080,6 @@ pdiff.add_argument(
     metavar="KEY",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="Additional NHX property compared and serialized as JSON. May be repeated.",
 )
@@ -2282,8 +2090,6 @@ pdiff.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="Exit nonzero after writing the report if any difference is detected.",
 )
 pdiff.set_defaults(handler=command_diff)
@@ -2307,7 +2113,6 @@ pdist.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="default=%(default)s: Input newick file 2.",
 )
 pdist.add_argument(
@@ -2316,8 +2121,6 @@ pdist.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --infile2.",
 )
 pdist.add_argument(
@@ -2325,7 +2128,6 @@ pdist.add_argument(
     metavar="METRIC[,METRIC...]",
     default=None,
     type=str,
-    required=False,
     action="append",
     help="default=all: Distance metric. May be repeated or comma-separated. "
     "Choices: all, rf, normalized-rf, weighted-rf, branch-score, "
@@ -2336,8 +2138,6 @@ pdist.add_argument(
     metavar="rooted|unrooted",
     default="rooted",
     type=str,
-    required=False,
-    action="store",
     choices=["rooted", "unrooted"],
     help="default=%(default)s: Compare rooted descendant clades or root-independent edge splits. "
     "Leaf-to-leaf path metrics are root-independent.",
@@ -2349,8 +2149,6 @@ pdist.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help=argparse.SUPPRESS,
 )
 pdist.set_defaults(handler=command_dist)
@@ -2424,8 +2222,6 @@ pdraw.add_argument(
     metavar="PATH",
     default="nwkit_draw.pdf",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Output image file.",
 )
 pdraw.add_argument(
@@ -2435,8 +2231,6 @@ pdraw.add_argument(
     metavar="auto|pdf|png|svg",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     choices=["auto", "pdf", "png", "svg"],
     help='default=%(default)s: Output image format. "auto" infers from --outfile and otherwise falls back to pdf.',
 )
@@ -2547,7 +2341,6 @@ pdraw.add_argument(
     dest="species_overlap_node_plot",
     metavar="yes|no|auto",
     default="auto",
-    required=False,
     type=str,
     choices=["yes", "no", "auto"],
     help="default=%(default)s: Show speciation/duplication node markers. "
@@ -2559,8 +2352,6 @@ pdraw.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Ladderize the input tree before drawing.",
 )
 pdraw.add_argument(
@@ -2568,8 +2359,6 @@ pdraw.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Optional TSV containing "leaf_name" and one or more grouping columns for tip-label coloring.',
 )
 pdraw.add_argument(
@@ -2579,8 +2368,6 @@ pdraw.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Column name in --trait used to color tip labels.",
 )
 pdraw.add_argument(
@@ -2590,8 +2377,6 @@ pdraw.add_argument(
     metavar="STR",
     default="tab10",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Matplotlib colormap name used for trait-group colors.",
 )
 pdraw.add_argument(
@@ -2601,8 +2386,6 @@ pdraw.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether to draw support labels on branches.",
 )
 pdraw.add_argument(
@@ -2612,8 +2395,6 @@ pdraw.add_argument(
     metavar="FLOAT",
     default=None,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Show only support labels greater than or equal to this value.",
 )
 pdraw.add_argument(
@@ -2623,8 +2404,6 @@ pdraw.add_argument(
     metavar="FLOAT",
     default=3.6,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Figure width in inches.",
 )
 pdraw.add_argument(
@@ -2634,8 +2413,6 @@ pdraw.add_argument(
     metavar="FLOAT",
     default=None,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=auto: Optional fixed figure height in inches. By default height follows the number of tips.",
 )
 pdraw.add_argument(
@@ -2645,8 +2422,6 @@ pdraw.add_argument(
     metavar="FLOAT",
     default=None,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=auto: Width in inches reserved for tip labels and badges.",
 )
 pdraw.add_argument(
@@ -2656,8 +2431,6 @@ pdraw.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=None: TSV produced by nwkit image, containing leaf_name and local_path columns. "
     "When a leaf has multiple rows, the first candidate is used. "
     "Matching images are drawn in an aligned column beside the tree.",
@@ -2669,8 +2442,6 @@ pdraw.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=manifest directory: Base directory for relative local_path values in --tip-image-manifest. "
     "Required when the manifest is read from STDIN.",
 )
@@ -2681,8 +2452,6 @@ pdraw.add_argument(
     metavar="FLOAT",
     default=18.0,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Maximum width or height of each tip image in points.",
 )
 pdraw.add_argument(
@@ -2692,8 +2461,6 @@ pdraw.add_argument(
     metavar="FLOAT",
     default=4.0,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Horizontal padding on each side of the aligned tip-image column in points.",
 )
 pdraw.add_argument(
@@ -2703,8 +2470,6 @@ pdraw.add_argument(
     metavar="FLOAT",
     default=8.0,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Font size in points.",
 )
 pdraw.add_argument(
@@ -2714,8 +2479,6 @@ pdraw.add_argument(
     metavar="STR",
     default="Helvetica",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Matplotlib font family used for labels and legends.",
 )
 pdraw.add_argument(
@@ -2725,8 +2488,6 @@ pdraw.add_argument(
     metavar="COLOR",
     default="#000000",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Matplotlib color for branches.",
 )
 pdraw.add_argument(
@@ -2745,8 +2506,6 @@ pdraw.add_argument(
     metavar="COLOR",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=None: Optional color applied to terminal branches.",
 )
 pdraw.add_argument(
@@ -2964,8 +2723,6 @@ pdraw.add_argument(
     metavar="auto|aligned|branch-end",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     choices=["auto", "aligned", "branch-end"],
     help="default=%(default)s: Align labels at the right edge for rectangular layout and place them beside branch endpoints otherwise.",
 )
@@ -3043,8 +2800,6 @@ pdraw.add_argument(
     metavar="none|circle|diamond",
     default="none",
     type=str,
-    required=False,
-    action="store",
     choices=["none", "circle", "diamond"],
     help="default=%(default)s: Optional marker drawn at the displayed root.",
 )
@@ -3055,8 +2810,6 @@ pdraw.add_argument(
     metavar="COLOR",
     default="#0072B2",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Matplotlib color for --root-marker.",
 )
 pdraw.add_argument(
@@ -3066,8 +2819,6 @@ pdraw.add_argument(
     metavar="FLOAT",
     default=None,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=font size: Diameter of --root-marker in points.",
 )
 pdraw.add_argument(
@@ -3077,8 +2828,6 @@ pdraw.add_argument(
     metavar="PROPERTY",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=None: Display the value of this Newick/NHX property as a badge beside each matching tip.",
 )
 pdraw.add_argument(
@@ -3088,8 +2837,6 @@ pdraw.add_argument(
     metavar="TEXT",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=None: Badge text used when --tip-badge-property is absent or empty; missing badges are otherwise omitted.",
 )
 pdraw.add_argument(
@@ -3099,8 +2846,6 @@ pdraw.add_argument(
     metavar="PROP1,PROP2,...",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=None: Draw node pie markers from comma-separated numeric Newick/NHX properties.",
 )
 pdraw.add_argument(
@@ -3110,8 +2855,6 @@ pdraw.add_argument(
     metavar="root,intnode,leaf|all",
     default="root,intnode",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Comma-separated node classes receiving --node-pie-properties.",
 )
 pdraw.add_argument(
@@ -3121,7 +2864,6 @@ pdraw.add_argument(
     metavar="PROPERTY:OP:VALUE",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="default=[]: Restrict leaf pies with OP in ge, gt, le, lt, eq, or ne; root and internal pies remain unaffected. May be repeated.",
 )
@@ -3132,8 +2874,6 @@ pdraw.add_argument(
     metavar="PROPERTY",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='default=None: Display this Newick/NHX property beside matching nodes; use "name" for ordinary Newick labels or "branch_id" for integer IDs matching asr/nwk2table on the input tree, before display reordering.',
 )
 pdraw.add_argument(
@@ -3143,8 +2883,6 @@ pdraw.add_argument(
     metavar="root,intnode,leaf|all",
     default="intnode",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Comma-separated node classes eligible for --node-label-property.",
 )
 pdraw.add_argument(
@@ -3154,7 +2892,6 @@ pdraw.add_argument(
     metavar="PROPERTY:OP:VALUE",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="default=[]: Filter property labels with OP in ge, gt, le, lt, eq, or ne. May be repeated.",
 )
@@ -3165,8 +2902,6 @@ pdraw.add_argument(
     metavar="INT",
     default=2,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Decimal places used for numeric --node-label-property values.",
 )
 pdraw.add_argument(
@@ -3176,8 +2911,6 @@ pdraw.add_argument(
     metavar="TEXT",
     default="",
     type=str,
-    required=False,
-    action="store",
     help='default="": Text prepended to each displayed --node-label-property value.',
 )
 pdraw.add_argument(
@@ -3187,7 +2920,6 @@ pdraw.add_argument(
     metavar="VALUE=COLOR",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="default=[]: Color assigned to a tip-badge value or node-pie property/state. May be repeated.",
 )
@@ -3196,8 +2928,6 @@ pdraw.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether to draw legends for enabled categorical layers.",
 )
 pdraw.add_argument(
@@ -3243,8 +2973,6 @@ pdraw.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Save the figure with a transparent background.",
 )
 pdraw.set_defaults(handler=command_draw)
@@ -3267,8 +2995,6 @@ pdrop.add_argument(
     metavar="all|root|leaf|intnode",
     default="all",
     type=str,
-    required=False,
-    action="store",
     choices=["all", "root", "leaf", "intnode"],
     help="default=%(default)s: Nodes to be edited.",
 )
@@ -3277,8 +3003,6 @@ pdrop.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Drop node names.",
 )
 pdrop.add_argument(
@@ -3286,8 +3010,6 @@ pdrop.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Drop support values.",
 )
 pdrop.add_argument(
@@ -3295,8 +3017,6 @@ pdrop.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Drop branch length.",
 )
 pdrop.add_argument(
@@ -3304,8 +3024,6 @@ pdrop.add_argument(
     metavar="STR/NUMERIC",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Fill values instead of simply dropping them.",
 )
 pdrop.set_defaults(handler=command_drop)
@@ -3344,7 +3062,6 @@ pimage.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="Output directory for images and metadata.",
 )
 pimage.add_argument(
@@ -3352,8 +3069,6 @@ pimage.add_argument(
     metavar="auto|photo|silhouette",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     choices=["auto", "photo", "silhouette"],
     help="default=%(default)s: Image preference mode.",
 )
@@ -3362,8 +3077,6 @@ pimage.add_argument(
     metavar="phylopic,bioicons,inaturalist,wikimedia,gbif,eol,idigbio,openverse,ncbi",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=style-dependent: Comma-separated provider priority list. "
     "Supported sources are phylopic, bioicons, inaturalist, wikimedia, gbif, eol, idigbio, openverse, and ncbi. "
     "When ncbi appears after other providers, it is used as a lazy fallback because it may download the NCBI taxonomy image dump.",
@@ -3418,8 +3131,6 @@ pimage.add_argument(
     metavar="public-domain|cc-by|cc-by-sa|cc-by-nc|cc-by-nc-sa|any",
     default="cc-by-nc-sa",
     type=str,
-    required=False,
-    action="store",
     choices=["public-domain", "cc-by", "cc-by-sa", "cc-by-nc", "cc-by-nc-sa", "any"],
     help="default=%(default)s: Strongest restriction level allowed for candidate images.",
 )
@@ -3430,8 +3141,6 @@ pimage.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether ND licenses are acceptable.",
 )
 pimage.add_argument(
@@ -3441,8 +3150,6 @@ pimage.add_argument(
     metavar="none|genus|family",
     default="none",
     type=str,
-    required=False,
-    action="store",
     choices=["none", "genus", "family"],
     help="default=%(default)s: Allow fallback matching above the species rank.",
 )
@@ -3453,8 +3160,6 @@ pimage.add_argument(
     metavar="INT",
     default=1,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Number of images to keep per species.",
 )
 pimage.add_argument(
@@ -3464,8 +3169,6 @@ pimage.add_argument(
     metavar="INT",
     default=104857600,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Reject any individual media download larger than this many bytes.",
 )
 pimage.add_argument(
@@ -3475,8 +3178,6 @@ pimage.add_argument(
     metavar="FLOAT",
     default=168.0,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Refresh provider and Bioicons query caches after this age; 0 disables expiration.",
 )
 pimage.add_argument(
@@ -3486,8 +3187,6 @@ pimage.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Ignore existing provider and Bioicons query caches for this run.",
 )
 pimage.add_argument(
@@ -3497,8 +3196,6 @@ pimage.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Optional legacy-style TSV with "leaf_name" and "species_name" columns. Prefer --species-map-tsv.',
 )
 pimage.add_argument(
@@ -3516,8 +3213,6 @@ pimage.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional custom output path for manifest.tsv.",
 )
 pimage.add_argument(
@@ -3530,8 +3225,6 @@ pimage.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional custom output path for ATTRIBUTION.md.",
 )
 pimage.add_argument(
@@ -3548,8 +3241,6 @@ pimage.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether unresolved species should trigger a non-zero exit code.",
 )
 pimage.add_argument(
@@ -3559,8 +3250,6 @@ pimage.add_argument(
     metavar="original|png|jpg",
     default="original",
     type=str,
-    required=False,
-    action="store",
     choices=["original", "png", "jpg"],
     help="default=%(default)s: Optional normalized output format. "
     'SVG rasterization requires the optional "nwkit[image]" dependency set.',
@@ -3572,8 +3261,6 @@ pimage.add_argument(
     metavar="INT",
     default=None,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Downscale rasterized output so the longest edge is at most this value.",
 )
 pimage.add_argument(
@@ -3581,8 +3268,6 @@ pimage.add_argument(
     metavar="none|square",
     default="none",
     type=str,
-    required=False,
-    action="store",
     choices=["none", "square"],
     help="default=%(default)s: Add padding to a square canvas after trimming and resizing.",
 )
@@ -3591,8 +3276,6 @@ pimage.add_argument(
     metavar="white|transparent",
     default="white",
     type=str,
-    required=False,
-    action="store",
     choices=["white", "transparent"],
     help="default=%(default)s: Background color used when --canvas square is requested.",
 )
@@ -3601,8 +3284,6 @@ pimage.add_argument(
     metavar="off|white|transparent|semantic",
     default="off",
     type=str,
-    required=False,
-    action="store",
     choices=["off", "white", "transparent", "semantic"],
     help="default=%(default)s: Trim uniform white margins, transparent margins, or an estimated main foreground region before resizing.",
 )
@@ -3613,8 +3294,6 @@ pimage.add_argument(
     metavar="bbox|square",
     default="bbox",
     type=str,
-    required=False,
-    action="store",
     choices=["bbox", "square"],
     help='default=%(default)s: Shape of the trimmed result. "square" center-crops the trimmed content to a square and may clip it.',
 )
@@ -3638,8 +3317,6 @@ pintersection.add_argument(
     metavar="PATH",
     default="",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Input newick file 2. The intersected version of this file "
     "will not be generated, so if necessary, replace --infile and --infile2 and run again.",
 )
@@ -3649,8 +3326,6 @@ pintersection.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --infile2.",
 )
 pintersection.add_argument(
@@ -3659,8 +3334,6 @@ pintersection.add_argument(
     metavar="PATH",
     default="",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Input sequence file.",
 )
 pintersection.add_argument(
@@ -3669,8 +3342,6 @@ pintersection.add_argument(
     metavar="PATH",
     default="",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Output sequence file.",
 )
 pintersection.add_argument(
@@ -3679,8 +3350,6 @@ pintersection.add_argument(
     metavar="fasta",
     default="fasta",
     type=str,
-    required=False,
-    action="store",
     choices=["fasta"],
     help="default=%(default)s: Sequence format for --seqin and --seqout.",
 )
@@ -3689,8 +3358,6 @@ pintersection.add_argument(
     metavar="complete|prefix|backward",
     default="complete",
     type=str,
-    required=False,
-    action="store",
     choices=["complete", "prefix", "backward"],
     help="default=%(default)s: Method for ID matching.",
 )
@@ -3712,8 +3379,6 @@ plabel.add_argument(
     metavar="all|root|leaf|intnode",
     default="all",
     type=str,
-    required=False,
-    action="store",
     choices=["all", "root", "leaf", "intnode"],
     help="default=%(default)s: Nodes to be edited.",
 )
@@ -3722,8 +3387,6 @@ plabel.add_argument(
     metavar="STR",
     default="n",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Prefix for node labels.",
 )
 plabel.add_argument(
@@ -3731,8 +3394,6 @@ plabel.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether to overwrite existing node names.",
 )
 plabel.add_argument(
@@ -3763,8 +3424,6 @@ prename.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: TSV containing "old_name" and "new_name" columns.',
 )
 prename.add_argument(
@@ -3772,8 +3431,6 @@ prename.add_argument(
     metavar="REGEX",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional regular expression used to rename target nodes.",
 )
 prename.add_argument(
@@ -3781,8 +3438,6 @@ prename.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Replacement string used with --pattern.",
 )
 prename.add_argument(
@@ -3791,8 +3446,6 @@ prename.add_argument(
     metavar="all|root|leaf|intnode",
     default="leaf",
     type=str,
-    required=False,
-    action="store",
     choices=["all", "root", "leaf", "intnode"],
     help="default=%(default)s: Nodes to be renamed.",
 )
@@ -3803,8 +3456,6 @@ prename.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether every old_name in --name-tsv must match a target node.",
 )
 prename.add_argument(
@@ -3814,8 +3465,6 @@ prename.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether regex mode requires at least one target node name to match.",
 )
 prename.add_argument(
@@ -3825,8 +3474,6 @@ prename.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether to fail if the renamed tree has duplicated or empty leaf labels.",
 )
 prename.set_defaults(handler=command_rename)
@@ -3851,7 +3498,6 @@ preconcile.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="Rooted, strictly bifurcating species tree whose tip labels match parsed gene-tip species labels.",
 )
 preconcile.add_argument(
@@ -3861,8 +3507,6 @@ preconcile.add_argument(
     metavar="TEXT",
     default="",
     type=str,
-    required=False,
-    action="store",
     help="default=empty: Stable gene-family/tree identifier. Required for unambiguous multi-tree aggregation.",
 )
 preconcile.add_argument(
@@ -3872,8 +3516,6 @@ preconcile.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --species-tree.",
 )
 preconcile.add_argument(
@@ -3883,8 +3525,6 @@ preconcile.add_argument(
     metavar="lca|nhx|species-overlap",
     default="lca",
     type=str,
-    required=False,
-    action="store",
     choices=["lca", "nhx", "species-overlap"],
     help="default=%(default)s: Infer events by LCA reconciliation, read GeneRax-style NHX S/D/H properties, or use the species-overlap heuristic. Valid S placements are authoritative; invalid NHX annotations are never silently replaced.",
 )
@@ -3893,8 +3533,6 @@ preconcile.add_argument(
     metavar="error|warn|ignore",
     default="error",
     type=str,
-    required=False,
-    action="store",
     choices=["error", "warn", "ignore"],
     help="default=%(default)s: Policy for gene tips whose species label cannot be parsed or is absent from --species-tree.",
 )
@@ -3964,8 +3602,6 @@ pregress_precomputed.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='Precomputed mode: reconciled gene-contrast TSV from "nwkit contrast". Use "-" for STDIN.',
 )
 pregress_precomputed.add_argument(
@@ -3974,8 +3610,6 @@ pregress_precomputed.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Precomputed mode: species-tree contrast TSV from 'nwkit contrast'.",
 )
 pregress_common.add_argument(
@@ -3984,7 +3618,6 @@ pregress_common.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="Comma-separated response columns in --data/--expression or trait names in --response-contrasts. One model is fitted per response and applicable tree_id.",
 )
 pregress_common.add_argument(
@@ -3993,7 +3626,6 @@ pregress_common.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="Comma-separated predictor columns in --data/--species-traits or trait names in --predictor-contrasts.",
 )
 pregress_response.add_argument(
@@ -4644,8 +4276,6 @@ pregress_reconciled.add_argument(
     metavar="event|contrast",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=["event", "contrast"],
     help="Legacy alias: event selects event-average estimating equations; contrast selects the common-coefficient likelihood. Does not scale biological covariance.",
 )
@@ -4655,8 +4285,6 @@ pregress_reconciled.add_argument(
     metavar="complete|any",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=["complete", "any"],
     help="default=complete: Require complete daughter-clade sampling or include explicitly reported partial coverage.",
 )
@@ -4666,8 +4294,6 @@ pregress_inference.add_argument(
     metavar="FLOAT",
     default=0.95,
     type=unit_interval_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Two-sided confidence-interval level strictly between zero and one.",
 )
 pregress_reconciled.add_argument(
@@ -4676,8 +4302,6 @@ pregress_reconciled.add_argument(
     metavar="hierarchical|replicate-reml|cluster-hc1",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=["hierarchical", "replicate-reml", "cluster-hc1"],
     help="default=hierarchical: Fit the replicate-aware hierarchical model, omit random effects, or run the earlier cluster-HC1 estimator for sensitivity analysis.",
 )
@@ -4687,8 +4311,6 @@ pregress_precomputed.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Long-form response-contrast sampling covariance from replicate-aware 'nwkit contrast'. A zero matrix is used when the response has no sampling-variance columns.",
 )
 pregress_precomputed.add_argument(
@@ -4697,8 +4319,6 @@ pregress_precomputed.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Precomputed mode: long-form predictor-contrast sampling covariance from replicate-aware 'nwkit contrast'.",
 )
 pregress_inference.add_argument(
@@ -4706,8 +4326,6 @@ pregress_inference.add_argument(
     metavar="wald|parametric-bootstrap|studentized-bootstrap|null-bootstrap|likelihood-ratio|profile-likelihood",
     default="wald",
     type=str,
-    required=False,
-    action="store",
     choices=[
         "wald",
         "null-bootstrap",
@@ -4724,8 +4342,6 @@ pregress_inference.add_argument(
     metavar="yes|no",
     default=False,
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Explicitly permit large Gaussian or non-Gaussian fits that require a dense covariance representation; nwkit reports an estimated dense working-memory requirement before attempting them.",
 )
 pregress_inference.add_argument(
@@ -4740,8 +4356,6 @@ pregress_inference.add_argument(
     metavar="INT",
     default=1000,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Number of simulations for bootstrap inference.",
 )
 pregress_inference.add_argument(
@@ -4755,8 +4369,6 @@ pregress_inference.add_argument(
     metavar="INT",
     default=1,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Non-negative parametric-bootstrap random seed.",
 )
 pregress_inference.add_argument(
@@ -4764,8 +4376,6 @@ pregress_inference.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Use restricted maximum likelihood for Gaussian variance components; predictor-dependent errors-in-variables covariance is always fitted by ML.",
 )
 pregress_reconciled.add_argument(
@@ -4774,8 +4384,6 @@ pregress_reconciled.add_argument(
     metavar="auto|yes|no",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=["auto", "yes", "no"],
     help="default=auto: Include a shared species-event response when identifiable.",
 )
@@ -4785,8 +4393,6 @@ pregress_reconciled.add_argument(
     metavar="auto|yes|no",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=["auto", "yes", "no"],
     help="default=auto: Include partially pooled lineage-specific trait slopes when identifiable.",
 )
@@ -4796,8 +4402,6 @@ pregress_reconciled.add_argument(
     metavar="none|likelihood-ratio|parametric-bootstrap",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=["none", "likelihood-ratio", "parametric-bootstrap"],
     help="default=none: Test lineage-slope heterogeneity and average-plus-lineage joint effects; bootstrap gives calibrated joint-null P-values.",
 )
@@ -4807,8 +4411,6 @@ pregress_reconciled.add_argument(
     metavar="yes|no",
     default=None,
     type=strtobool,
-    required=False,
-    action="store",
     help="default=no: Refit after removing each reconciled gene lineage and report coefficient sensitivity.",
 )
 pregress_origin.add_argument(
@@ -4817,8 +4419,6 @@ pregress_origin.add_argument(
     metavar="none|stochastic-map",
     default=None,
     type=str,
-    required=False,
-    action="store",
     choices=["none", "stochastic-map"],
     help="default=none: Estimate categorical predictor gains/losses on species-tree branches with an ER Mk stochastic map.",
 )
@@ -4828,8 +4428,6 @@ pregress_origin.add_argument(
     metavar="INT",
     default=None,
     type=int,
-    required=False,
-    action="store",
     help="default=200: Number of stochastic maps for categorical trait-origin diagnostics.",
 )
 pregress_origin.add_argument(
@@ -4838,8 +4436,6 @@ pregress_origin.add_argument(
     metavar="INT",
     default=None,
     type=int,
-    required=False,
-    action="store",
     help="default=1: Parallel workers for categorical stochastic maps.",
 )
 pregress_origin.add_argument(
@@ -4848,8 +4444,6 @@ pregress_origin.add_argument(
     metavar="FLOAT",
     default=None,
     type=float,
-    required=False,
-    action="store",
     help="default=0.5: Minimum transition posterior frequency used for origin leave-one-out.",
 )
 pregress_origin.add_argument(
@@ -4858,8 +4452,6 @@ pregress_origin.add_argument(
     metavar="yes|no",
     default=None,
     type=strtobool,
-    required=False,
-    action="store",
     help="default=no: Refit after omitting events descended from each credible mapped trait origin.",
 )
 pregress_diagnostics.add_argument(
@@ -4868,8 +4460,6 @@ pregress_diagnostics.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional TSV of species-event modes plus lineage deviations, total slopes, intervals, and reliability.",
 )
 pregress_diagnostics.add_argument(
@@ -4878,8 +4468,6 @@ pregress_diagnostics.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional TSV of lineage/origin leave-one-out diagnostics.",
 )
 pregress_origin.add_argument(
@@ -4888,8 +4476,6 @@ pregress_origin.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional TSV of categorical predictor transition-origin diagnostics.",
 )
 pregress.set_defaults(handler=command_regress)
@@ -4910,8 +4496,6 @@ pmark.add_argument(
     metavar="REGEX",
     default=".*",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Regular expression for label search.",
 )
 pmark.add_argument(
@@ -4920,8 +4504,6 @@ pmark.add_argument(
     metavar="mrca|clade|leaf",
     default="clade",
     type=str,
-    required=False,
-    action="store",
     choices=["mrca", "clade", "leaf"],
     help="default=%(default)s: Nodes to be marked.",
 )
@@ -4932,8 +4514,6 @@ pmark.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Mark the label of MRCA/clade whose clade contains only target leaves. "
     "Use with --target mrca/clade",
 )
@@ -4946,7 +4526,6 @@ pmark.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="default=%(default)s: Label to insert to the target node labels.",
 )
 pmark.add_argument(
@@ -4957,8 +4536,6 @@ pmark.add_argument(
     metavar="STR",
     default="",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Separator for --insert-text.",
 )
 pmark.add_argument(
@@ -4969,8 +4546,6 @@ pmark.add_argument(
     metavar="prefix|suffix",
     default="suffix",
     type=str,
-    required=False,
-    action="store",
     choices=["prefix", "suffix"],
     help="default=%(default)s: Place to insert --insert-text.",
 )
@@ -5062,8 +4637,6 @@ pmcmctree.add_argument(
     metavar="PATH",
     default="-",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Output MCMCtree calibration tree or posterior dated NHX tree. "
     'With --vertlife-dataset, write the input tree alongside the age report. Use "-" for STDOUT.',
 )
@@ -5074,7 +4647,6 @@ pmcmctree.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
     help="default=%(default)s: Any species in the left clade. "
     "If you want to set a bound on the node splitting Homo_sapiens and Mus_musculus, "
     "specify one of them (e.g., Homo_sapiens).",
@@ -5086,7 +4658,6 @@ pmcmctree.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
     help="default=%(default)s: Any species in the right clade deriving from the common ancestor. If "
     "you want to set a bound on the node splitting Homo_sapiens and Mus_musculus, specify the "
     "other one that is not used as the left species (e.g., Mus_musculus).",
@@ -5165,8 +4736,6 @@ pmcmctree.add_argument(
     metavar="point|ci|no",
     default="no",
     type=str,
-    required=False,
-    action="store",
     choices=["point", "ci", "no"],
     help="default=%(default)s: Obtain the divergence time from timetree.org. "
     "For point/ci, tip labels are parsed with --species-parser/--species-regex/--species-map-tsv. "
@@ -5181,8 +4750,6 @@ pmcmctree.add_argument(
     metavar="0.0<=FLOAT<=1.0",
     default=0,
     type=unit_interval_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Minimum proportion of the clade size to the total number of species. "
     "If the clade proportion is smaller than this value, time constraints are removed.",
 )
@@ -5242,8 +4809,6 @@ pmcmctree.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Attempt to obtain timetree data using the taxids for higher taxonomic ranks "
     "if the species-level search failed.",
 )
@@ -5252,8 +4817,6 @@ pmcmctree.add_argument(
     metavar="INT",
     default=1,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Number of parallel workers used for TimeTree HTTP requests at the same taxonomic rank.",
 )
 pmcmctree.add_argument(
@@ -5386,8 +4949,6 @@ pmonophyly.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Optional TSV containing a "leaf_name" column and one or more grouping columns.',
 )
 pmonophyly.add_argument(
@@ -5397,8 +4958,6 @@ pmonophyly.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Column name in --trait used to define groups. "
     "When omitted, groups are inferred from species labels parsed from the leaf names.",
 )
@@ -5407,8 +4966,6 @@ pmonophyly.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Evaluate monophyly in unrooted mode.",
 )
 pmonophyly.add_argument(
@@ -5418,8 +4975,6 @@ pmonophyly.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Exit with a non-zero status if any group is not monophyletic.",
 )
 pmonophyly.set_defaults(handler=command_monophyly)
@@ -5442,8 +4997,6 @@ pnhx2nwk.add_argument(
     metavar="B|D|H|S|...",
     default="",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: NHX attribute to use as internal node labels.",
 )
 pnhx2nwk.set_defaults(handler=command_nhx2nwk)
@@ -5465,8 +5018,6 @@ pnwk2table.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Add node ages for ultrametric trees.",
 )
 pnwk2table.add_argument(
@@ -5474,8 +5025,6 @@ pnwk2table.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Add the branch_id of one sister node when available.",
 )
 pnwk2table.set_defaults(handler=command_nwk2table)
@@ -5498,8 +5047,6 @@ pprintlabel.add_argument(
     metavar="REGEX",
     default=".*",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Regular expression for label search.",
 )
 pprintlabel.add_argument(
@@ -5508,8 +5055,6 @@ pprintlabel.add_argument(
     metavar="all|root|leaf|intnode",
     default="all",
     type=str,
-    required=False,
-    action="store",
     choices=["all", "root", "leaf", "intnode"],
     help="default=%(default)s: Nodes to be searched.",
 )
@@ -5518,8 +5063,6 @@ pprintlabel.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Show labels of the sisters instead of targets.",
 )
 pprintlabel.set_defaults(handler=command_printlabel)
@@ -5540,8 +5083,6 @@ pprune.add_argument(
     metavar="REGEX",
     default=".*",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Regular expression for label search.",
 )
 pprune.add_argument(
@@ -5551,8 +5092,6 @@ pprune.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Prune unmatched leaves.",
 )
 pprune.set_defaults(handler=command_prune)
@@ -5573,8 +5112,6 @@ prescale.add_argument(
     metavar="all|root|leaf|intnode",
     default="all",
     type=str,
-    required=False,
-    action="store",
     choices=["all", "root", "leaf", "intnode"],
     help="default=%(default)s: Nodes to be edited.",
 )
@@ -5584,7 +5121,6 @@ prescale.add_argument(
     default=None,
     type=finite_float,
     required=True,
-    action="store",
     help="default=%(default)s: Rescaling factor of branch length.",
 )
 prescale.set_defaults(handler=command_rescale)
@@ -5607,8 +5143,6 @@ proot.add_argument(
     metavar="PATH",
     default="",
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Input newick file 2. Used when --method "transfer". '
     "Leaf labels should be matched to those in --infile.",
 )
@@ -5618,8 +5152,6 @@ proot.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --infile2.",
 )
 proot.add_argument(
@@ -5629,8 +5161,6 @@ proot.add_argument(
     metavar="exact|intersection",
     default="exact",
     type=str,
-    required=False,
-    action="store",
     choices=["exact", "intersection"],
     help="For root transfer, require identical tips or use an unambiguous root split projected onto shared tips.",
 )
@@ -5639,8 +5169,6 @@ proot.add_argument(
     metavar="STR",
     default="midpoint",
     type=str,
-    required=False,
-    action="store",
     choices=[
         "midpoint",
         "outgroup",
@@ -5668,8 +5196,6 @@ proot.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Rooted, strictly bifurcating species tree required by --method reconciliation. Its tip labels must match parsed gene-tip species labels.",
 )
 proot.add_argument(
@@ -5679,8 +5205,6 @@ proot.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --species-tree.",
 )
 proot.add_argument(
@@ -5697,8 +5221,6 @@ proot.add_argument(
     metavar="FLOAT",
     default=1.0,
     type=nonnegative_finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Non-negative duplication weight for --method reconciliation.",
 )
 proot.add_argument(
@@ -5708,8 +5230,6 @@ proot.add_argument(
     metavar="FLOAT",
     default=1.0,
     type=nonnegative_finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Non-negative implied-loss weight for --method reconciliation. Both reconciliation weights cannot be zero.",
 )
 proot.add_argument(
@@ -5717,8 +5237,6 @@ proot.add_argument(
     metavar="STR",
     default="",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: An outgroup label or a comma-separated list of outgroup labels. "
     "For the latter, the clade containing all specified labels are used as an outgroup, "
     "so all labels do not have to be specified for a large clade.",
@@ -5730,8 +5248,6 @@ proot.add_argument(
     metavar="ncbi[,opentree,timetree,...]",
     default="ncbi,opentree,timetree",
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Comma-separated taxonomy/tree sources used when --method "taxonomy" is selected. '
     "Each source is tried in order until rooting succeeds. When taxids are inferred from leaf labels, "
     "taxonomy queries are controlled by --species-parser/--species-regex/--species-map-tsv. "
@@ -5746,8 +5262,6 @@ proot.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: TSV file containing tree leaf labels in the "leaf_name" column and '
     'their taxonomy IDs in the "taxid" column. Used when --method "taxonomy". '
     "If omitted, taxonomy IDs are inferred from leaf labels. This option is used by the NCBI source.",
@@ -5757,8 +5271,6 @@ proot.add_argument(
     metavar="no|species|genus|family|order|...",
     default="no",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Highest taxonomic rank retained when deriving the taxonomy tree for "
     '--method "taxonomy".',
 )
@@ -5781,8 +5293,6 @@ prootcompare.add_argument(
     metavar="all|METHOD[,METHOD,...]",
     default="all",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Rooting methods to compare. 'all' always runs midpoint, MAD, and MV; it also runs outgroup, transfer, and reconciliation when their required inputs are supplied, and independently runs configured taxonomy sources when species names can be parsed (or NCBI taxids are supplied).",
 )
 prootcompare.add_argument(
@@ -5792,8 +5302,6 @@ prootcompare.add_argument(
     metavar="METHOD[,METHOD,...]",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Exclude methods from the resolved method set. 'taxonomy' excludes every taxonomy source.",
 )
 prootcompare.add_argument(
@@ -5804,7 +5312,6 @@ prootcompare.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="PDF showing every best rooting position, including ties, as a branch marker.",
 )
 prootcompare.add_argument(
@@ -5813,8 +5320,6 @@ prootcompare.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Rooted reference tree for the transfer method. With --methods all, supplying this option enables transfer automatically.",
 )
 prootcompare.add_argument(
@@ -5823,8 +5328,6 @@ prootcompare.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --infile2.",
 )
 prootcompare.add_argument(
@@ -5834,8 +5337,6 @@ prootcompare.add_argument(
     metavar="exact|intersection",
     default="exact",
     type=str,
-    required=False,
-    action="store",
     choices=["exact", "intersection"],
     help="default=%(default)s: Require identical tips for transfer or project the reference root onto shared tips.",
 )
@@ -5846,8 +5347,6 @@ prootcompare.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Rooted, strictly bifurcating species tree for reconciliation. With --methods all, supplying this option enables reconciliation automatically.",
 )
 prootcompare.add_argument(
@@ -5857,8 +5356,6 @@ prootcompare.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --species-tree.",
 )
 prootcompare.add_argument(
@@ -5868,8 +5365,6 @@ prootcompare.add_argument(
     metavar="FLOAT",
     default=1.0,
     type=nonnegative_finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Non-negative reconciliation duplication weight.",
 )
 prootcompare.add_argument(
@@ -5879,8 +5374,6 @@ prootcompare.add_argument(
     metavar="FLOAT",
     default=1.0,
     type=nonnegative_finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Non-negative reconciliation implied-loss weight. Both reconciliation weights cannot be zero.",
 )
 prootcompare.add_argument(
@@ -5888,8 +5381,6 @@ prootcompare.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Outgroup label or comma-separated labels. With --methods all, supplying this option enables outgroup rooting automatically.",
 )
 prootcompare.add_argument(
@@ -5899,8 +5390,6 @@ prootcompare.add_argument(
     metavar="ncbi[,opentree,timetree,...]",
     default="ncbi,opentree,timetree",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Taxonomy sources to evaluate independently. Under --methods all they are enabled when every tip yields a species name; NCBI is also enabled by --taxid-tsv.",
 )
 prootcompare.add_argument(
@@ -5910,8 +5399,6 @@ prootcompare.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='TSV with "leaf_name" and "taxid" columns for the NCBI taxonomy method.',
 )
 prootcompare.add_argument(
@@ -5919,8 +5406,6 @@ prootcompare.add_argument(
     metavar="no|species|genus|family|order|...",
     default="no",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Highest taxonomic rank retained for NCBI rooting.",
 )
 prootcompare.add_argument(
@@ -5930,8 +5415,6 @@ prootcompare.add_argument(
     metavar="INCHES",
     default=None,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=auto: PDF figure width in inches. Auto expands unrooted trees according to tip-label density, from 7.2 up to 200 inches.",
 )
 prootcompare.add_argument(
@@ -5941,8 +5424,6 @@ prootcompare.add_argument(
     metavar="INCHES",
     default=None,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=auto: PDF figure height in inches.",
 )
 prootcompare.add_argument(
@@ -5952,8 +5433,6 @@ prootcompare.add_argument(
     metavar="POINTS",
     default=8.0,
     type=finite_float,
-    required=False,
-    action="store",
     help="default=%(default)s: Tip-label and legend font size in points.",
 )
 prootcompare.add_argument(
@@ -5963,9 +5442,7 @@ prootcompare.add_argument(
     metavar="auto|yes|no",
     default="auto",
     type=str,
-    required=False,
     choices=["auto", "yes", "no"],
-    action="store",
     help="default=%(default)s: Show tip labels. Auto omits them above 200 tips to keep large comparison PDFs readable.",
 )
 prootcompare.add_argument(
@@ -5975,9 +5452,7 @@ prootcompare.add_argument(
     metavar="auto|equal-daylight|equal-angle",
     default="auto",
     type=str,
-    required=False,
     choices=["auto", "equal-daylight", "equal-angle"],
-    action="store",
     help="default=%(default)s: Unrooted layout algorithm. Auto uses equal-daylight through 2,000 displayed nodes and equal-angle for larger trees.",
 )
 prootcompare.add_argument(
@@ -5987,8 +5462,6 @@ prootcompare.add_argument(
     metavar="PATH.json",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Optional JSON report containing resolved layout dimensions and collision counts.",
 )
 prootcompare.set_defaults(handler=command_rootcompare)
@@ -6012,8 +5485,6 @@ psanitize.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Remove singleton nodes represented as double brackets.",
 )
 psanitize.add_argument(
@@ -6023,8 +5494,6 @@ psanitize.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Resolve multifurcation (polytomy) nodes into dichotomies with zero-length branches.",
 )
 psanitize.add_argument(
@@ -6034,8 +5503,6 @@ psanitize.add_argument(
     metavar="none|single|double",
     default="none",
     type=str,
-    required=False,
-    action="store",
     choices=["none", "single", "double"],
     help="default=%(default)s: Quotation of node and leaf names."
     "none = no quote, single = ', double = \" ",
@@ -6057,8 +5524,6 @@ pshuffle.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Randomize entire tree topology and branch length. "
     "Without --label yes, new topology preserve the leaf label orders and is not completely randomized.",
 )
@@ -6069,8 +5534,6 @@ pshuffle.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Shuffle branch length. Automatically activated when --topology yes.",
 )
 pshuffle.add_argument(
@@ -6078,8 +5541,6 @@ pshuffle.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Shuffle leaf labels.",
 )
 pshuffle.add_argument(
@@ -6087,8 +5548,6 @@ pshuffle.add_argument(
     metavar="INT",
     default=None,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Random seed for reproducible topology, branch-length, and label shuffling.",
 )
 pshuffle.set_defaults(handler=command_shuffle)
@@ -6110,8 +5569,6 @@ pskim.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Path to a trait table (TSV) containing leaf names in the "leaf_name" column and one or more trait columns. '
     "If not specified, all leaves are treated as a single group and randomly sampled.",
 )
@@ -6122,8 +5579,6 @@ pskim.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Column name in the trait table used to group leaves before sampling. "
     "Leaves in a clade are treated as a group if all non-missing values in the specified column are identical. "
     "If not specified, all leaves are treated as a single group.",
@@ -6135,8 +5590,6 @@ pskim.add_argument(
     metavar="INT",
     default=1,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Number of leaves to retain per clade (group). "
     "If a clade (group) contains fewer leaves than this value, all of its leaves are retained.",
 )
@@ -6147,8 +5600,6 @@ pskim.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether to prioritize leaves with non-missing trait values when sampling.",
 )
 pskim.add_argument(
@@ -6158,8 +5609,6 @@ pskim.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Column name in the trait table used to rank leaves within each group before sampling. "
     "If not specified, leaves are randomly sampled within each group.",
 )
@@ -6170,8 +5619,6 @@ pskim.add_argument(
     metavar="ascending|descending",
     default="ascending",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Sorting order for --filter-by values. "
     "If multiple leaves within a group have the same value, they are randomly sampled.",
 )
@@ -6182,8 +5629,6 @@ pskim.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Whether to output a pruned tree retaining only minimal clades with multiple non-missing trait values.",
 )
 pskim.add_argument(
@@ -6193,8 +5638,6 @@ pskim.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Output prefix for group-assignment TSVs named <PATH>.all.tsv and <PATH>.sampled.tsv.",
 )
 pskim.add_argument(
@@ -6204,8 +5647,6 @@ pskim.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help=argparse.SUPPRESS,
 )
 pskim.add_argument(
@@ -6213,8 +5654,6 @@ pskim.add_argument(
     metavar="INT",
     default=None,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Random seed for reproducible sampling and tie-breaking.",
 )
 pskim.set_defaults(handler=command_skim)
@@ -6237,8 +5676,6 @@ psample.add_argument(
     metavar="INT",
     default=1,
     type=int,
-    required=False,
-    action="store",
     help="default=%(default)s: Number of leaves to select.",
 )
 psample.add_argument(
@@ -6246,8 +5683,6 @@ psample.add_argument(
     metavar="max-pd|ranked",
     default="max-pd",
     type=str,
-    required=False,
-    action="store",
     choices=["max-pd", "ranked"],
     help="default=%(default)s: Leaf selection method. "
     "max-pd greedily maximizes phylogenetic diversity; ranked selects the first N leaves after filters and ranking.",
@@ -6257,8 +5692,6 @@ psample.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help='default=%(default)s: Optional TSV containing leaf names in the "leaf_name" column and metadata columns used by --filter/--rank. '
     "If not specified, all leaves are sampled from the input tree.",
 )
@@ -6267,7 +5700,6 @@ psample.add_argument(
     metavar="COLUMN:OP:VALUE",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="default=%(default)s: Keep leaves whose metadata column satisfies a condition. "
     "Can be specified multiple times. Supported operators: ge, gt, le, lt, eq, ne. "
@@ -6278,7 +5710,6 @@ psample.add_argument(
     metavar="COLUMN:asc|desc",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="default=%(default)s: Rank retained leaves before sampling. Can be specified multiple times. "
     "For max-pd, rank order is used as a deterministic tie-breaker. "
@@ -6291,8 +5722,6 @@ psample.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Allow fewer than --n leaves when filters leave too few candidates.",
 )
 psample.add_argument(
@@ -6303,8 +5732,6 @@ psample.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Optional TSV report for selected leaves, including selection order and metadata columns.",
 )
 psample.set_defaults(handler=command_sample)
@@ -6326,7 +5753,6 @@ psubtree.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
     help="default=%(default)s: Any leaf names in the left clade. For example, "
     "to extract the subtree with the root node splitting Homo_sapiens and Mus_musculus, "
     "specify one of them (e.g., Homo_sapiens).",
@@ -6338,7 +5764,6 @@ psubtree.add_argument(
     metavar="STR",
     default=None,
     type=str,
-    required=False,
     help="default=%(default)s: Any leaf names in the right clade. For example, "
     "to extract the subtree with the root node splitting Homo_sapiens and Mus_musculus, "
     "specify the other one that is not used as --left-leaf (e.g., Mus_musculus).",
@@ -6348,7 +5773,6 @@ psubtree.add_argument(
     metavar="leaf1,leaf2,leaf3,...",
     default=None,
     type=str,
-    required=False,
     help="default=%(default)s: Comma-separated list of leaves. "
     "The output subtree has their most-recent common ancestor as the root. "
     "--left-leaf and --right-leaf are ignored if this option is specified. "
@@ -6359,8 +5783,6 @@ psubtree.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: The output subtree represents orthogroup(s) that contain all "
     "specified leaves. Species assignment is controlled by "
     "--species-parser/--species-regex/--species-map-tsv.",
@@ -6372,8 +5794,6 @@ psubtree.add_argument(
     metavar="FLOAT",
     default=0,
     type=unit_interval_float,
-    required=False,
-    action="store",
     help="default=%(default)s: The threshold of duplication-confidence score for orthogroup delimitation. "
     "0 = most stringent, 1 = most relaxed. "
     "For the score, see https://www.ensembl.org/info/genome/compara/homology_types.html",
@@ -6399,7 +5819,6 @@ ptransfer.add_argument(
     default=None,
     type=str,
     required=True,
-    action="store",
     help="Source Newick tree. Topologies may differ; taxon matching is controlled by --taxon-mode.",
 )
 ptransfer.add_argument(
@@ -6408,8 +5827,6 @@ ptransfer.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: ETE tree format for --infile2.",
 )
 ptransfer.add_argument(
@@ -6418,8 +5835,6 @@ ptransfer.add_argument(
     metavar="all|root|leaf|intnode",
     default="all",
     type=str,
-    required=False,
-    action="store",
     choices=["all", "root", "leaf", "intnode"],
     help="default=%(default)s: Nodes to be edited.",
 )
@@ -6428,8 +5843,6 @@ ptransfer.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: transfer node names.",
 )
 ptransfer.add_argument(
@@ -6437,8 +5850,6 @@ ptransfer.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: transfer support values.",
 )
 ptransfer.add_argument(
@@ -6446,8 +5857,6 @@ ptransfer.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: transfer branch length.",
 )
 ptransfer.add_argument(
@@ -6455,7 +5864,6 @@ ptransfer.add_argument(
     metavar="KEY",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="Transfer an arbitrary NHX property without renaming it. May be repeated or comma-separated.",
 )
@@ -6466,7 +5874,6 @@ ptransfer.add_argument(
     metavar="SOURCE=TARGET",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="Transfer and rename an arbitrary NHX property. May be repeated.",
 )
@@ -6475,8 +5882,6 @@ ptransfer.add_argument(
     metavar="STR/NUMERIC",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="default=%(default)s: Fill values instead of leaving as is, if no corresponding node is found.",
 )
 ptransfer.add_argument(
@@ -6486,8 +5891,6 @@ ptransfer.add_argument(
     metavar="exact|intersection",
     default="exact",
     type=str,
-    required=False,
-    action="store",
     choices=["exact", "intersection"],
     help="Require identical tips or map only unique projections onto shared tips.",
 )
@@ -6498,8 +5901,6 @@ ptransfer.add_argument(
     metavar="clade|split",
     default="clade",
     type=str,
-    required=False,
-    action="store",
     choices=["clade", "split"],
     help="Match rooted descendant clades or root-independent canonical edge splits.",
 )
@@ -6510,7 +5911,6 @@ ptransfer.add_argument(
     metavar="TARGET_PROPERTY=POLICY",
     default=[],
     type=str,
-    required=False,
     action="append",
     help="Resolve root-edge ambiguity per target property. Policies: auto, skip, equal-only, matching-side, mean, min, max, edge-total. May be repeated.",
 )
@@ -6521,8 +5921,6 @@ ptransfer.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Permit support and branch-length transfer through projected matches. Use only when shared-tip equivalence is sufficient.",
 )
 ptransfer.add_argument(
@@ -6530,8 +5928,6 @@ ptransfer.add_argument(
     metavar="compatible-only|strict",
     default="compatible-only",
     type=str,
-    required=False,
-    action="store",
     choices=["compatible-only", "strict"],
     help="Skip incompatible requests, or require exact (not projected) matches for every requested value.",
 )
@@ -6540,8 +5936,6 @@ ptransfer.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    required=False,
-    action="store",
     help="Optional per-node TSV with matches, values, skipped requests, and ambiguity reasons.",
 )
 ptransfer.set_defaults(handler=command_transfer)
@@ -6565,8 +5959,6 @@ pvalidate.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Check whether leaf labels are parseable as species labels and species groups are monophyletic.",
 )
 pvalidate.add_argument(
@@ -6576,8 +5968,6 @@ pvalidate.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Mark unrooted or unknown-rooting trees as invalid. Declared rooted polytomies are accepted.",
 )
 pvalidate.add_argument(
@@ -6595,8 +5985,6 @@ pvalidate.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Mark non-ultrametric trees as invalid.",
 )
 pvalidate.add_argument(
@@ -6606,8 +5994,6 @@ pvalidate.add_argument(
     metavar="yes|no",
     default="yes",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: For multiple input trees, mark trees whose leaf set differs from the first tree as invalid.",
 )
 pvalidate.add_argument(
@@ -6617,8 +6003,6 @@ pvalidate.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: For multiple input trees with the same leaf set, mark trees whose rooting status or partition into immediate root-child clades differs from the first parsed tree as invalid.",
 )
 pvalidate.add_argument(
@@ -6628,8 +6012,6 @@ pvalidate.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Mark trees with singleton or multifurcating internal nodes as invalid.",
 )
 pvalidate.add_argument(
@@ -6639,8 +6021,6 @@ pvalidate.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Mark trees with missing internal support values as invalid.",
 )
 pvalidate.add_argument(
@@ -6650,8 +6030,6 @@ pvalidate.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Mark trees with auto-format ambiguity as invalid.",
 )
 pvalidate.add_argument(
@@ -6661,8 +6039,6 @@ pvalidate.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Mark trees containing quoted node names as invalid.",
 )
 pvalidate.add_argument(
@@ -6672,8 +6048,6 @@ pvalidate.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    required=False,
-    action="store",
     help="default=%(default)s: Exit with a non-zero status if any reported issue is found.",
 )
 pvalidate.set_defaults(handler=command_validate)

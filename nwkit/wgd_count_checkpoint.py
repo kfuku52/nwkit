@@ -11,19 +11,12 @@ from pathlib import Path
 
 import numpy as np
 
+from nwkit.file_paths import sha256_file
 from nwkit.output_transaction import output_lock_path, write_text_output
 from nwkit.shift_native_provenance import native_implementation_sha256
 from nwkit.util import acquire_exclusive_lock
 from nwkit.wgd_count_fit import CountFit, CountScan, ScanCandidate
 from nwkit.wgd_count_model import MultiplicationEvent
-
-
-def _digest(path):
-    result = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            result.update(chunk)
-    return result.hexdigest()
 
 
 def checkpoint_inputs(args):
@@ -33,7 +26,8 @@ def checkpoint_inputs(args):
     if any(getattr(args, key) == "-" for key in inputs):
         raise ValueError("WGD checkpoint requires file inputs, not STDIN.")
     return {
-        key: _digest(path) if (path := getattr(args, key)) else None for key in inputs
+        key: sha256_file(path) if (path := getattr(args, key)) else None
+        for key in inputs
     }
 
 

@@ -60,13 +60,6 @@ def _projected_split_from_taxa(taxa, shared_taxa):
     return canonical_split(side, complement)
 
 
-def _mapping_key(node_class, taxa, shared_taxa, match_basis):
-    projected_taxa = frozenset(taxa & shared_taxa)
-    if node_class in ("root", "leaf") or match_basis == "clade":
-        return projected_taxa
-    return _projected_split_from_taxa(taxa, shared_taxa)
-
-
 def _projected_masks(tree, taxon_to_bit, *, stringify_names=True):
     masks = dict()
     for node in tree.traverse(strategy="postorder"):

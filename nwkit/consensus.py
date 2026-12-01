@@ -1,5 +1,4 @@
 import math
-import multiprocessing
 import sys
 from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
@@ -15,10 +14,12 @@ from nwkit.util import (
     MISSING_SUPPORT_VALUE,
     TREE_FORMAT_PROP,
     count_set_bits,
+    get_process_pool_context,
     get_subtree_leaf_bitmasks,
     iter_tree_strings,
     read_tree,
     remove_singleton,
+    validate_threads,
     validate_unique_named_leaves,
     write_tree,
 )
@@ -189,23 +190,6 @@ def _aggregate_branch_lengths(observations, method, *, masks=None):
         else:
             raise ValueError("Unsupported '--branch-length': {}".format(method))
     return out
-
-
-def _validate_threads(threads):
-    try:
-        threads = int(threads)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("'--threads' must be an integer.") from exc
-    if threads <= 0:
-        raise ValueError("'--threads' must be positive.")
-    return threads
-
-
-def _get_process_pool_context():
-    try:
-        return multiprocessing.get_context("forkserver")
-    except ValueError:
-        return None
 
 
 def _initialize_clade_collection(first_tree):
@@ -396,7 +380,7 @@ def _collect_clade_stats_from_tree_strings(
         first_tree_string = next(tree_string_iterator)
     except StopIteration:
         raise ValueError("No input trees were found for consensus.") from None
-    threads = _validate_threads(threads)
+    threads = validate_threads(threads)
     if branch_length_method is None:
         branch_length_method = "median" if collect_branch_lengths else "none"
     first_tree = read_tree(
@@ -465,7 +449,7 @@ def _collect_clade_stats_from_tree_strings(
         )
     else:
         executor_kwargs = {"max_workers": threads}
-        process_pool_context = _get_process_pool_context()
+        process_pool_context = get_process_pool_context()
         if process_pool_context is not None:
             executor_kwargs["mp_context"] = process_pool_context
         with ProcessPoolExecutor(**executor_kwargs) as executor:
@@ -501,45 +485,6 @@ def _collect_clade_stats_from_tree_strings(
                         target_branch_length_observations=branch_length_observations,
                         source=chunk_result,
                     )
-    return (
-        leaf_names,
-        leaf_name_to_bit,
-        all_mask,
-        dict(clade_weights),
-        dict(branch_length_observations),
-    )
-
-
-def _collect_clade_stats(
-    trees,
-    tree_weights,
-    collect_branch_lengths=True,
-    comparison="rooted",
-):
-    first_tree = trees[0]
-    leaf_names, leaf_name_to_bit, all_mask = _initialize_clade_collection(first_tree)
-    clade_weights: defaultdict[int, float] = defaultdict(float)
-    branch_length_observations: defaultdict[int, list[Any]] = defaultdict(list)
-    for tree_index, (tree, tree_weight) in enumerate(
-        zip(trees, tree_weights, strict=True), start=1
-    ):
-        _, _, _, tree_clade_weights, tree_branch_length_observations = (
-            _collect_single_tree_clade_stats(
-                tree=tree,
-                tree_weight=tree_weight,
-                tree_index=tree_index,
-                leaf_names=leaf_names,
-                leaf_name_to_bit=leaf_name_to_bit,
-                collect_branch_lengths=collect_branch_lengths,
-                branch_length_method="median" if collect_branch_lengths else "none",
-                comparison=comparison,
-            )
-        )
-        _merge_clade_stats(
-            target_clade_weights=clade_weights,
-            target_branch_length_observations=branch_length_observations,
-            source=(tree_clade_weights, tree_branch_length_observations),
-        )
     return (
         leaf_names,
         leaf_name_to_bit,

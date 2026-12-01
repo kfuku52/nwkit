@@ -75,12 +75,12 @@ from nwkit.regress import (
     _profile_covariance_fit,
     validate_dense_gaussian_size,
 )
-from nwkit.regression_observation import read_censoring_models
+from nwkit.regression_observation import map_response_auxiliary, read_censoring_models
 from nwkit.replicates import TIP_SUMMARY_COLUMNS
 from nwkit.rooting_state import require_rooted
 from nwkit.sparse_laplace import GmrfPredictorUncertainty
 from nwkit.util import (
-    normalized_missing_path_key,
+    paths_identify_same_file,
     read_tip_table,
     read_tree,
     validate_distinct_output_paths,
@@ -3036,13 +3036,6 @@ def _auxiliary_biological_values(numeric_column, groups, column, leaf_name, tip_
     return np.asarray(observations, dtype=float)
 
 
-def _response_auxiliary_mapping(column_by_response, values_by_column):
-    return {
-        response: values_by_column[column]
-        for response, column in column_by_response.items()
-    }
-
-
 def _sampling_covariance_table(covariance_by_trait, leaf_names):
     names = np.asarray(leaf_names, dtype=object)
 
@@ -3325,16 +3318,14 @@ def build_ordinary_regression(
         duplicate_policy,
         allow_missing=True,
     )
-    response_offsets = _response_auxiliary_mapping(
+    response_offsets = map_response_auxiliary(
         response_offset_columns, regular_auxiliary
     )
-    response_trials = _response_auxiliary_mapping(
-        response_trial_columns, regular_auxiliary
-    )
-    response_censor_lower = _response_auxiliary_mapping(
+    response_trials = map_response_auxiliary(response_trial_columns, regular_auxiliary)
+    response_censor_lower = map_response_auxiliary(
         response_lower_columns, censor_auxiliary
     )
-    response_censor_upper = _response_auxiliary_mapping(
+    response_censor_upper = map_response_auxiliary(
         response_upper_columns, censor_auxiliary
     )
     response_censoring_models = read_censoring_models(
@@ -3444,19 +3435,6 @@ def build_ordinary_regression(
     )
 
 
-def _paths_identify_same_file(input_path, output_path):
-    if normalized_missing_path_key(input_path) == normalized_missing_path_key(
-        output_path
-    ):
-        return True
-    if not os.path.exists(input_path) or not os.path.exists(output_path):
-        return False
-    try:
-        return os.path.samefile(input_path, output_path)
-    except OSError:
-        return False
-
-
 def _validate_outputs_do_not_replace_inputs(input_paths, output_paths):
     for input_path in input_paths:
         if input_path in (None, "", "-"):
@@ -3464,7 +3442,7 @@ def _validate_outputs_do_not_replace_inputs(input_paths, output_paths):
         for output_path in output_paths:
             if output_path in (None, "", "-"):
                 continue
-            if _paths_identify_same_file(input_path, output_path):
+            if paths_identify_same_file(input_path, output_path):
                 raise ValueError(
                     "Conventional regression output must not overwrite an input file: '{}'.".format(
                         os.path.realpath(output_path)

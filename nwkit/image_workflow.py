@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from nwkit.file_paths import sha256_file as sha256_file
 from nwkit.image_metadata import normalize_species_name
 from nwkit.output_transaction import output_transaction
 from nwkit.taxonomic_labels import (
@@ -157,14 +158,6 @@ class RequestPacer:
                 if delay > 0:
                     time.sleep(delay)
                 self.next_request[source] = time.monotonic() + self.intervals[source]
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _fingerprint(value):

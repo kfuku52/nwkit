@@ -371,6 +371,25 @@ def count_set_bits(value):
     return int(value).bit_count()
 
 
+def get_process_pool_context():
+    import multiprocessing
+
+    try:
+        return multiprocessing.get_context("forkserver")
+    except ValueError:
+        return None
+
+
+def validate_threads(threads):
+    try:
+        threads = int(threads)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("'--threads' must be an integer.") from exc
+    if threads <= 0:
+        raise ValueError("'--threads' must be positive.")
+    return threads
+
+
 def warn_cleanup_failure(resource_label, exc):
     sys.stderr.write("Warning: failed to clean up {}: {}\n".format(resource_label, exc))
 
@@ -1252,6 +1271,15 @@ def _taxonomy_cache_is_stale(dbfile, args):
     return time.time() - os.path.getmtime(dbfile) > _taxonomy_cache_max_age_seconds(
         args
     )
+
+
+def close_ncbi_db(ncbi):
+    db = getattr(ncbi, "db", None)
+    if db is not None:
+        try:
+            db.close()
+        except Exception as exc:
+            warn_cleanup_failure("NCBI taxonomy database handle", exc)
 
 
 def get_ete_ncbitaxa(args=None):

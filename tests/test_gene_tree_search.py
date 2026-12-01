@@ -232,6 +232,7 @@ def test_bmi1_is_detected_generally_and_fixture_has_provenance():
         (">A\nAC\n>A\nAC\n", "unique"),
         (">A\nAC\n>C\nAC\n", "mismatch"),
         (">A\n--\n>B\nAC\n", "observed"),
+        (">A\nA C\n>B\nAC\n", "Whitespace"),
     ],
 )
 def test_alignment_failures(text, match, tmp_path):
@@ -239,6 +240,14 @@ def test_alignment_failures(text, match, tmp_path):
     path.write_text(text)
     with pytest.raises(ValueError, match=match):
         read_alignment(path, ("A", "B"))
+
+
+def test_wrapped_alignment_preserves_sequences_and_reports_iterator_names(tmp_path):
+    path = tmp_path / "alignment.fa"
+    path.write_text(">A\nac\ngt\n>B\ntg\nca\n")
+    assert read_alignment(path, iter("AB")) == {"A": "ACGT", "B": "TGCA"}
+    with pytest.raises(ValueError, match=r"missing=\['C'\], extra=\['B'\]"):
+        read_alignment(path, iter("AC"))
 
 
 def test_gene_rax_eval_rejects_changed_topology(coupled, tmp_path):

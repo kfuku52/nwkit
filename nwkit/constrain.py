@@ -18,6 +18,7 @@ from nwkit.species_parser import get_species_parser
 from nwkit.tree_outputs import write_table_report, write_tree_with_tables
 from nwkit.util import (
     TREE_FORMAT_PROP,
+    close_ncbi_db,
     extract_taxonomy_query,
     get_ete_ncbitaxa,
     label2sciname,
@@ -26,7 +27,6 @@ from nwkit.util import (
     read_tree,
     remove_singleton,
     validate_unique_named_leaves,
-    warn_cleanup_failure,
     write_tree,
 )
 
@@ -44,17 +44,6 @@ def _read_apg_backbone(backbone):
         resources.files(package_name).joinpath(file_path).read_text(encoding="utf-8")
     )
     return ete4.Tree(nwk_string, parser=0)
-
-
-def _close_ncbi_db(ncbi):
-    if ncbi is None:
-        return
-    db = getattr(ncbi, "db", None)
-    if db is not None:
-        try:
-            db.close()
-        except Exception as exc:
-            warn_cleanup_failure("NCBI taxonomy database handle", exc)
 
 
 def read_taxid_tsv(taxid_tsv):
@@ -210,7 +199,7 @@ def get_lineages(labels, rank, args=None, ncbi=None, audit=None):
         return lineages
     finally:
         if owns_ncbi:
-            _close_ncbi_db(ncbi)
+            close_ncbi_db(ncbi)
 
 
 def get_lineage_from_taxid(taxid, ncbi, rank):
@@ -260,7 +249,7 @@ def get_lineages_from_taxid(taxid_df, rank, args=None, ncbi=None, audit=None):
         return lineages
     finally:
         if owns_ncbi:
-            _close_ncbi_db(ncbi)
+            close_ncbi_db(ncbi)
 
 
 def match_taxa(tree, labels, backbone_method, args=None, audit=None):
@@ -347,7 +336,7 @@ def match_taxa(tree, labels, backbone_method, args=None, audit=None):
                 leaf.props["taxon_names"].append(label)
         return tree
     finally:
-        _close_ncbi_db(ncbi)
+        close_ncbi_db(ncbi)
 
 
 def delete_nomatch_leaves(tree):
@@ -403,7 +392,7 @@ def get_mrca_taxid(multi_counts, args=None):
                 max_ancestor_num = ancestor_num
         return mrca_taxid
     finally:
-        _close_ncbi_db(ncbi)
+        close_ncbi_db(ncbi)
 
 
 def get_max_ancestor_overlap_node(tree, ancestors):
@@ -788,7 +777,7 @@ def constrain_main(args):
                 ncbi=ncbi,
             )
         finally:
-            _close_ncbi_db(ncbi)
+            close_ncbi_db(ncbi)
     else:
         if args.backbone.endswith("user"):
             tree = read_tree(

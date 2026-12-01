@@ -502,9 +502,12 @@ numerical boundary follows from ordinary-input validation.
 
 The unmodified official IQ-TREE 3.1.4 validation also compares sibling codon
 branches near `8e-11` and `6e-11` with independent SciPy matrix-exponential
-pruning. This case passes at the existing IQ2MC text-export tolerances
-(NLL absolute `2e-5`; score relative `1e-5`, absolute `3e-4`). It requires no
-upstream patch and does not establish accuracy at every numerical boundary.
+pruning. The original run passed the IQ2MC text-export tolerances of `2e-5`
+absolute for NLL and `1e-5` relative plus `3e-4` absolute for the score.
+On macOS 27.0.1 ARM64 with the official 3.1.4 CLI, the tiny-branch NLL was
+`1574.15409235` against the SciPy 1.17.1 reference of `1574.154035500391`.
+This difference exceeds the NLL tolerance. The score passed, and both
+ordinary-length controls agreed in NLL to within `1e-9`.
 
 ### Sequence initialization at a chronology boundary
 

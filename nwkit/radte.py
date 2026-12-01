@@ -1,6 +1,5 @@
 """Native Reconciliation-Assisted Divergence Time Estimation entry point."""
 
-import hashlib
 import json
 import sys
 import time
@@ -13,6 +12,7 @@ import scipy
 
 from nwkit import __version__
 from nwkit.clade_index import CladeIndex
+from nwkit.file_paths import sha256_file
 from nwkit.output_transaction import output_transaction, validate_output_targets
 from nwkit.radte_codon import CODON_MODELS
 from nwkit.radte_inputs import read_inputs
@@ -70,14 +70,6 @@ def radte_paths(prefix):
     if not isinstance(prefix, str) or prefix.strip() in {"", "-"}:
         raise ValueError("--out-prefix must be a nonempty filesystem prefix.")
     return {name: str(prefix) + suffix for name, suffix in RADTE_SUFFIXES.items()}
-
-
-def _hash_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def validate_options(args):
@@ -298,7 +290,7 @@ def prepare_sequence_likelihood(c, args):
         from nwkit.radte_iqtree import prepare_iqtree
 
         exact, metadata = prepare_iqtree(c, args)
-        metadata["alignment_sha256"] = _hash_file(args.alignment)
+        metadata["alignment_sha256"] = sha256_file(args.alignment)
         return exact, metadata
     metadata = dict(
         model=args.substitution_model or default_sequence_model(args.alignment),
@@ -353,7 +345,7 @@ def prepare_sequence_likelihood(c, args):
         exchangeabilities=exact.exchangeabilities.tolist()
         if exact.model == "gtr"
         else None,
-        alignment_sha256=_hash_file(args.alignment),
+        alignment_sha256=sha256_file(args.alignment),
     )
     if codon:
         metadata.update(
@@ -674,7 +666,7 @@ def radte_main(args):
         inputs, list(paths.items()), label="RADTE output"
     )
     validate_output_targets(paths.values(), follow_symlinks=False)
-    hashes = {name: _hash_file(path) for name, path in inputs if path}
+    hashes = {name: sha256_file(path) for name, path in inputs if path}
     c = read_inputs(args)
     paml_trace = pd.DataFrame(columns=["chain", "Gen"])
     problem = None
@@ -774,7 +766,7 @@ def radte_main(args):
                 **result_figure_options(args),
             )
         manifest["output_sha256"] = {
-            key: _hash_file(staged[path])
+            key: sha256_file(staged[path])
             for key, path in paths.items()
             if key != "manifest"
         }

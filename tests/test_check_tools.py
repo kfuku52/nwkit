@@ -31,6 +31,20 @@ def default_check_environment(monkeypatch):
     monkeypatch.delenv("NWKIT_TEST_WORKERS", raising=False)
 
 
+def test_distribution_comparison_checks_content_and_length(tmp_path):
+    compare = load_tool("check_dist")._same_contents
+    left, right = tmp_path / "left", tmp_path / "right"
+    prefix = b"a" * (1024 * 1024)
+    left.write_bytes(prefix + b"b")
+    right.write_bytes(prefix + b"b")
+    assert compare(left, right)
+    right.write_bytes(prefix + b"c")
+    assert not compare(left, right)
+    right.write_bytes(prefix)
+    assert not compare(left, right)
+    assert not compare(right, left)
+
+
 @pytest.mark.parametrize("workers", ["0", "-1", "auto", "1.5", "33", ""])
 def test_parallel_validation_rejects_invalid_worker_counts(monkeypatch, workers):
     monkeypatch.setenv("NWKIT_TEST_WORKERS", workers)
@@ -352,6 +366,7 @@ def test_complexity_keys_distinguish_methods_and_nested_functions():
                 ],
             },
             {"type": "function", "name": "fit", "complexity": 3},
+            {"type": "method", "classname": "Model", "name": "fit", "complexity": 2},
         ]
     }
     assert maintainability.function_complexities(results) == {

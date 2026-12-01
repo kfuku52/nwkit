@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 from nwkit import __version__
+from nwkit.file_paths import sha256_file
 from nwkit.gene_tree_search_generax import (
     evaluate_candidates,
     read_alignment,
@@ -103,7 +104,7 @@ def _input_provenance(args):
             source = Path(path).resolve()
             records[name] = {
                 "path": str(source),
-                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                "sha256": sha256_file(source),
             }
     return records
 
