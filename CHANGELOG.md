@@ -4,6 +4,22 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.13] - 2026-12-02
+
+- Protect analysis inputs, outputs and WGD checkpoint files from conflicting
+  audit or output paths, including SQLite bootstrap progress files.
+- Preserve leading zeros in tip labels and reject duplicate TSV headers and
+  rows with extra fields before they can shift values into the wrong columns.
+- Preserve the variance of repeated nodes in Gaussian covariance calculations
+  and retry MCMCtree segments when their saved checksum records are malformed.
+- Reuse native SHIFT models and WGD checkpoints after drawing-only changes.
+  Checkpoints created with the earlier fingerprint require their original
+  installation for replay.
+- Decompress GeneRax alignments once per search and reduce temporary storage
+  when building branch statistics tables.
+- Document the macOS ARM64 IQ-TREE 3.1.4 likelihood discrepancy on extremely
+  short codon branches, with a Linux comparison and an independent reference.
+
 ## [0.47.12] - 2026-12-01
 
 - Recover near-stationary WGD fits with a curvature-based correction on free
