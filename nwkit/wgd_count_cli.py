@@ -20,6 +20,12 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
     )
     for name, default, kind, help_text in (
         (
+            "copy-number-cap",
+            0,
+            int,
+            "Clip each observed and simulated tip count to this maximum (0 disables clipping).",
+        ),
+        (
             "detection-tsv",
             None,
             str,

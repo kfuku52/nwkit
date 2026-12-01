@@ -4,6 +4,14 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.11] - 2026-12-01
+
+- Clip observed and simulated WGD tip counts with an optional per-cell cap.
+- Recover stalled WGD count optimizations with an independently checked
+  bounded solve and retain successful fits when other candidates fail.
+- Resume incomplete bootstrap draws from their saved backgrounds and
+  candidate positions.
+
 ## 0.47.10 (2026-11-30)
 
 - Dependabot dependency update (automated metadata).

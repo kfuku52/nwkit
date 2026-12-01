@@ -676,6 +676,32 @@ def _validate_fixed_events(tree, events):
     return by_node
 
 
+def _validated_observations(counts, num_tips, copy_number_cap):
+    counts = np.asarray(counts, dtype=float)
+    if counts.ndim != 2 or counts.shape[1] != num_tips:
+        raise ValueError("Counts need one column per ordered species-tree tip.")
+    missing = np.isnan(counts)
+    observed = counts[~missing]
+    if (
+        np.any(~np.isfinite(observed))
+        or np.any(observed < 0)
+        or np.any(observed != np.floor(observed))
+    ):
+        raise ValueError("Observed counts must be finite nonnegative integers.")
+    del observed
+    if (
+        isinstance(copy_number_cap, bool)
+        or not isinstance(copy_number_cap, int)
+        or copy_number_cap < 0
+    ):
+        raise ValueError("Copy-number cap must be a nonnegative integer.")
+    if copy_number_cap:
+        counts = np.minimum(counts, copy_number_cap)
+    if counts.shape[0] == 0 or np.any(np.nansum(counts, axis=1) == 0):
+        raise ValueError("Every analyzed family needs at least one observed copy.")
+    return counts, missing
+
+
 class CountLikelihood:
     """Pruning likelihood conditional on >=1 observed copy per family.
 
@@ -694,24 +720,15 @@ class CountLikelihood:
         branch_groups: tuple[int, ...] | None = None,
         ascertainment: str = "observed",
         fixed_events: tuple[MultiplicationEvent, ...] = (),
+        copy_number_cap: int = 0,
     ):
         self.tree = tree
         self.fixed_events = tuple(fixed_events)
         self._fixed_by_node = _validate_fixed_events(tree, self.fixed_events)
-        self.counts = np.asarray(counts, dtype=float)
-        if self.counts.ndim != 2 or self.counts.shape[1] != len(tree.tip_names):
-            raise ValueError("Counts need one column per ordered species-tree tip.")
-        missing = np.isnan(self.counts)
-        observed = self.counts[~missing]
-        if (
-            np.any(~np.isfinite(observed))
-            or np.any(observed < 0)
-            or np.any(observed != np.floor(observed))
-        ):
-            raise ValueError("Observed counts must be finite nonnegative integers.")
-        del observed
-        if self.counts.shape[0] == 0 or np.any(np.nansum(self.counts, axis=1) == 0):
-            raise ValueError("Every analyzed family needs at least one observed copy.")
+        self.counts, missing = _validated_observations(
+            counts, len(tree.tip_names), copy_number_cap
+        )
+        self.copy_number_cap = copy_number_cap
         self.detection = (
             np.ones(len(tree.tip_names))
             if detection is None
@@ -1484,6 +1501,8 @@ class CountLikelihood:
                 raise ValueError(
                     "Simulation cannot sample an ascertained family; check extinction/detection."
                 )
+        if self.copy_number_cap:
+            np.minimum(result, self.copy_number_cap, out=result)
         return result
 
     def _simulation_selection_bits(self):

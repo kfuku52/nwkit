@@ -347,6 +347,7 @@ def wgd_count_main(args):
     )
     design, nodes, clades = _count_tree(tree)
     families, counts = read_counts(args.counts, design.tip_names, args.missing_values)
+    copy_number_cap = getattr(args, "copy_number_cap", 0)
     groups, group_names = _groups(args, design)
     model = CountLikelihood(
         design,
@@ -356,11 +357,12 @@ def wgd_count_main(args):
         branch_groups=groups,
         ascertainment=args.ascertainment,
         fixed_events=_fixed_events(getattr(args, "fixed_events_tsv", None), design),
+        copy_number_cap=copy_number_cap,
     )
-    maximum = np.nanmax(counts)
+    maximum = np.nanmax(model.counts)
     bound = initial_count_bound(maximum)
     if 2 * bound > args.max_states:
-        row, column = np.unravel_index(np.nanargmax(counts), counts.shape)
+        row, column = np.unravel_index(np.nanargmax(model.counts), model.counts.shape)
         raise ValueError(
             f"--max-states={args.max_states} must be at least {2 * bound} for the "
             f"state-doubling check; the largest observed count is {int(maximum)} "
@@ -404,6 +406,25 @@ def wgd_count_main(args):
                 print(
                     "WGM count: scanning observed branches", file=sys.stderr, flush=True
                 )
+                fitted = sum(len(parts) for parts in observed.components.values())
+                fitted += len(observed.candidates or ()) * (len(fractions) + 1)
+                print(
+                    f"WGM count: {fitted} observed fits already saved",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+                def record_component(node, index, fit):
+                    nonlocal fitted
+                    observed.save_component(node, index, fit)
+                    fitted += 1
+                    if fitted % 8 == 0:
+                        print(
+                            f"WGM count: {fitted} observed fits saved",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+
                 result = scan_counts(
                     model,
                     nodes=selected,
@@ -412,7 +433,7 @@ def wgd_count_main(args):
                     completed=observed.candidates or (),
                     on_candidate=observed.save_candidate,
                     completed_components=observed.components,
-                    on_component=observed.save_component,
+                    on_component=record_component,
                     **options,
                 )
                 _verify_fit_inputs(args, input_identity)
@@ -555,6 +576,12 @@ def wgd_count_main(args):
         ]
         metadata["limitations"].append(
             "Supplied background events are treated as exact and retained in every fit and null draw; their selection and uncertainty are not calibrated."
+        )
+    if copy_number_cap:
+        metadata["copy_number_cap"] = copy_number_cap
+        metadata["num_clipped_cells"] = int(np.sum(counts > copy_number_cap))
+        metadata["limitations"].append(
+            "Counts at the cap are fitted as exact counts. Null calibration and adequacy use the same clipping rule."
         )
     if adequacy_draws:
         metadata["background_adequacy"] = count_background_adequacy(

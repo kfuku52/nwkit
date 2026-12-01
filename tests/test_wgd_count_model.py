@@ -27,6 +27,20 @@ def tree():
     )
 
 
+def test_copy_number_cap_preserves_missingness_and_caps_simulation():
+    counts = np.tile([[10, 0], [np.nan, 1]], (12, 1))
+    rates = np.zeros((1, 2))
+    uncapped = CountLikelihood(tree(), counts)
+    capped = CountLikelihood(tree(), counts, copy_number_cap=2)
+    np.testing.assert_array_equal(capped.counts, np.minimum(counts, 2))
+    assert counts[0, 0] == 10
+    draw = uncapped.simulate(rates, 5, np.random.default_rng(2026))
+    assert np.nanmax(draw) > 2
+    np.testing.assert_array_equal(
+        capped.simulate(rates, 5, np.random.default_rng(2026)), np.minimum(draw, 2)
+    )
+
+
 @pytest.mark.parametrize("axis", [0, 1])
 def test_log_probability_sum_retains_tiny_terms_ties_and_impossible_rows(axis):
     values = np.array(

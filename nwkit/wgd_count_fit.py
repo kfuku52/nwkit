@@ -1,14 +1,21 @@
 """Candidate scanning and plug-in, search-wide parametric bootstrap for counts."""
 
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from multiprocessing import get_context
+from multiprocessing.managers import SyncManager
+from queue import Empty
 from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
 
 from nwkit.wgd_count_model import CountLikelihood, MultiplicationEvent
+
+
+class CountConvergenceError(ValueError):
+    """A count fit exhausted its numerical convergence checks."""
 
 
 @dataclass(frozen=True)
@@ -58,7 +65,7 @@ def _objective_gradient(objective, parameters, bounds, *, step_factor=1.0):
     where a fixed log-parameter step can otherwise have substantial h^2 bias.
     """
     gradient = np.empty_like(parameters)
-    value = np.asarray(objective(parameters))
+    value: np.ndarray | None = None
     for column, (low, high) in enumerate(bounds):
         step = (
             step_factor
@@ -77,6 +84,8 @@ def _objective_gradient(objective, parameters, bounds, *, step_factor=1.0):
                 difference = np.asarray(objective(first)) - objective(second)
                 estimate = np.sum(difference) / (2 * increment)
             else:
+                if value is None:
+                    value = np.asarray(objective(parameters))
                 first[column] += direction * increment
                 second[column] += direction * 2 * increment
                 difference = 4 * (np.asarray(objective(first)) - value) - (
@@ -95,16 +104,7 @@ def _projected_gradient_norm(parameters, gradient, bounds):
     )
 
 
-def _fit_at_bound(
-    model,
-    max_count,
-    *,
-    node=None,
-    fraction=0.5,
-    multiplicity=2,
-    initial=None,
-    max_iterations=200,
-):
+def _fit_coordinates(model, node, fraction, multiplicity):
     positive_lengths = [t for t in model.tree.lengths[1:] if t > 0]
     if not positive_lengths:
         raise ValueError("Count fitting needs at least one positive branch length.")
@@ -128,6 +128,76 @@ def _fit_at_bound(
         )
         return rates, root_mean, event
 
+    def pack(fit):
+        if len(fit.rates) != groups:
+            raise ValueError("Initial fit rate groups do not match the count model.")
+        parameters = np.append(
+            np.log(fit.rates.ravel() * time_unit), np.log(fit.root_mean)
+        )
+        if node is not None:
+            parameters = np.append(
+                parameters, fit.event.retention if fit.event else 0.0
+            )
+        return parameters
+
+    return bounds, unpack, pack
+
+
+def revalidate_fit(model, fit, *, max_states, state_tolerance):
+    """Validate a fit against the current numerical model before checkpoint transfer."""
+    event = fit.event
+    node = event.node if event is not None else None
+    bounds, unpack, pack = _fit_coordinates(
+        model,
+        node,
+        event.fraction if event else 0.5,
+        event.multiplicity if event else 2,
+    )
+    parameters = pack(fit)
+    lower, upper = np.asarray(bounds).T
+    if (
+        not fit.converged
+        or not np.all(np.isfinite(parameters))
+        or len(parameters) != fit.num_parameters
+        or np.any(parameters < lower - 1e-12)
+        or np.any(parameters > upper + 1e-12)
+        or fit.max_count < initial_count_bound(np.nanmax(model.counts))
+        or 2 * fit.max_count > max_states
+    ):
+        raise ValueError(
+            "Stored fit parameters do not match the count model or state constraints."
+        )
+    parameters = np.clip(parameters, lower, upper)
+
+    def family_objective(point):
+        rates, root_mean, event = unpack(point)
+        return -model.family_log_likelihoods(rates, root_mean, fit.max_count, event)
+
+    likelihood = model.log_likelihood(fit.rates, fit.root_mean, fit.max_count, event)
+    if not np.isfinite(likelihood) or abs(likelihood - fit.log_likelihood) > 1e-8:
+        raise ValueError("Stored fit log likelihood changed.")
+    gradient = _objective_gradient(family_objective, parameters, bounds, step_factor=2)
+    projected = _projected_gradient_norm(parameters, gradient, bounds)
+    error = model.convergence(fit.rates, fit.root_mean, fit.max_count, event)
+    if not np.isfinite(projected) or projected > 1e-5 or error > state_tolerance:
+        raise CountConvergenceError(
+            f"Stored fit did not revalidate: projected gradient={projected:.6g}; state error={error:.6g}"
+        )
+
+
+def _fit_at_bound(
+    model,
+    max_count,
+    *,
+    node=None,
+    fraction=0.5,
+    multiplicity=2,
+    initial=None,
+    max_iterations=200,
+):
+    bounds, unpack, pack = _fit_coordinates(model, node, fraction, multiplicity)
+    groups = model.num_groups
+
     def objective(parameters):
         rates, root_mean, event = unpack(parameters)
         value = model.log_likelihood(rates, root_mean, max_count, event)
@@ -150,17 +220,7 @@ def _fit_at_bound(
             parameters = np.append(parameters, 0.5)
         starts.append(parameters)
     if initial is not None:
-        rates = initial.rates
-        if len(rates) != groups:
-            raise ValueError("Initial fit rate groups do not match the count model.")
-        parameters = np.append(
-            np.log(rates.ravel() * time_unit), np.log(initial.root_mean)
-        )
-        if node is not None:
-            parameters = np.append(
-                parameters, initial.event.retention if initial.event else 0.0
-            )
-        starts.insert(0, parameters)
+        starts.insert(0, pack(initial))
     results = [
         minimize(
             objective,
@@ -173,28 +233,49 @@ def _fit_at_bound(
         for start in starts
     ]
     valid, messages = [], []
+    closest = None
 
-    def verify(result, label=""):
+    def verify(result, label="", *, confirm_stagnation=False):
+        nonlocal closest
         # Validation uses twice the polishing step, an independently evaluated
         # derivative estimate rather than the optimizer's reported Jacobian.
         gradient = _objective_gradient(
             family_objective, result.x, bounds, step_factor=2.0
         )
         projected = _projected_gradient_norm(result.x, gradient, bounds)
+        if closest is None or projected < closest[0]:
+            closest = (projected, result.x.tolist(), gradient.tolist())
         messages.append(f"{label}{result.message}; projected gradient={projected:.6g}")
-        if result.success and np.isfinite(result.fun) and projected <= 1e-5:
+        if (
+            not np.isfinite(result.fun)
+            or not np.isfinite(projected)
+            or projected > 1e-5
+        ):
+            return
+        stationary = result.success
+        if not stationary and confirm_stagnation:
+            confirmation = _objective_gradient(
+                family_objective, result.x, bounds, step_factor=8
+            )
+            stationary = (
+                _projected_gradient_norm(result.x, confirmation, bounds) <= 1e-5
+            )
+        if stationary:
             result.message = messages[-1]
             valid.append(result)
 
-    for result in results:
+    for result in sorted(results, key=lambda result: result.fun):
         verify(result)
+        if valid:
+            break
     if not valid:
         # Function stagnation can precede true stationarity when the initial
         # three-point Jacobian is biased. Retain that failed attempt and use
         # the remaining per-start iteration budget with higher-order gradients.
+        stalled = []
         for result in results:
             remaining = max_iterations - int(result.nit)
-            if not result.success or remaining <= 0:
+            if not np.isfinite(result.fun) or remaining <= 0:
                 continue
             # A large absolute log-likelihood can round away genuine
             # line-search improvements near the optimum. Use the same gain
@@ -212,12 +293,49 @@ def _fit_at_bound(
                     family_objective, parameters, bounds
                 ),
                 bounds=bounds,
-                options={"maxiter": remaining, "ftol": 0.0, "gtol": 1e-5},
+                options={"maxiter": remaining, "ftol": 0.0, "gtol": 1e-6, "maxls": 40},
             )
             polished.fun = objective(polished.x)
-            verify(polished, "Higher-order polish: ")
+            verify(polished, "Higher-order polish: ", confirm_stagnation=True)
+            remaining -= int(polished.nit)
+            if remaining > 0:
+                stalled.append((polished, remaining))
+        if not valid and stalled:
+            # A quasi-Newton line search can stall close to a constrained
+            # optimum. Try a bounded truncated-Newton solve from the best
+            # retained iterate and still require the original verification.
+            polished, remaining = min(stalled, key=lambda item: item[0].fun)
+            reference = family_objective(polished.x)
+
+            def centered_with_gradient(parameters):
+                return (
+                    float(np.sum(family_objective(parameters) - reference)),
+                    _objective_gradient(
+                        family_objective, parameters, bounds, step_factor=4
+                    ),
+                )
+
+            recovered = minimize(
+                centered_with_gradient,
+                polished.x,
+                jac=True,
+                method="TNC",
+                bounds=bounds,
+                options={
+                    "maxfun": remaining,
+                    "gtol": 1e-6,
+                    "ftol": 0.0,
+                    "xtol": 0.0,
+                    "rescale": 100,
+                },
+            )
+            recovered.fun = objective(recovered.x)
+            verify(recovered, "Truncated-Newton recovery: ", confirm_stagnation=True)
     if not valid:
-        raise ValueError(f"Count optimizer did not converge: {'; '.join(messages)}")
+        raise CountConvergenceError(
+            f"Count optimizer did not converge at state bound {max_count}: "
+            f"{'; '.join(messages)}; closest (projected norm, parameters, gradient)={closest}"
+        )
     best = min(valid, key=lambda result: result.fun)
     rates, root_mean, event = unpack(best.x)
     boundary = bool(
@@ -283,7 +401,7 @@ def fit_counts(
             return replace(fit, state_error=error, converged=True)
         initial = fit
         bound *= 2
-    raise ValueError(
+    raise CountConvergenceError(
         f"State truncation did not converge within --max-states={max_states}; "
         "increase the bound or inspect high-copy families and rate boundaries."
     )
@@ -321,7 +439,9 @@ def _null_event_fit(model, background, node, fraction, multiplicity, options):
                 message="Zero retention at the fitted background",
             )
         bound *= 2
-    raise ValueError("State truncation did not converge for the zero-retention event.")
+    raise CountConvergenceError(
+        "State truncation did not converge for the zero-retention event."
+    )
 
 
 def _select_event_fit(model, node, fits, multiplicity, background, options):
@@ -363,16 +483,24 @@ def _scan_candidate_result(node, fit, burst, background):
 def _fit_scan_component(
     model, node, index, fractions, multiplicity, background, options
 ):
-    if index == len(fractions):
-        return _fit_burst(model, node, background, options)
-    return fit_counts(
-        model,
-        node=node,
-        fraction=fractions[index],
-        multiplicity=multiplicity,
-        initial=background,
-        **options,
-    )
+    try:
+        if index == len(fractions):
+            return _fit_burst(model, node, background, options)
+        return fit_counts(
+            model,
+            node=node,
+            fraction=fractions[index],
+            multiplicity=multiplicity,
+            initial=background,
+            **options,
+        )
+    except CountConvergenceError as error:
+        component = (
+            "burst" if index == len(fractions) else f"fraction={fractions[index]:g}"
+        )
+        raise CountConvergenceError(
+            f"Branch {model.tree.branch_ids[node]} {component}: {error}"
+        ) from error
 
 
 def _scan_candidate(
@@ -385,6 +513,7 @@ def _scan_candidate(
     options,
     saved=None,
     on_component=None,
+    failures=None,
 ):
     def component(index):
         if saved is not None and index in saved:
@@ -396,9 +525,20 @@ def _scan_candidate(
             on_component(node, index, fit)
         return fit
 
-    fits = (component(index) for index in range(len(fractions)))
-    fit = _select_event_fit(model, node, fits, multiplicity, background, options)
-    burst = component(len(fractions)) if compare_bursts else background
+    fits = []
+    for index in range(len(fractions) + int(compare_bursts)):
+        try:
+            fits.append(component(index))
+        except CountConvergenceError as error:
+            if failures is None:
+                raise
+            failures.append(str(error))
+    if len(fits) != len(fractions) + int(compare_bursts):
+        return None
+    fit = _select_event_fit(
+        model, node, fits[: len(fractions)], multiplicity, background, options
+    )
+    burst = fits[-1] if compare_bursts else background
     return _scan_candidate_result(node, fit, burst, background)
 
 
@@ -445,7 +585,9 @@ def _scan_finalize_worker(node, fits):
     return _scan_candidate_result(node, fit, burst, background)
 
 
-def _parallel_scan(pool, nodes, fits_per_node, workers, partial, on_component):
+def _parallel_scan(
+    pool, nodes, fits_per_node, workers, partial, on_component, failures
+):
     # Each branch's fits are independent. Prioritize finishing candidates so
     # their checkpoints can be written even while later branches are fitting.
     def tasks():
@@ -484,10 +626,17 @@ def _parallel_scan(pool, nodes, fits_per_node, workers, partial, on_component):
             finished, _ = wait(pending, return_when=FIRST_COMPLETED)
             for future in finished:
                 node, index = pending.pop(future)
-                if index is None:
-                    yield future.result()
+                try:
+                    result = future.result()
+                except CountConvergenceError as error:
+                    if on_component is None:
+                        raise
+                    failures.append(str(error))
                     continue
-                fit = future.result()
+                if index is None:
+                    yield result
+                    continue
+                fit = result
                 if on_component is not None:
                     on_component(node, index, fit)
                 fits = partial.setdefault(node, {})
@@ -553,6 +702,7 @@ def scan_counts(
         raise ValueError("Saved WGD candidates do not match the selected branches.")
     remaining = tuple(node for node in nodes if node not in completed_nodes)
     candidates = list(completed)
+    failures: list[str] = []
 
     def collect(results):
         for candidate in results:
@@ -573,20 +723,28 @@ def scan_counts(
     )
     workers = min(workers, work_items)
     if workers <= 1:
-        collect(
-            _scan_candidate(
-                model,
-                node,
-                fractions,
-                multiplicity,
-                background,
-                compare_bursts,
-                options,
-                partial.get(node),
-                on_component,
-            )
-            for node in remaining
-        )
+        for node in remaining:
+            try:
+                candidate = _scan_candidate(
+                    model,
+                    node,
+                    fractions,
+                    multiplicity,
+                    background,
+                    compare_bursts,
+                    options,
+                    partial.get(node),
+                    on_component,
+                    failures if on_component is not None else None,
+                )
+            except CountConvergenceError as error:
+                if on_component is None:
+                    raise
+                failures.append(str(error))
+            else:
+                if candidate is None:
+                    continue
+                collect((candidate,))
     else:
         data = (
             model.tree,
@@ -612,9 +770,20 @@ def scan_counts(
         ) as pool:
             collect(
                 _parallel_scan(
-                    pool, remaining, fits_per_node, workers, partial, on_component
+                    pool,
+                    remaining,
+                    fits_per_node,
+                    workers,
+                    partial,
+                    on_component,
+                    failures,
                 )
             )
+    if failures:
+        raise CountConvergenceError(
+            f"WGD scan has {len(failures)} unfinished fits:\n"
+            + "\n".join(sorted(failures))
+        )
     candidates.sort(
         key=lambda candidate: (
             -candidate.improvement,
@@ -652,16 +821,52 @@ def _bootstrap_scan_statistic(
     ascertainment,
     options,
     fixed_events=(),
+    *,
+    saved=None,
 ):
     simulated = _model_from_data(
         tree, counts, detection, rate_scales, groups, ascertainment, fixed_events
     )
-    result = scan_counts(simulated, **options)
+    if saved is None:
+        result = scan_counts(simulated, **options)
+    else:
+        background, components, record = saved
+        if background is None:
+            background = fit_counts(
+                simulated,
+                **{
+                    key: options[key]
+                    for key in ("max_states", "state_tolerance", "max_iterations")
+                },
+            )
+            record(-1, -1, background)
+        result = scan_counts(
+            simulated,
+            background=background,
+            completed_components=components,
+            on_component=record,
+            **options,
+        )
     return max(candidate.improvement for candidate in result.candidates)
 
 
+_bootstrap_updates: Any = None
+
+
+def _init_bootstrap_worker(updates):
+    global _bootstrap_updates
+    _bootstrap_updates = updates
+
+
+def _bootstrap_resume_draw(draw, saved, args):
+    def record(node, index, fit):
+        _bootstrap_updates.put((draw, node, index, fit))
+
+    return _bootstrap_scan_statistic(*args, saved=(*saved, record))
+
+
 def _parallel_bootstrap(
-    draw_args, draws, workers, progress, *, statistics=None, save=None
+    draw_args, draws, workers, progress, *, statistics=None, save=None, checkpoint=None
 ):
     # Simulate in draw order, but refill each completed worker immediately.
     # The output order is independent of which fit is the slowest.
@@ -675,31 +880,83 @@ def _parallel_bootstrap(
     workers = min(workers, draws - done)
     if not workers:
         return statistics
-    with ProcessPoolExecutor(
-        max_workers=workers, mp_context=get_context("spawn")
-    ) as pool:
+    context = get_context("spawn")
+    with ExitStack() as stack:
+        # A loopback listener avoids the socket path limit for long workflow
+        # TMPDIRs. Worker updates reach only the parent of this process pool.
+        updates = (
+            stack.enter_context(
+                SyncManager(address=("127.0.0.1", 0), ctx=context)
+            ).Queue()
+            if checkpoint
+            else None
+        )
+        pool = stack.enter_context(
+            ProcessPoolExecutor(
+                max_workers=workers,
+                mp_context=context,
+                initializer=_init_bootstrap_worker,
+                initargs=(updates,),
+            )
+        )
+
+        def submit(i, args):
+            if checkpoint is None:
+                return pool.submit(_bootstrap_scan_statistic, *args)
+            return pool.submit(_bootstrap_resume_draw, i, checkpoint.partial(i), args)
+
+        def record_updates():
+            batch = []
+            while updates is not None:
+                try:
+                    record = updates.get_nowait()
+                except Empty:
+                    break
+                if statistics[record[0]] is None:
+                    batch.append(record)
+            if batch:
+                checkpoint.record(batch)
+
         pending = {
-            pool.submit(_bootstrap_scan_statistic, *args): i
-            for i, args in (next(remaining) for _ in range(workers))
+            submit(i, args): i for i, args in (next(remaining) for _ in range(workers))
         }
+        failures = []
         try:
             while pending:
-                finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+                finished, _ = wait(
+                    pending,
+                    timeout=1 if updates is not None else None,
+                    return_when=FIRST_COMPLETED,
+                )
+                record_updates()
                 for future in finished:
-                    statistics[pending.pop(future)] = future.result()
+                    draw = pending.pop(future)
+                    try:
+                        statistics[draw] = future.result()
+                    except CountConvergenceError as error:
+                        if checkpoint is None:
+                            raise
+                        failures.append(f"Bootstrap draw {draw + 1}: {error}")
+                        continue
                     done += 1
                     if save is not None:
                         save(statistics)
+                    if checkpoint is not None:
+                        checkpoint.drop(draw)
                     if progress is not None:
                         progress(done, draws)
                 for _ in finished:
                     item = next(remaining, None)
                     if item is not None:
-                        i, args = item
-                        pending[pool.submit(_bootstrap_scan_statistic, *args)] = i
+                        pending[submit(*item)] = item[0]
         finally:
             for future in pending:
                 future.cancel()
+    if failures:
+        raise CountConvergenceError(
+            f"WGD bootstrap has {len(failures)} unfinished draws:\n"
+            + "\n".join(sorted(failures))
+        )
     return statistics
 
 
@@ -780,17 +1037,37 @@ def calibrate_scan(
 
     workers = min(workers, draws)
     if workers == 1:
+        failures = []
         if done < draws:
             last_missing = max(i for i, value in enumerate(statistics) if value is None)
             for i in range(last_missing + 1):
                 args = draw_args()
-                if statistics[i] is None:
+                if statistics[i] is not None:
+                    continue
+                if checkpoint is None:
                     statistics[i] = _bootstrap_scan_statistic(*args)
-                    if checkpoint is not None:
-                        checkpoint.save(statistics)
-                    done += 1
-                    if progress is not None:
-                        progress(done, draws)
+                else:
+
+                    def record(node, index, fit, draw=i):
+                        checkpoint.record([(draw, node, index, fit)])
+
+                    try:
+                        statistics[i] = _bootstrap_scan_statistic(
+                            *args, saved=(*checkpoint.partial(i), record)
+                        )
+                    except CountConvergenceError as error:
+                        failures.append(f"Bootstrap draw {i + 1}: {error}")
+                        continue
+                    checkpoint.save(statistics)
+                    checkpoint.drop(i)
+                done += 1
+                if progress is not None:
+                    progress(done, draws)
+        if failures:
+            raise CountConvergenceError(
+                f"WGD bootstrap has {len(failures)} unfinished draws:\n"
+                + "\n".join(failures)
+            )
     else:
         statistics = _parallel_bootstrap(
             draw_args,
@@ -799,6 +1076,7 @@ def calibrate_scan(
             progress,
             statistics=statistics,
             save=None if checkpoint is None else checkpoint.save,
+            checkpoint=checkpoint,
         )
     completed = tuple(value for value in statistics if value is not None)
     if len(completed) != draws:

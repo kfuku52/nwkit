@@ -130,6 +130,44 @@ def test_parallel_bootstrap_preserves_simulation_stream_and_order():
     ]
 
 
+def test_bootstrap_restarts_only_unfinished_position_fits(tmp_path, monkeypatch):
+    from nwkit import wgd_count_fit as fitting
+    from nwkit.wgd_count_checkpoint import open_checkpoint
+
+    data = model(np.tile([2, 2, 1], (10, 1)))
+    observed = scan_counts(data, nodes=(1,), fractions=(0.25, 0.75), max_states=64)
+    expected = calibrate_scan(data, observed, 1, 919, max_states=64)
+    identity = {"settings": {"bootstrap": 1, "seed": 919}}
+    path = tmp_path / "bootstrap.json"
+    fit = fitting._fit_scan_component
+    attempted = []
+    interrupt = True
+
+    def component(model, node, index, *args):
+        attempted.append(index)
+        if interrupt and index == 0:
+            raise fitting.CountConvergenceError("interrupted position")
+        return fit(model, node, index, *args)
+
+    monkeypatch.setattr(fitting, "_fit_scan_component", component)
+    with open_checkpoint(path, identity, 1) as checkpoint:
+        with pytest.raises(fitting.CountConvergenceError, match="interrupted position"):
+            calibrate_scan(data, observed, 1, 919, max_states=64, checkpoint=checkpoint)
+        assert checkpoint.statistics == [None]
+        assert checkpoint.partial(0)[0] is not None
+        assert checkpoint.partial(0)[1][1].keys() == {1}
+    assert attempted == [0, 1]
+    attempted.clear()
+    interrupt = False
+    with open_checkpoint(path, identity, 1) as checkpoint:
+        result = calibrate_scan(
+            data, observed, 1, 919, max_states=64, checkpoint=checkpoint
+        )
+    assert attempted == [0]
+    assert result.bootstrap_statistics == expected.bootstrap_statistics
+    assert not path.with_name(path.name + ".partial.sqlite3").exists()
+
+
 @pytest.mark.parametrize("nodes,workers", [((3, 1, 2), 2), ((1,), 4)])
 def test_parallel_scan_matches_serial_fit_results(nodes, workers):
     from nwkit.wgd_count import _fit_json

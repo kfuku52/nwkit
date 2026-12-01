@@ -346,9 +346,9 @@ def test_real_bootstrap_checkpoint_resumes_holes_and_matches_outputs(
     calls = []
     refit = fitting._bootstrap_scan_statistic
 
-    def record(*args):
+    def record(*args, **kwargs):
         calls.append(args[1])
-        return refit(*args)
+        return refit(*args, **kwargs)
 
     monkeypatch.setattr(fitting, "_bootstrap_scan_statistic", record)
     main(args + options + ["-o", str(second), "--model-out", str(second_model)])
@@ -409,9 +409,9 @@ def test_bootstrap_checkpoint_can_extend_but_not_shrink_same_seeded_scan(
     seen = []
     fit = fitting._bootstrap_scan_statistic
 
-    def append(*args):
+    def append(*args, **kwargs):
         seen.append(1)
-        return fit(*args)
+        return fit(*args, **kwargs)
 
     monkeypatch.setattr(fitting, "_bootstrap_scan_statistic", append)
     main(
@@ -452,8 +452,8 @@ def test_checkpoint_detects_input_mutation_after_last_null_draw(tmp_path, monkey
     output, report = tmp_path / "result.tsv", tmp_path / "model.json"
     refit = fitting._bootstrap_scan_statistic
 
-    def mutate(*args):
-        result = refit(*args)
+    def mutate(*args, **kwargs):
+        result = refit(*args, **kwargs)
         counts.write_text(counts.read_text() + "\n")
         return result
 

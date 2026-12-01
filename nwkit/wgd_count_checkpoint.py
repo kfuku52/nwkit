@@ -4,7 +4,8 @@ import hashlib
 import json
 import math
 import os
-from contextlib import contextmanager
+import sqlite3
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -76,6 +77,8 @@ def observed_identity(args, inputs):
         },
     }
 
+    if cap := getattr(args, "copy_number_cap", 0):
+        identity["settings"]["copy_number_cap"] = cap
     return json.loads(json.dumps(identity, allow_nan=False, sort_keys=True))
 
 
@@ -98,6 +101,106 @@ class BootstrapCheckpoint:
     path: Path
     identity: dict
     statistics: list[float | None]
+    progress_db: sqlite3.Connection | None = None
+
+    @contextmanager
+    def open_progress(self):
+        # The parent process is the only writer. Keep progress in one compact
+        # transactional store, independent of the completed-statistics JSON.
+        path = self.path.with_name(self.path.name + ".partial.sqlite3")
+        if all(value is not None for value in self.statistics) and not os.path.lexists(
+            path
+        ):
+            yield self
+            return
+        if path.is_symlink():
+            raise ValueError("WGD bootstrap progress cannot be a symlink.")
+        settings = {
+            key: val
+            for key, val in self.identity["settings"].items()
+            if key != "bootstrap"
+        }
+        token = hashlib.sha256(
+            _encode_fit_record({**self.identity, "settings": settings}).encode()
+        ).hexdigest()
+        with closing(sqlite3.connect(path)) as database:
+            with database:
+                database.execute(
+                    "CREATE TABLE IF NOT EXISTS identity(token TEXT PRIMARY KEY)"
+                )
+                existing = database.execute("SELECT token FROM identity").fetchall()
+                if existing != [(token,)]:
+                    if existing:
+                        raise ValueError(
+                            "WGD partial bootstrap progress does not match this analysis."
+                        )
+                    database.execute("INSERT INTO identity VALUES (?)", (token,))
+                database.execute(
+                    "CREATE TABLE IF NOT EXISTS fits(draw INTEGER, node INTEGER, part INTEGER, "
+                    "payload TEXT, digest TEXT, PRIMARY KEY (draw, node, part)) WITHOUT ROWID"
+                )
+                database.executemany(
+                    "DELETE FROM fits WHERE draw = ?",
+                    (
+                        (i,)
+                        for i, value in enumerate(self.statistics)
+                        if value is not None
+                    ),
+                )
+            self.progress_db = database
+            try:
+                yield self
+            finally:
+                self.progress_db = None
+        if all(value is not None for value in self.statistics):
+            path.unlink()
+
+    def partial(self, draw):
+        assert self.progress_db is not None
+        rows = self.progress_db.execute(
+            "SELECT node, part, payload, digest FROM fits WHERE draw = ?", (draw,)
+        )
+        background = None
+        components: dict[int, dict[int, CountFit]] = {}
+        for node, part, payload, digest in rows:
+            if hashlib.sha256(payload.encode()).hexdigest() != digest:
+                raise ValueError(
+                    f"WGD bootstrap draw {draw + 1} contains corrupt fit progress."
+                )
+            fit = _restore_fit(json.loads(payload))
+            if node == -1 and part == -1:
+                background = fit
+            else:
+                components.setdefault(node, {})[part] = fit
+        if components and background is None:
+            raise ValueError(
+                f"WGD bootstrap draw {draw + 1} is missing its fitted background."
+            )
+        return background, components
+
+    def record(self, updates):
+        assert self.progress_db is not None
+
+        def rows():
+            for draw, node, part, fit in updates:
+                payload = _encode_fit_record(_fit_payload(fit))
+                yield (
+                    draw,
+                    node,
+                    part,
+                    payload,
+                    hashlib.sha256(payload.encode()).hexdigest(),
+                )
+
+        with self.progress_db:
+            self.progress_db.executemany(
+                "INSERT OR REPLACE INTO fits VALUES (?, ?, ?, ?, ?)", rows()
+            )
+
+    def drop(self, draw):
+        assert self.progress_db is not None
+        with self.progress_db:
+            self.progress_db.execute("DELETE FROM fits WHERE draw = ?", (draw,))
 
     def save(self, values):
         payload = {
@@ -177,7 +280,8 @@ def open_checkpoint(path, identity, draws):
         checkpoint = BootstrapCheckpoint(path, identity, statistics)
         if not path.exists():
             checkpoint.save(statistics)
-        yield checkpoint
+        with checkpoint.open_progress():
+            yield checkpoint
 
 
 def _fit_payload(fit):

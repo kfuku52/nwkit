@@ -21,6 +21,12 @@ enable bootstrap and add
 checkpoint binds the tree, counts, fitting settings, and numerical runtime.
 It is distinct from the checkpoint for completed bootstrap draws.
 
+With `--bootstrap-checkpoint`, successful background and position fits in
+unfinished draws are also saved in a sibling `*.partial.sqlite3` file.
+Keep both files for restart. The sidecar is removed when calibration completes.
+Convergence failures leave the affected fits unfinished and retain successful
+fits for restart. No calibrated table is published while any draw is unfinished.
+
 With the default `--bootstrap 0`, results are exploratory candidates: p-values
 are `NA` and `count_support=not_calibrated`. Increasing the number of bootstrap
 datasets improves Monte Carlo precision, not model adequacy. A p-value is never
@@ -56,6 +62,12 @@ The count TSV has `family_id` plus exactly one column per species-tree tip.
 Rows have unique nonempty family IDs and nonnegative integer counts. Missing
 markers follow `--missing-values`; absence of a gene is `0`, unavailable data is
 missing. Every included family must have at least one observed copy.
+
+`--copy-number-cap 100` replaces individual counts above 100 with 100.
+The same transformation is applied to bootstrap and adequacy draws after
+detection. Families, zero counts and missing cells are retained. The fit
+treats counts at the cap as exact counts. Model JSON records the cap and the
+number of input cells clipped. The default `0` disables clipping.
 
 ```text
 family_id	A	B	C
