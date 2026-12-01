@@ -4,11 +4,30 @@ import hashlib
 import json
 import os
 import platform
+import re
 import sys
 from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
+
+# Standalone tree drawing is outside the native SHIFT and WGD fit paths.
+# New modules participate in the fingerprint unless explicitly reviewed here.
+_DRAWING_SOURCES = frozenset(
+    {
+        "draw.py",
+        "draw_document.py",
+        "draw_helpers.py",
+        "draw_layouts.py",
+        "draw_output.py",
+        "draw_panels.py",
+        "draw_prep.py",
+        "draw_quality.py",
+        "draw_render.py",
+        "draw_setup.py",
+        "draw_types.py",
+    }
+)
 
 
 def _digest(value):
@@ -20,10 +39,16 @@ def _digest(value):
 def native_implementation():
     import scipy
 
-    sources = {
-        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(Path(__file__).parent.glob("*.py"))
-    }
+    sources = {}
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        if path.name in _DRAWING_SOURCES:
+            continue
+        contents = path.read_bytes()
+        if path.name == "__init__.py" and re.fullmatch(
+            rb'__version__ = "[0-9]+\.[0-9]+\.[0-9]+"\n?', contents
+        ):
+            continue
+        sources[path.name] = hashlib.sha256(contents).hexdigest()
     return {
         "sources": sources,
         "numpy": np.__version__,

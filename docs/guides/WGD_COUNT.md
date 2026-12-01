@@ -19,7 +19,11 @@ reuses those fits as well as the completed branches. A third run can
 enable bootstrap and add
 `--bootstrap-checkpoint`, reusing the completed observed fits. The fit
 checkpoint binds the tree, counts, fitting settings, and numerical runtime.
-It is distinct from the checkpoint for completed bootstrap draws.
+Both checkpoint types also bind NWKIT's Python sources except the standalone
+tree drawing modules and the version-only package declaration. A drawing-only
+release permits reuse. Changes to shared helpers or fitting code require a
+fresh checkpoint. Checkpoints from the
+earlier whole-package fingerprint can be resumed with their original installation.
 
 With `--bootstrap-checkpoint`, successful background and position fits in
 unfinished draws are also saved in a sibling `*.partial.sqlite3` file.
