@@ -19,6 +19,28 @@ from nwkit.wgd_count_fit import CountFit, CountScan, ScanCandidate
 from nwkit.wgd_count_model import MultiplicationEvent
 
 
+def _progress_path(checkpoint):
+    return Path(str(checkpoint) + ".partial.sqlite3")
+
+
+def _run_lock(checkpoint, suffix):
+    return output_lock_path(str(checkpoint)) + "." + suffix
+
+
+def checkpoint_companion_paths(fit, bootstrap):
+    """Reserved paths owned by checkpoint writers and SQLite."""
+    for name, path in (("observed", fit), ("bootstrap", bootstrap)):
+        if path in (None, "", "-"):
+            continue
+        target = Path(path).resolve()
+        yield name + " output lock", output_lock_path(str(target))
+        yield name + " run lock", _run_lock(target, name)
+        if name == "bootstrap":
+            db = str(_progress_path(target))
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                yield "bootstrap progress" + suffix, db + suffix
+
+
 def checkpoint_inputs(args):
     inputs: tuple[str, ...] = ("infile", "counts", "detection_tsv", "rate_groups_tsv")
     if getattr(args, "fixed_events_tsv", None):
@@ -101,7 +123,7 @@ class BootstrapCheckpoint:
     def open_progress(self):
         # The parent process is the only writer. Keep progress in one compact
         # transactional store, independent of the completed-statistics JSON.
-        path = self.path.with_name(self.path.name + ".partial.sqlite3")
+        path = _progress_path(self.path)
         if all(value is not None for value in self.statistics) and not os.path.lexists(
             path
         ):
@@ -235,7 +257,7 @@ def open_checkpoint(path, identity, draws):
         yield None
         return
     path = Path(path).resolve()
-    lock = output_lock_path(str(path)) + ".bootstrap"
+    lock = _run_lock(path, "bootstrap")
     with acquire_exclusive_lock(lock, lock_label="WGD bootstrap checkpoint"):
         statistics: list[float | None] = [None] * draws
         if path.exists():
@@ -434,6 +456,6 @@ class ObservedCheckpoint:
 @contextmanager
 def open_observed_checkpoint(path, args, inputs):
     path = Path(path).resolve()
-    lock = output_lock_path(str(path)) + ".observed"
+    lock = _run_lock(path, "observed")
     with acquire_exclusive_lock(lock, lock_label="WGD fit checkpoint"):
         yield ObservedCheckpoint(path, observed_identity(args, inputs))

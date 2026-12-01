@@ -40,6 +40,31 @@ def command(tree, counts):
     ]
 
 
+@pytest.mark.parametrize("role", ["counts", "output"])
+def test_bootstrap_progress_cannot_alias_primary_files(tmp_path, role):
+    tree, counts = inputs(tmp_path)
+    checkpoint = tmp_path / "bootstrap.json"
+    progress = tmp_path / "bootstrap.json.partial.sqlite3"
+    prior = counts.read_bytes()
+    progress.write_bytes(prior)
+    out = progress if role == "output" else tmp_path / "events.tsv"
+    args = command(tree, progress if role == "counts" else counts)
+    with pytest.raises(ValueError, match="distinct|input"):
+        main(
+            args
+            + [
+                "-o",
+                str(out),
+                "--bootstrap",
+                "2",
+                "--bootstrap-checkpoint",
+                str(checkpoint),
+            ]
+        )
+    assert progress.read_bytes() == prior
+    assert not checkpoint.exists()
+
+
 def test_real_cli_and_metadata_no_uncalibrated_probability(tmp_path):
     tree, counts = inputs(tmp_path)
     out = tmp_path / "events.tsv"

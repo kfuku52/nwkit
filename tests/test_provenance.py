@@ -951,6 +951,7 @@ def test_audit_rejects_path_nested_under_image_output_directory(tmp_path):
         (["wgd-count", "--counts", "other"], "--rate-groups-tsv"),
         (["wgd-count", "--counts", "other"], "--fixed-events-tsv"),
         (["wgd-count", "--counts", "other"], "--bootstrap-checkpoint"),
+        (["wgd-count", "--counts", "other"], "--fit-checkpoint"),
         (["wgd-tree", "--species-tree", "(A,B);"], "--count-model"),
         (
             [
@@ -972,6 +973,26 @@ def test_audit_cannot_append_to_analysis_files(tmp_path, argv, role):
     with pytest.raises(ValueError, match="distinct"):
         main([*argv, "-i", "(A,B);", role, str(existing), "--audit", str(existing)])
     assert existing.read_bytes() == b"original content"
+
+
+@pytest.mark.parametrize("suffix", ["", "-journal", "-wal", "-shm"])
+def test_wgd_bootstrap_progress_is_protected_from_audit(tmp_path, suffix):
+    checkpoint = tmp_path / "bootstrap.json"
+    progress = tmp_path / ("bootstrap.json.partial.sqlite3" + suffix)
+    progress.write_bytes(b"prior")
+    with pytest.raises(ValueError, match="distinct"):
+        main(
+            [
+                "wgd-count",
+                "--counts",
+                "unused",
+                "--bootstrap-checkpoint",
+                str(checkpoint),
+                "--audit",
+                str(progress),
+            ]
+        )
+    assert progress.read_bytes() == b"prior"
 
 
 def test_audited_duplicate_stdin_fails_before_reading(tmp_path):

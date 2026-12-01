@@ -23,6 +23,7 @@ from nwkit.util import (
 )
 from nwkit.wgd_count_adequacy import count_background_adequacy
 from nwkit.wgd_count_checkpoint import (
+    checkpoint_companion_paths,
     checkpoint_identity,
     checkpoint_inputs,
     open_checkpoint,
@@ -273,6 +274,11 @@ def _paths(args):
     extra_paths = [
         (option, path) for option, path in checkpoints.items() if path is not None
     ]
+    extra_paths.extend(
+        checkpoint_companion_paths(
+            checkpoints["fit-checkpoint"], checkpoints["bootstrap-checkpoint"]
+        )
+    )
     validate_outputs_do_not_replace_inputs(inputs, [*paths.items(), *extra_paths])
     validate_output_targets([*paths.values(), *(path for _, path in extra_paths)])
     return paths

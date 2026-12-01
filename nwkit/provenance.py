@@ -33,6 +33,7 @@ OUTPUT_ARGUMENTS = frozenset(
         "bootstrap_intervals_out",
         "bootstrap_out",
         "bootstrap_checkpoint",
+        "fit_checkpoint",
         "trios_out",
         "candidates_out",
         "covariance_out",
@@ -850,6 +851,15 @@ def _audit_collision_candidates(args, audit_path):
         ("--" + role.replace("_", "-"), path)
         for role, path in _declared_output_paths(args)
     )
+    if getattr(args, "command", None) == "wgd-count":
+        from nwkit.wgd_count_checkpoint import checkpoint_companion_paths
+
+        candidates.extend(
+            checkpoint_companion_paths(
+                getattr(args, "fit_checkpoint", None),
+                getattr(args, "bootstrap_checkpoint", None),
+            )
+        )
     if getattr(args, "command", None) == "regress" and getattr(
         args, "out_prefix", None
     ):
