@@ -59,48 +59,40 @@ class CountScan:
 
 
 def _objective_gradient(objective, parameters, bounds, *, step_factor=1.0):
-    """Bound-aware Richardson derivatives of scalar or per-family objectives.
-
-    Subtract per-family values before summing to avoid cancellation. Cancelling
-    the three-point stencil's leading error is important near root mean one,
-    where a fixed log-parameter step can otherwise have substantial h^2 bias.
-    """
+    """Fourth-order derivatives of per-family objectives inside a parameter box."""
     gradient = np.empty_like(parameters)
     value: np.ndarray | None = None
     for column, (low, high) in enumerate(bounds):
-        step = (
-            step_factor
-            * np.cbrt(np.finfo(float).eps)
-            * max(1.0, abs(parameters[column]))
-        )
-        direction = 1 if parameters[column] + 2 * step <= high else -1
-        central = low <= parameters[column] - step and parameters[column] + step <= high
-        estimates = []
-        coarse_first_difference = None
-        # Use the same stencil direction at both scales, including near bounds.
-        for increment in (step, step / 2):
-            first, second = parameters.copy(), parameters.copy()
-            if central:
+        x = parameters[column]
+        step = step_factor * np.cbrt(np.finfo(float).eps) * max(1.0, abs(x))
+        if low <= x - step and x + step <= high:
+            estimates = []
+            for increment in (step, step / 2):
+                first, second = parameters.copy(), parameters.copy()
                 first[column] += increment
                 second[column] -= increment
                 difference = np.asarray(objective(first)) - objective(second)
-                estimate = np.sum(difference) / (2 * increment)
-            else:
-                if value is None:
-                    value = np.asarray(objective(parameters))
-                first[column] += direction * increment
-                second[column] += direction * 2 * increment
-                first_difference = np.asarray(objective(first)) - value
-                second_difference = (
-                    np.asarray(objective(second)) - value
-                    if coarse_first_difference is None
-                    else coarse_first_difference
-                )
-                difference = 4 * first_difference - second_difference
-                coarse_first_difference = first_difference
-                estimate = direction * np.sum(difference) / (2 * increment)
-            estimates.append(estimate)
-        gradient[column] = (4 * estimates[1] - estimates[0]) / 3
+                estimates.append(np.sum(difference) / (2 * increment))
+            gradient[column] = (4 * estimates[1] - estimates[0]) / 3
+            continue
+
+        # Retain fourth-order accuracy when the centered stencil crosses a
+        # bound. Use one point behind x whenever the half-step fits. At the
+        # bound itself all four neighbors must lie on the same side.
+        direction = 1 if high - x >= x - low else -1
+        increment = min(step / 2, max(high - x, x - low) / 4)
+        if low <= x - direction * increment <= high:
+            offsets, weights = (-1, 1, 2, 3), (-3, 18, -6, 1)
+        else:
+            offsets, weights = (1, 2, 3, 4), (48, -36, 16, -3)
+        if value is None:
+            value = np.asarray(objective(parameters))
+        derivative = 0.0
+        for offset, weight in zip(offsets, weights, strict=True):
+            point = parameters.copy()
+            point[column] = x + direction * offset * increment
+            derivative += weight * np.sum(np.asarray(objective(point)) - value)
+        gradient[column] = direction * derivative / (12 * increment)
     return gradient
 
 
@@ -314,9 +306,9 @@ def _fit_at_bound(
             confirmation = _objective_gradient(
                 family_objective, result.x, bounds, step_factor=8
             )
-            stationary = (
-                _projected_gradient_norm(result.x, confirmation, bounds) <= 1e-5
-            )
+            confirmed_norm = _projected_gradient_norm(result.x, confirmation, bounds)
+            messages[-1] += f"; confirmation projected gradient={confirmed_norm:.6g}"
+            stationary = confirmed_norm <= 1e-5
         if stationary:
             result.message = messages[-1]
             valid.append(result)

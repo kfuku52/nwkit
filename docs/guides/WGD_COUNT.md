@@ -136,6 +136,8 @@ When the likelihood stalls close to a constrained optimum, the fitter can
 take a Newton step along the free parameters. It checks positive curvature,
 compares the likelihood to the independent starts, and verifies the projected
 gradient at two difference scales against the same tolerance of `1e-5`.
+Both scales use fourth-order differences. Near a parameter bound the stencil
+shifts toward the available side while keeping all evaluations inside the box.
 
 State probabilities and root tails are never renormalized to hide omitted
 mass. Every fitted model is checked by doubling the maximum count state and

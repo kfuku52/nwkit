@@ -361,6 +361,26 @@ def test_richardson_gradient_keeps_both_stencils_inside_bounds(point):
     assert actual == pytest.approx(1 + 2 * point + 3 * point**2, abs=1e-8)
 
 
+@pytest.mark.parametrize("distance", [0.0, 1e-5, 3.9459268e-5])
+@pytest.mark.parametrize("upper", [False, True])
+@pytest.mark.parametrize("slope", [0.0, 2e-5])
+def test_boundary_confirmation_preserves_quartic_score(distance, upper, slope):
+    from nwkit.wgd_count_fit import _objective_gradient
+
+    x = 1.0 - distance if upper else distance
+
+    def objective(point):
+        assert 0 <= point[0] <= 1
+        dx = point[0] - x
+        return np.array([1e14, 3 + slope * dx + 6e8 * dx**4])
+
+    for scale in (2, 8):
+        score = _objective_gradient(
+            objective, np.array([x]), [(0, 1)], step_factor=scale
+        )
+        assert score[0] == pytest.approx(slope, abs=1e-8)
+
+
 def test_stiff_root_profile_is_polished_without_relaxing_stationarity(monkeypatch):
     from scipy.optimize import OptimizeResult, minimize
 

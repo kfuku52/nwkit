@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.14] - 2026-12-02
+
+- Preserve fourth-order accuracy when WGD count gradient checks approach a
+  parameter bound and report the confirmation gradient for stalled fits.
+
 ## [0.47.13] - 2026-12-02
 
 - Protect analysis inputs, outputs and WGD checkpoint files from conflicting
