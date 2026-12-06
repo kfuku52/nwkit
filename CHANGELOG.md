@@ -4,6 +4,12 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.15] - 2026-12-06
+
+- Compare a WGD pulse with a duplication–loss background that partially pools
+  branch rates. The relaxed count scan estimates family-rate heterogeneity and
+  checkpoints background updates and completed candidate positions.
+
 ## [0.47.14] - 2026-12-02
 
 - Preserve fourth-order accuracy when WGD count gradient checks approach a
