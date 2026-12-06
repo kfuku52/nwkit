@@ -93,6 +93,11 @@ def observed_identity(args, inputs):
         },
     }
 
+    if args.rate_model == "relaxed":
+        identity["settings"]["relaxed_hyper_iterations"] = args.relaxed_hyper_iterations
+        identity["relaxed_fit_sha256"] = sha256_file(
+            Path(__file__).with_name("wgd_count_relaxed.py")
+        )
     if cap := getattr(args, "copy_number_cap", 0):
         identity["settings"]["copy_number_cap"] = cap
     return json.loads(json.dumps(identity, allow_nan=False, sort_keys=True))
@@ -301,10 +306,17 @@ def open_checkpoint(path, identity, draws):
 
 
 def _fit_payload(fit):
-    return {**asdict(fit), "rates": fit.rates.tolist()}
+    if fit is None:
+        return None
+    data = {**asdict(fit), "rates": fit.rates.tolist()}
+    if fit.relaxed is None:
+        data.pop("relaxed")
+    return data
 
 
 def _restore_fit(values):
+    if values is None:
+        return None
     fit = CountFit(
         **{
             **values,

@@ -65,7 +65,7 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
             "family-gamma-shape",
             "1",
             str,
-            "Fixed family-rate gamma shape (default 1); 'none' for homogeneous families.",
+            "Family-rate gamma shape (initial value in relaxed mode, default 1); 'none' for homogeneous families.",
         ),
         (
             "family-rate-categories",
@@ -129,6 +129,12 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
             "Maximum per-family log-likelihood change on doubling the state bound.",
         ),
         (
+            "relaxed-hyper-iterations",
+            8,
+            int,
+            "Maximum empirical Bayes background updates in relaxed mode (default 8).",
+        ),
+        (
             "max-iterations",
             200,
             int,
@@ -148,9 +154,9 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
     parser.add_argument(
         "--rate-model",
         "--rate_model",
-        choices=["homogeneous", "terminal-internal"],
+        choices=["homogeneous", "terminal-internal", "relaxed"],
         default="terminal-internal",
-        help="Background rate groups (default terminal-internal); explicit rate-group TSV overrides this.",
+        help="Use relaxed to fit partially pooled branch rates and compare background with a WGD pulse.",
     )
     parser.add_argument(
         "--background-only",

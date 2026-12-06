@@ -1,0 +1,113 @@
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from nwkit.cli import main
+from nwkit.util import read_tree
+from nwkit.wgd_count import _count_tree
+from nwkit.wgd_count_model import CountLikelihood, MultiplicationEvent
+from nwkit.wgd_count_relaxed import RelaxedObjective, branch_model
+
+
+@pytest.mark.parametrize("fraction", [None, 0.5])
+def test_single_branch_scores_match_full_pruning(tmp_path, fraction):
+    path = tmp_path / "tree.nwk"
+    path.write_text("((A:0.4,B:0.3):0.5,C:0.7);\n")
+    design, _, _ = _count_tree(read_tree(str(path), "auto", True, rooted="auto"))
+    counts = np.array([[1, 1, 0], [2, 0, 2], [1, 3, 1], [1, np.nan, 2]])
+    shared = CountLikelihood(design, counts, rate_scales=np.array([0.7, 1.3]))
+    model, groups = branch_model(shared)
+    event = None if fraction is None else MultiplicationEvent(1, 0, fraction)
+    objective = RelaxedObjective(
+        model, groups, np.array([[-1.5, -1.8]]), np.eye(2), 8, False, event
+    )
+    point = np.r_[np.tile([-1.5, -1.8], 4), 0.09]
+    if event is not None:
+        point = np.append(point, 0.3)
+    _, score = objective.score(point)
+    for axis in range(len(point)):
+        offset = np.eye(len(point))[axis] * 1e-5
+        full = (
+            objective.likelihood(point + offset) - objective.likelihood(point - offset)
+        ) / 2e-5
+        np.testing.assert_allclose(score[:, axis], full, atol=1e-8)
+
+
+@pytest.mark.parametrize("interrupt_background", [False, True])
+def test_relaxed_run_can_resume_completed_fit(
+    tmp_path, monkeypatch, interrupt_background
+):
+    from nwkit import wgd_count_relaxed
+
+    fit_relaxed = wgd_count_relaxed.fit_relaxed
+    tree = tmp_path / "tree.nwk"
+    tree.write_text("((A:0.4,B:0.3):0.5,C:0.7);\n")
+    counts = tmp_path / "counts.tsv"
+    counts.write_text(
+        "family_id\tA\tB\tC\n"
+        + "".join(
+            f"f{i}\t{a}\t{b}\t{c}\n"
+            for i, (a, b, c) in enumerate(
+                [[1, 1, 1]] * 20
+                + [[2, 2, 1]] * 25
+                + [[1, 0, 1], [1, 3, 1], [1, 1, 2], [2, 1, 0]] * 5
+            )
+        )
+    )
+    model = tmp_path / "model.json"
+    table = tmp_path / "events.tsv"
+    args = [
+        "wgd-count",
+        "-i",
+        str(tree),
+        "--counts",
+        str(counts),
+        "--rate-model",
+        "relaxed",
+        "--relaxed-hyper-iterations",
+        "2",
+        "--candidate-branches",
+        "1",
+        "--event-fractions",
+        "0.5",
+        "--fit-checkpoint",
+        str(tmp_path / "checkpoint.json"),
+        "--model-out",
+        str(model),
+        "-o",
+        str(table),
+    ]
+    if interrupt_background:
+
+        def interrupt_second_update(*args, **kwargs):
+            if args[4].relaxed is not None:
+                raise RuntimeError("interrupted background")
+            return fit_relaxed(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(wgd_count_relaxed, "fit_relaxed", interrupt_second_update)
+            with pytest.raises(RuntimeError, match="interrupted background"):
+                main(args)
+        checkpoint = json.loads((tmp_path / "checkpoint.json").read_bytes())
+        assert checkpoint["data"]["background"]["relaxed"]["hyper_iterations"] == 1
+
+        def reject_shared_refit(*args, **kwargs):
+            pytest.fail("resuming should reuse the saved background update")
+
+        monkeypatch.setattr(wgd_count_relaxed, "fit_counts", reject_shared_refit)
+    main(args)
+    meta = json.loads(model.read_bytes())
+    row = pd.read_table(table).iloc[0]
+    assert meta["background"]["relaxed"]["family_gamma_shape"] > 0
+    assert len(meta["background"]["rates"]) == 4
+    c = meta["candidates"][0]
+    assert "branch_burst" not in c
+    assert row.delta_marginal_aic == pytest.approx(
+        c["event"]["aic"] - meta["background"]["aic"]
+    )
+    assert row.num_bootstrap == 0
+    before = model.read_bytes(), table.read_bytes()
+    main(args)
+    assert (model.read_bytes(), table.read_bytes()) == before

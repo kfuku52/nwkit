@@ -253,3 +253,34 @@ importance of rate heterogeneity and event-search calibration illustrated by
 [Zwaenepoel and Van de Peer (2020)](https://doi.org/10.1093/molbev/msaa111).
 This command is an independent, limited implementation, not a claim of software
 or inferential equivalence to those studies.
+
+## Partially pooled branch rates
+
+Use `--rate-model relaxed --bootstrap 0` to compare a branch-variable
+background with that same background plus a genome pulse. The mean log rates
+are grouped into internal and terminal branches by default. A
+`--rate-groups-tsv` can specify other groups. Each positive-length branch has
+two normally distributed log-rate deviations. All groups share a bivariate
+covariance, regularized by one prior branch with log-rate standard deviation
+0.5. Zero-length branches have identity transitions.
+
+The background uses empirical Bayes updates from a Gaussian approximation
+around the fitted rate mode. The covariance of this approximation uses the
+full family-score cross-product plus prior precision. With a numeric
+`--family-gamma-shape` the background starts from that value and estimates
+the shape. Use `none` for homogeneous family rates. The background's group
+means, covariance, and gamma shape are shared across the pulse scan. Root
+mean, branch rates, and retention are fitted for each candidate. Retention is
+evaluated at each specified branch position. The approximate marginal
+likelihood integrates the log-rate deviations with the Fisher-curvature
+Laplace approximation. Model JSON also reports convergence of the
+hyperparameter updates and the fitted branch rates.
+
+The count table adds `comparison`, the two approximate marginal log
+likelihoods, and `delta_marginal_aic` (pulse minus background). Negative values
+favor the pulse. `likelihood_ratio_statistic` records twice the marginal
+likelihood gain in this mode. The branch-burst columns are unavailable.
+These scores are exploratory and the position grid is unpenalized.
+`--fit-checkpoint` saves completed background updates and position fits.
+`--background-adequacy-draws` checks the observed counts against simulations
+conditional on the fitted branch rates.

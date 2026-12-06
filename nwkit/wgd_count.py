@@ -3,6 +3,7 @@
 import json
 import math
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -185,12 +186,19 @@ def _fixed_events(path, design):
 
 def _fit_json(fit):
     return {
+        **(
+            {"relaxed": dict(sorted(fit.relaxed.items()))}
+            if fit.relaxed is not None
+            else {}
+        ),
         "rates": fit.rates.tolist(),
         "rate_column_order": ["duplication", "loss"],
         "root_mean": fit.root_mean,
         "log_likelihood": fit.log_likelihood,
         "num_parameters": fit.num_parameters,
-        "aic": fit.aic,
+        "aic": fit.aic
+        if fit.relaxed is None
+        else (2 * (fit.num_parameters - fit.relaxed["marginal_log_likelihood"])),
         "max_count": fit.max_count,
         "max_family_log_likelihood_change_on_doubling": fit.state_error,
         "state_converged": fit.converged,
@@ -332,6 +340,65 @@ def _validate_count_run(args, paths, adequacy_draws):
     return workers, scan_workers, checkpoint_path, fit_path, background_only
 
 
+def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options):
+    from nwkit.wgd_count_relaxed import (
+        branch_model,
+        fit_relaxed_background,
+        scan_relaxed,
+    )
+
+    options = options.copy()
+    fractions = options.pop("fractions")
+    multiplicity = options.pop("multiplicity")
+    branch_rates, _ = branch_model(model)
+    context = (
+        open_observed_checkpoint(fit_path, args, input_identity)
+        if fit_path is not None
+        else nullcontext()
+    )
+    with context as observed:
+        background = observed.background if observed else None
+        if background is None or "next_group_log_means" in background.relaxed:
+
+            def save_background(fit):
+                if observed is not None:
+                    _verify_fit_inputs(args, input_identity)
+                    observed.save(fit)
+
+            background = fit_relaxed_background(
+                model,
+                shape,
+                options,
+                hyper_iterations=args.relaxed_hyper_iterations,
+                resume=background,
+                on_step=save_background,
+            )
+            save_background(background)
+        if args.background_only:
+            return None, branch_rates, shape
+        result = observed.scan(fractions, multiplicity) if observed else None
+        if result is None:
+            result = scan_relaxed(
+                model,
+                background,
+                selected,
+                args.scan_workers,
+                observed,
+                fractions=fractions,
+                multiplicity=multiplicity,
+                **options,
+            )
+            if observed is not None:
+                _verify_fit_inputs(args, input_identity)
+                observed.save(
+                    background, result.candidates, complete=True, components={}
+                )
+    shape = background.relaxed["family_gamma_shape"]
+    if shape is not None:
+        branch_rates.rate_scales = rate_categories(shape, len(model.rate_scales))
+    return result, branch_rates, shape
+
+
 def wgd_count_main(args):
     paths = _paths(args)
     adequacy_draws = _adequacy_draw_count(args, paths)
@@ -391,7 +458,24 @@ def wgd_count_main(args):
         state_tolerance=args.state_tolerance,
         max_iterations=args.max_iterations,
     )
-    if fit_path is None:
+    relaxed = args.rate_model == "relaxed"
+    if relaxed:
+        if args.bootstrap or args.relaxed_hyper_iterations < 1:
+            raise ValueError(
+                "Relaxed WGD needs --bootstrap 0 and positive hyper-iterations."
+            )
+        result, model, shape = _run_relaxed(
+            args, model, shape, selected, fit_path, input_identity, options
+        )
+        if result is None:
+            return
+        groups = model.branch_groups
+        group_names = [
+            "branch-" + str(branch)
+            for branch, length in zip(design.branch_ids, design.lengths, strict=True)
+            if length > 0
+        ]
+    elif fit_path is None:
         result = scan_counts(model, nodes=selected, workers=scan_workers, **options)
     else:
         with open_observed_checkpoint(fit_path, args, input_identity) as observed:
@@ -486,6 +570,7 @@ def wgd_count_main(args):
             status = "branch_burst_preferred"
         else:
             status = "count_supported_conditional"
+        burst = candidate.burst_fit
         rows.append(
             {
                 "rank": rank,
@@ -502,7 +587,7 @@ def wgd_count_main(args):
                 "event_fraction": event.fraction,
                 "log_likelihood": fit.log_likelihood,
                 "background_log_likelihood": result.background.log_likelihood,
-                "branch_burst_log_likelihood": candidate.burst_fit.log_likelihood,
+                "branch_burst_log_likelihood": burst.log_likelihood if burst else None,
                 "likelihood_ratio_statistic": candidate.improvement,
                 "burst_minus_event_aic": candidate.burst_aic_difference,
                 "p_value": candidate.p_value,
@@ -512,11 +597,20 @@ def wgd_count_main(args):
                 "state_error": fit.state_error,
                 "nuisance_bound_reached": fit.boundary,
                 "background_nuisance_bound_reached": result.background.boundary,
-                "branch_burst_nuisance_bound_reached": candidate.burst_fit.boundary,
+                "branch_burst_nuisance_bound_reached": burst.boundary
+                if burst
+                else None,
                 "num_families": len(families),
                 "count_support": status,
             }
         )
+        if relaxed:
+            rows[-1]["comparison"] = "relaxed-background-vs-pulse"
+            rows[-1]["marginal_log_likelihood"] = fit.relaxed["marginal_log_likelihood"]
+            rows[-1]["background_marginal_log_likelihood"] = result.background.relaxed[
+                "marginal_log_likelihood"
+            ]
+            rows[-1]["delta_marginal_aic"] = 2 - candidate.improvement
     table = pd.DataFrame(rows).to_csv(
         sep="\t", index=False, float_format="%.12g", na_rep="NA"
     )
@@ -545,9 +639,15 @@ def wgd_count_main(args):
             {
                 "branch_id": design.branch_ids[c.node],
                 "event": _fit_json(c.event_fit),
-                "branch_burst": _fit_json(c.burst_fit),
-                "branch_burst_rate_groups": list(
-                    _burst_model(model, c.node).branch_groups
+                **(
+                    {
+                        "branch_burst": _fit_json(c.burst_fit),
+                        "branch_burst_rate_groups": list(
+                            _burst_model(model, c.node).branch_groups
+                        ),
+                    }
+                    if c.burst_fit is not None
+                    else {}
                 ),
             }
             for c in result.candidates
@@ -569,6 +669,15 @@ def wgd_count_main(args):
             "Rates have numerical bounds exp(-16)..20 per median positive branch length; root mean upper bound is max(10, twice maximum observed count). Inspect nuisance_bound_reached.",
         ],
     }
+    if relaxed:
+        metadata["comparison"] = "relaxed-background-vs-pulse"
+        metadata["limitations"][2:4] = [
+            "Independent bivariate Gaussian branch effects are pooled within rate groups. "
+            "Group means, covariance and gamma shape are estimated in the background and "
+            "shared by candidate fits.",
+            "Marginal scores use a Fisher-curvature Laplace approximation and background "
+            "hyperparameter estimates. AIC differences are exploratory.",
+        ]
     if model.fixed_events:
         metadata["fixed_background_events"] = [
             {

@@ -857,6 +857,8 @@ class CountLikelihood:
         _kernel=None,
         _pulse=None,
         _tip_bounds=None,
+        _reuse_matrices=None,
+        _changed_branch=None,
     ):
         rates = np.asarray(rates, dtype=float)
         if (
@@ -876,6 +878,9 @@ class CountLikelihood:
         cache = {}
         tip_bounds = _tip_bounds or {}
         for node, time in enumerate(self.tree.lengths[1:], 1):
+            if _reuse_matrices is not None and node != _changed_branch:
+                matrices[node] = _reuse_matrices[node]
+                continue
             duplication, loss = rates[self.branch_groups[node]] * scale
             tip_bound = tip_bounds.get(node)
             key = (float(duplication), float(loss), time, tip_bound)
@@ -951,11 +956,23 @@ class CountLikelihood:
         self._profile_layout = representatives, child_profiles, indices[0]
         return self._profile_layout
 
-    def _prune(self, emissions, matrices, prior):
+    def _prune(
+        self, emissions, matrices, prior, *, reuse=None, save=False, changed=None
+    ):
         representatives, child_profiles, root_profiles = self._observation_profiles()
         size = len(self.tree.parents)
         likelihoods = [None] * size
         scales = [None] * size
+        edge_parts = {} if reuse is None else reuse[2].copy()
+        if reuse is None:
+            dirty = None
+        else:
+            likelihoods, scales = reuse[0].copy(), reuse[1].copy()
+            dirty = set()
+            child = changed
+            while child > 0:
+                dirty.add(child)
+                child = self.tree.parents[child]
         root_states = slice(None)
         if len(prior) >= _WIDE_PRUNING_MIN_STATES:
             support = np.flatnonzero(prior)
@@ -965,6 +982,10 @@ class CountLikelihood:
         root_prior = prior[root_states]
         with np.errstate(divide="ignore"):
             for node in range(size - 1, -1, -1):
+                if reuse is not None and not any(
+                    child in dirty for child in self.children[node]
+                ):
+                    continue
                 members = representatives[node]
                 if node in emissions:
                     likelihoods[node] = emissions[node][members]
@@ -978,24 +999,29 @@ class CountLikelihood:
                     matrix = matrices[child]
                     if node == 0:
                         matrix = matrix[root_states]
-                    if child_values.ndim == 1:
-                        contribution = matrix.T[child_values[profiles]]
+                    if reuse is not None and child not in dirty:
+                        contribution = edge_parts[child].copy()
                     else:
-                        # Contract each distinct child profile once, then map
-                        # its contribution to all matching parent profiles.
-                        if len(prior) >= _WIDE_PRUNING_MIN_STATES:
-                            # Wide count spaces contain long probability tails.
-                            # Shift both inputs by powers of two to avoid most
-                            # subnormal products inside BLAS. Both operands are
-                            # bounded by one, and their dot product is at most
-                            # the number of states before rescaling.
-                            contracted = (child_values * _PRUNING_UPSCALE) @ (
-                                matrix.T * _PRUNING_UPSCALE
-                            )
-                            contracted *= _PRUNING_DOWNSCALE
+                        if child_values.ndim == 1:
+                            contribution = matrix.T[child_values[profiles]]
                         else:
-                            contracted = child_values @ matrix.T
-                        contribution = contracted[profiles]
+                            # Contract each distinct child profile once, then map
+                            # its contribution to all matching parent profiles.
+                            if len(prior) >= _WIDE_PRUNING_MIN_STATES:
+                                # Wide count spaces contain long probability tails.
+                                # Shift both inputs by powers of two to avoid most
+                                # subnormal products inside BLAS. Both operands are
+                                # bounded by one, and their dot product is at most
+                                # the number of states before rescaling.
+                                contracted = (child_values * _PRUNING_UPSCALE) @ (
+                                    matrix.T * _PRUNING_UPSCALE
+                                )
+                                contracted *= _PRUNING_DOWNSCALE
+                            else:
+                                contracted = child_values @ matrix.T
+                            contribution = contracted[profiles]
+                        if save:
+                            edge_parts[child] = contribution.copy()
                     # An entirely missing subtree integrates to one over the
                     # unbounded process, including states past the bound.
                     missing = None
@@ -1008,7 +1034,8 @@ class CountLikelihood:
                         if missing is not None:
                             inherited_scale[missing] = 0.0
                         scale += inherited_scale
-                    likelihoods[child] = scales[child] = None
+                    if not save and reuse is None:
+                        likelihoods[child] = scales[child] = None
                     normalizer = value.max(axis=1)
                     positive = normalizer > 0
                     np.divide(
@@ -1016,7 +1043,8 @@ class CountLikelihood:
                     )
                     scale += np.log(normalizer)
                 likelihoods[node], scales[node] = value, scale
-            return (np.log(likelihoods[0] @ root_prior) + scales[0])[root_profiles]
+            logs = (np.log(likelihoods[0] @ root_prior) + scales[0])[root_profiles]
+            return (logs, (likelihoods, scales, edge_parts)) if save else logs
 
     def _log_transitions(
         self,
@@ -1355,7 +1383,15 @@ class CountLikelihood:
         return emissions
 
     def family_log_likelihoods(
-        self, rates, root_mean, max_count, event=None, *, _split_zero_event=False
+        self,
+        rates,
+        root_mean,
+        max_count,
+        event=None,
+        *,
+        _split_zero_event=False,
+        _cache=None,
+        _changed_branch=None,
     ):
         if max_count < np.nanmax(self.counts):
             raise ValueError("Maximum state count is below an observed count.")
@@ -1380,7 +1416,8 @@ class CountLikelihood:
                 event.retention, event.multiplicity, max_count
             )
         observed_logs, selection_logs = [], []
-        for scale in self.rate_scales:
+        for category, scale in enumerate(self.rate_scales):
+            reuse = _cache[category] if _changed_branch is not None else None
             transitions = self.transitions(
                 rates,
                 scale,
@@ -1390,8 +1427,20 @@ class CountLikelihood:
                 _kernel=self._cached_transition,
                 _pulse=pulse,
                 _tip_bounds=tip_bounds,
+                _reuse_matrices=reuse[0] if reuse is not None else None,
+                _changed_branch=_changed_branch,
             )
-            logs = self._prune(emissions, transitions, prior)
+            if _cache is not None and reuse is None:
+                logs, pruning = self._prune(emissions, transitions, prior, save=True)
+                _cache.append((transitions, pruning))
+            else:
+                logs = self._prune(
+                    emissions,
+                    transitions,
+                    prior,
+                    reuse=reuse[1] if reuse is not None else None,
+                    changed=_changed_branch,
+                )
             # Scaling cannot recover a transition or latent-state contribution
             # that underflowed before normalization. Evaluate rare families in
             # the log semiring, with the same state bound and probability law.

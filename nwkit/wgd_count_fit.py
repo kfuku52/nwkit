@@ -31,6 +31,7 @@ class CountFit:
     boundary: bool
     message: str
     event: MultiplicationEvent | None = None
+    relaxed: dict[str, Any] | None = None
 
     @property
     def aic(self):
@@ -41,9 +42,9 @@ class CountFit:
 class ScanCandidate:
     node: int
     event_fit: CountFit
-    burst_fit: CountFit
+    burst_fit: CountFit | None
     improvement: float
-    burst_aic_difference: float
+    burst_aic_difference: float | None
     p_value: float | None = None
     p_value_mc_se: float | None = None
 
@@ -722,26 +723,7 @@ def _parallel_scan(
             future.cancel()
 
 
-def scan_counts(
-    model: CountLikelihood,
-    *,
-    nodes: tuple[int, ...] | None = None,
-    fractions: tuple[float, ...] = (0.25, 0.5, 0.75),
-    multiplicity: int = 2,
-    max_states: int = 256,
-    state_tolerance: float = 1e-7,
-    max_iterations: int = 200,
-    background: CountFit | None = None,
-    compare_bursts: bool = True,
-    workers: int = 1,
-    completed: tuple[ScanCandidate, ...] = (),
-    on_candidate=None,
-    completed_components: dict[int, dict[int, CountFit]] | None = None,
-    on_component=None,
-) -> CountScan:
-    """Scan one event at a time; multiple simultaneous events are not inferred."""
-    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
-        raise ValueError("Count scan workers must be a positive integer.")
+def _scan_nodes(model, nodes, fractions):
     if not fractions or any(not np.isfinite(f) or not 0 <= f <= 1 for f in fractions):
         raise ValueError("Event fractions need a nonempty finite grid in [0, 1].")
     if nodes is None:
@@ -765,6 +747,30 @@ def scan_counts(
         raise ValueError(
             "Candidate nodes must uniquely identify positive-length non-root branches without fixed events."
         )
+    return nodes
+
+
+def scan_counts(
+    model: CountLikelihood,
+    *,
+    nodes: tuple[int, ...] | None = None,
+    fractions: tuple[float, ...] = (0.25, 0.5, 0.75),
+    multiplicity: int = 2,
+    max_states: int = 256,
+    state_tolerance: float = 1e-7,
+    max_iterations: int = 200,
+    background: CountFit | None = None,
+    compare_bursts: bool = True,
+    workers: int = 1,
+    completed: tuple[ScanCandidate, ...] = (),
+    on_candidate=None,
+    completed_components: dict[int, dict[int, CountFit]] | None = None,
+    on_component=None,
+) -> CountScan:
+    """Scan one event at a time; multiple simultaneous events are not inferred."""
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError("Count scan workers must be a positive integer.")
+    nodes = _scan_nodes(model, nodes, fractions)
     options: dict[str, Any] = dict(
         max_states=max_states,
         state_tolerance=state_tolerance,
