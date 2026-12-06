@@ -374,7 +374,7 @@ def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options
                 on_step=save_background,
             )
             save_background(background)
-        if args.background_only:
+        if getattr(args, "background_only", False):
             return None, branch_rates, shape
         result = observed.scan(fractions, multiplicity) if observed else None
         if result is None:
@@ -399,11 +399,131 @@ def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options
     return result, branch_rates, shape
 
 
+def _run_shared(args, model, selected, fit_path, input_identity, options):
+    if fit_path is None:
+        return scan_counts(
+            model, nodes=selected, workers=getattr(args, "scan_workers", 1), **options
+        )
+    with open_observed_checkpoint(fit_path, args, input_identity) as observed:
+        if observed.background is None:
+            print("WGM count: fitting background", file=sys.stderr, flush=True)
+            background = fit_counts(
+                model,
+                max_states=args.max_states,
+                state_tolerance=args.state_tolerance,
+                max_iterations=args.max_iterations,
+            )
+            _verify_fit_inputs(args, input_identity)
+            observed.save(background)
+        if getattr(args, "background_only", False):
+            return
+        result = observed.scan(options["fractions"], args.multiplicity)
+        if result is None:
+            print("WGM count: scanning observed branches", file=sys.stderr, flush=True)
+            fitted = sum(len(parts) for parts in observed.components.values())
+            fitted += len(observed.candidates or ()) * (len(options["fractions"]) + 1)
+            print(
+                f"WGM count: {fitted} observed fits already saved",
+                file=sys.stderr,
+                flush=True,
+            )
+
+            def record_component(node, index, fit):
+                nonlocal fitted
+                observed.save_component(node, index, fit)
+                fitted += 1
+                if fitted % 8 == 0:
+                    print(
+                        f"WGM count: {fitted} observed fits saved",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+
+            result = scan_counts(
+                model,
+                nodes=selected,
+                workers=getattr(args, "scan_workers", 1),
+                background=observed.background,
+                completed=observed.candidates or (),
+                on_candidate=observed.save_candidate,
+                completed_components=observed.components,
+                on_component=record_component,
+                **options,
+            )
+            _verify_fit_inputs(args, input_identity)
+            observed.save(
+                result.background, result.candidates, complete=True, components={}
+            )
+
+    return result
+
+
+def _candidate_table(args, design, nodes, clades, num_families, result):
+    rows = []
+    for rank, candidate in enumerate(result.candidates, 1):
+        fit = candidate.event_fit
+        event = fit.event
+        if event is None:
+            raise ValueError("WGM scan returned a candidate without an event.")
+        if candidate.p_value is None:
+            status = "not_calibrated"
+        elif candidate.p_value > args.alpha:
+            status = "background_compatible"
+        elif candidate.burst_aic_difference <= 0:
+            status = "branch_burst_preferred"
+        else:
+            status = "count_supported_conditional"
+        burst = candidate.burst_fit
+        rows.append(
+            {
+                "rank": rank,
+                "event_id": f"wgm:{design.clade_ids[candidate.node]}:m{args.multiplicity}",
+                "branch_id": design.branch_ids[candidate.node],
+                "species_event_id": design.clade_ids[candidate.node],
+                "parent_species_event_id": design.clade_ids[
+                    design.parents[candidate.node]
+                ],
+                "descendant_taxa": clades.csv_for_node(nodes[candidate.node]),
+                "branch_length": design.lengths[candidate.node],
+                "multiplicity": args.multiplicity,
+                "retention": event.retention,
+                "event_fraction": event.fraction,
+                "log_likelihood": fit.log_likelihood,
+                "background_log_likelihood": result.background.log_likelihood,
+                "branch_burst_log_likelihood": burst.log_likelihood if burst else None,
+                "likelihood_ratio_statistic": candidate.improvement,
+                "burst_minus_event_aic": candidate.burst_aic_difference,
+                "p_value": candidate.p_value,
+                "p_value_mc_se": candidate.p_value_mc_se,
+                "p_value_method": result.calibration,
+                "num_bootstrap": args.bootstrap,
+                "state_error": fit.state_error,
+                "nuisance_bound_reached": fit.boundary,
+                "background_nuisance_bound_reached": result.background.boundary,
+                "branch_burst_nuisance_bound_reached": burst.boundary
+                if burst
+                else None,
+                "num_families": num_families,
+                "count_support": status,
+            }
+        )
+        if fit.relaxed is not None:
+            rows[-1]["comparison"] = "relaxed-background-vs-pulse"
+            rows[-1]["marginal_log_likelihood"] = fit.relaxed["marginal_log_likelihood"]
+            rows[-1]["background_marginal_log_likelihood"] = result.background.relaxed[
+                "marginal_log_likelihood"
+            ]
+            rows[-1]["delta_marginal_aic"] = 2 - candidate.improvement
+    return pd.DataFrame(rows).to_csv(
+        sep="\t", index=False, float_format="%.12g", na_rep="NA"
+    )
+
+
 def wgd_count_main(args):
     paths = _paths(args)
     adequacy_draws = _adequacy_draw_count(args, paths)
-    workers, scan_workers, checkpoint_path, fit_path, background_only = (
-        _validate_count_run(args, paths, adequacy_draws)
+    workers, _, checkpoint_path, fit_path, _ = _validate_count_run(
+        args, paths, adequacy_draws
     )
     input_identity = (
         checkpoint_inputs(args)
@@ -475,61 +595,10 @@ def wgd_count_main(args):
             for branch, length in zip(design.branch_ids, design.lengths, strict=True)
             if length > 0
         ]
-    elif fit_path is None:
-        result = scan_counts(model, nodes=selected, workers=scan_workers, **options)
     else:
-        with open_observed_checkpoint(fit_path, args, input_identity) as observed:
-            if observed.background is None:
-                print("WGM count: fitting background", file=sys.stderr, flush=True)
-                background = fit_counts(
-                    model,
-                    max_states=args.max_states,
-                    state_tolerance=args.state_tolerance,
-                    max_iterations=args.max_iterations,
-                )
-                _verify_fit_inputs(args, input_identity)
-                observed.save(background)
-            if background_only:
-                return
-            result = observed.scan(fractions, args.multiplicity)
-            if result is None:
-                print(
-                    "WGM count: scanning observed branches", file=sys.stderr, flush=True
-                )
-                fitted = sum(len(parts) for parts in observed.components.values())
-                fitted += len(observed.candidates or ()) * (len(fractions) + 1)
-                print(
-                    f"WGM count: {fitted} observed fits already saved",
-                    file=sys.stderr,
-                    flush=True,
-                )
-
-                def record_component(node, index, fit):
-                    nonlocal fitted
-                    observed.save_component(node, index, fit)
-                    fitted += 1
-                    if fitted % 8 == 0:
-                        print(
-                            f"WGM count: {fitted} observed fits saved",
-                            file=sys.stderr,
-                            flush=True,
-                        )
-
-                result = scan_counts(
-                    model,
-                    nodes=selected,
-                    workers=scan_workers,
-                    background=observed.background,
-                    completed=observed.candidates or (),
-                    on_candidate=observed.save_candidate,
-                    completed_components=observed.components,
-                    on_component=record_component,
-                    **options,
-                )
-                _verify_fit_inputs(args, input_identity)
-                observed.save(
-                    result.background, result.candidates, complete=True, components={}
-                )
+        result = _run_shared(args, model, selected, fit_path, input_identity, options)
+        if result is None:
+            return
 
     if args.bootstrap:
 
@@ -556,64 +625,7 @@ def wgd_count_main(args):
             raise ValueError("WGD bootstrap inputs changed during null calibration.")
     if fit_path is not None and not args.bootstrap:
         _verify_fit_inputs(args, input_identity)
-    rows = []
-    for rank, candidate in enumerate(result.candidates, 1):
-        fit = candidate.event_fit
-        event = fit.event
-        if event is None:
-            raise ValueError("WGM scan returned a candidate without an event.")
-        if candidate.p_value is None:
-            status = "not_calibrated"
-        elif candidate.p_value > args.alpha:
-            status = "background_compatible"
-        elif candidate.burst_aic_difference <= 0:
-            status = "branch_burst_preferred"
-        else:
-            status = "count_supported_conditional"
-        burst = candidate.burst_fit
-        rows.append(
-            {
-                "rank": rank,
-                "event_id": f"wgm:{design.clade_ids[candidate.node]}:m{args.multiplicity}",
-                "branch_id": design.branch_ids[candidate.node],
-                "species_event_id": design.clade_ids[candidate.node],
-                "parent_species_event_id": design.clade_ids[
-                    design.parents[candidate.node]
-                ],
-                "descendant_taxa": clades.csv_for_node(nodes[candidate.node]),
-                "branch_length": design.lengths[candidate.node],
-                "multiplicity": args.multiplicity,
-                "retention": event.retention,
-                "event_fraction": event.fraction,
-                "log_likelihood": fit.log_likelihood,
-                "background_log_likelihood": result.background.log_likelihood,
-                "branch_burst_log_likelihood": burst.log_likelihood if burst else None,
-                "likelihood_ratio_statistic": candidate.improvement,
-                "burst_minus_event_aic": candidate.burst_aic_difference,
-                "p_value": candidate.p_value,
-                "p_value_mc_se": candidate.p_value_mc_se,
-                "p_value_method": result.calibration,
-                "num_bootstrap": args.bootstrap,
-                "state_error": fit.state_error,
-                "nuisance_bound_reached": fit.boundary,
-                "background_nuisance_bound_reached": result.background.boundary,
-                "branch_burst_nuisance_bound_reached": burst.boundary
-                if burst
-                else None,
-                "num_families": len(families),
-                "count_support": status,
-            }
-        )
-        if relaxed:
-            rows[-1]["comparison"] = "relaxed-background-vs-pulse"
-            rows[-1]["marginal_log_likelihood"] = fit.relaxed["marginal_log_likelihood"]
-            rows[-1]["background_marginal_log_likelihood"] = result.background.relaxed[
-                "marginal_log_likelihood"
-            ]
-            rows[-1]["delta_marginal_aic"] = 2 - candidate.improvement
-    table = pd.DataFrame(rows).to_csv(
-        sep="\t", index=False, float_format="%.12g", na_rep="NA"
-    )
+    table = _candidate_table(args, design, nodes, clades, len(families), result)
     metadata = {
         "schema_version": 1,
         "method": "native-linear-DL-retained-WGM-count-v1",
