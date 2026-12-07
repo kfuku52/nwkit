@@ -594,3 +594,25 @@ def test_scan_canonicalizes_zero_event_and_checks_split_bound(
             max_states=16,
             background=background,
         )
+
+
+def test_right_censored_bootstrap_and_branch_models_keep_observation_rule(monkeypatch):
+    import nwkit.wgd_count_fit as fitting
+
+    data = CountLikelihood(
+        model([[1, 1, 1]]).tree,
+        [[1, 1, 1], [2, 1, 1], [851, 3, 1], [1, 1, 2]] * 4,
+        copy_number_cap=3,
+        copy_number_cap_mode="censored",
+    )
+    observed = scan_counts(data, nodes=(1,), fractions=(0.5,), max_states=128)
+    assert fitting._burst_model(data, 1).copy_number_cap_mode == "censored"
+
+    def refit(simulated, **kwargs):
+        assert simulated.copy_number_cap_mode == "censored"
+        assert simulated.copy_number_cap == 3
+        assert np.max(simulated.counts) <= 3
+        return observed
+
+    monkeypatch.setattr(fitting, "scan_counts", refit)
+    assert len(calibrate_scan(data, observed, 2, 123).bootstrap_statistics) == 2

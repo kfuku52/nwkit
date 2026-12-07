@@ -67,11 +67,23 @@ Rows have unique nonempty family IDs and nonnegative integer counts. Missing
 markers follow `--missing-values`; absence of a gene is `0`, unavailable data is
 missing. Every included family must have at least one observed copy.
 
-`--copy-number-cap 100` replaces individual counts above 100 with 100.
-The same transformation is applied to bootstrap and adequacy draws after
-detection. Families, zero counts and missing cells are retained. The fit
-treats counts at the cap as exact counts. Model JSON records the cap and the
-number of input cells clipped. The default `0` disables clipping.
+The default `--copy-number-cap 0` retains all counts. With a positive cap,
+choose the observation rule before fitting.
+
+- `--copy-number-cap 100` uses `--copy-number-cap-mode clip` by default.
+  Values above 100 enter the likelihood as exactly 100.
+- `--copy-number-cap 100 --copy-number-cap-mode censored` treats both 100
+  and 851 as “at least 100”. For a detected tip count Y and cap C, the final
+  observation category has probability P(Y ≥ C). Smaller counts remain exact.
+  The terminal kernel sums this tail without truncating it at the ancestral
+  state bound. Ancestral and pulse states still require the doubling check.
+
+The observation rule applies after detection, including in bootstrap refits
+and adequacy draws. Both modes preserve families, zeros and missing cells.
+Model JSON records the cap, mode and number of values reduced (`num_clipped_cells`,
+strictly above C). In censored mode `num_censored_cells` includes equality.
+Changing modes requires a fresh fit. Heavy censoring can leave expansion rates
+poorly constrained. Inspect boundary and convergence diagnostics.
 
 ```text
 family_id	A	B	C

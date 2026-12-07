@@ -26,6 +26,7 @@ _WIDE_PRUNING_MIN_STATES = 256
 _PRUNING_UPSCALE = 2.0**500
 _PRUNING_DOWNSCALE = 2.0**-1000
 _CLOSED_FORM_MIN_COUNT = 32
+_CENSORED_RECURRENCE_MIN_CAP = 96
 _MIN_NORMAL_FLOAT = float(np.finfo(float).tiny)
 
 
@@ -146,7 +147,12 @@ def _probability_transition(duplication, loss, time, max_count, max_tip_count=No
     a, b, survival, geometric_success = _birth_death_probabilities(
         duplication, loss, time
     )
-    coefficient = survival * geometric_success
+    return _offspring_transition(
+        a, b, survival * geometric_success, max_count, max_tip_count
+    )
+
+
+def _offspring_transition(a, b, coefficient, max_count, max_tip_count):
     if coefficient == 1 and a == b == 0:
         return np.eye(max_count + 1, max_tip_count + 1)
     if max_count >= _GEOMETRIC_RECURRENCE_MIN_COUNT:
@@ -201,7 +207,15 @@ def _birth_death_log_transition(duplication, loss, time, max_count, max_tip_coun
         return _one_way_log_transition(
             max_count, max_tip_count, log_a, log_b, log_survival, log_success
         )
-    result = np.full(shape, -np.inf)
+    return _log_geometric_transition(
+        log_a, log_b, log_survival, log_success, max_count, max_tip_count
+    )
+
+
+def _log_geometric_transition(
+    log_a, log_b, log_survival, log_success, max_count, max_tip_count
+):
+    result = np.full((max_count + 1, max_tip_count + 1), -np.inf)
     result[0, 0] = 0.0
     result[1:, 0] = np.arange(1, max_count + 1) * log_a
     log_one = log_survival + log_success
@@ -238,6 +252,71 @@ def _birth_death_log_transition(duplication, loss, time, max_count, max_tip_coun
             _weighted_log_prefix(column, log_a)
         result[1:, descendants] = column
     return result
+
+
+def _censored_transition(duplication, loss, time, bound, cap, detection, *, log):
+    """Observed tip kernel. Column C integrates all detected counts >= C.
+
+    Binomial thinning of a zero-inflated geometric law is again in that
+    family. For n ancestors, first crossing C at ancestor n requires j<C
+    previous observations and at least C-j from the last ancestor. Summing
+    these disjoint crossings avoids both truncation and 1-CDF cancellation.
+    """
+    if log:
+        a, b, survival, success = _birth_death_log_probabilities(
+            duplication, loss, time
+        )
+        if detection < 1:
+            p, missed = np.log(detection), np.log1p(-detection)
+            denom = np.logaddexp(p, missed + success)
+            a = np.logaddexp(a, survival + missed + success - denom)
+            survival += p - denom
+            b += p - denom
+            success -= denom
+        result = _log_geometric_transition(a, b, survival, success, bound, cap)
+        weights = np.full(cap, survival)
+        weights[:-1] += b * np.arange(cap - 1, 0, -1)
+        crossings = logsumexp(result[:-1, :cap] + weights, axis=1)
+        result[1:, cap] = np.logaddexp.accumulate(crossings)
+    else:
+        a, b, survival, success = _birth_death_probabilities(duplication, loss, time)
+        if detection < 1:
+            denom = detection + (1 - detection) * success
+            a += survival * (1 - detection) * success / denom
+            survival *= detection / denom
+            b *= detection / denom
+            success /= denom
+        weights = survival * b ** np.arange(cap - 1, -1, -1)
+        if cap >= _CENSORED_RECURRENCE_MIN_CAP:
+            return _censored_recurrence(a, b, survival * success, bound, cap, weights)
+        result = _offspring_transition(a, b, survival * success, bound, cap)
+        result[1:, cap] = np.cumsum(result[:-1, :cap] @ weights)
+    return result
+
+
+def _censored_recurrence(extinction, continuation, coefficient, bound, cap, weights):
+    from scipy.signal import lfilter
+
+    # Loop over detected counts, evaluating all ancestral counts at once.
+    # The geometric contribution advances in the detected-count dimension.
+    # Extinction of the last ancestor is a second geometric recurrence along
+    # the ancestral-count dimension, evaluated by the filter.
+    by_count = np.zeros((cap + 1, bound + 1))
+    if extinction == continuation == 0.0 and coefficient == 1.0:
+        np.fill_diagonal(by_count[:cap], 1.0)
+        by_count[cap, cap:] = 1.0
+        return by_count.T.copy()
+    by_count[0, 0] = 1.0
+    by_count[0, 1:] = extinction
+    np.cumprod(by_count[0], out=by_count[0])
+    positive = np.zeros(bound)
+    numerator, denominator = (1.0,), (1.0, -extinction)
+    for observed in range(1, cap):
+        positive *= continuation
+        positive += coefficient * by_count[observed - 1, :-1]
+        by_count[observed, 1:] = lfilter(numerator, denominator, positive)
+    by_count[cap, 1:] = np.cumsum(weights @ by_count[:cap, :-1])
+    return by_count.T.copy()
 
 
 def _weighted_log_prefix(terms, log_weight):
@@ -353,7 +432,7 @@ def _log_matrix_product(left, right):
     return result
 
 
-def _log_pulse_factors(before, after, event):
+def _log_pulse_factors(before, after, event, *, observed_after=False):
     size = len(before)
     if event.retention in (0.0, 1.0):
         # The intermediate count is deterministic. Only include states whose
@@ -364,7 +443,7 @@ def _log_pulse_factors(before, after, event):
             result = np.full_like(after, -np.inf)
             result[:limit] = after[::multiplier]
             return (result,)
-        if event.fraction == 1:
+        if event.fraction == 1 and not observed_after:
             result = np.full_like(before, -np.inf)
             result[:, ::multiplier] = before[:, :limit]
             return (result,)
@@ -378,7 +457,7 @@ def _log_pulse_factors(before, after, event):
     pulse = kernel(event.retention, event.multiplicity, size)
     if event.fraction == 0:
         return pulse, after
-    if event.fraction == 1:
+    if event.fraction == 1 and not observed_after:
         return before, pulse
     return before, pulse, after
 
@@ -721,6 +800,7 @@ class CountLikelihood:
         ascertainment: str = "observed",
         fixed_events: tuple[MultiplicationEvent, ...] = (),
         copy_number_cap: int = 0,
+        copy_number_cap_mode: str = "clip",
     ):
         self.tree = tree
         self.fixed_events = tuple(fixed_events)
@@ -729,6 +809,19 @@ class CountLikelihood:
             counts, len(tree.tip_names), copy_number_cap
         )
         self.copy_number_cap = copy_number_cap
+        if copy_number_cap_mode not in ("clip", "censored"):
+            raise ValueError("Copy-number cap mode must be clip or censored.")
+        if copy_number_cap_mode == "censored" and not copy_number_cap:
+            raise ValueError("Right censoring requires a positive --copy-number-cap.")
+        self.copy_number_cap_mode = copy_number_cap_mode
+        # Only affected tips need a tail column. Their detection process is
+        # integrated on the terminal edge, so pruning uses direct indices.
+        self._censored_tips = {
+            node: column
+            for column, node in enumerate(tree.tip_nodes)
+            if copy_number_cap_mode == "censored"
+            and np.any(self.counts[:, column] == copy_number_cap)
+        }
         self.detection = (
             np.ones(len(tree.tip_names))
             if detection is None
@@ -805,7 +898,7 @@ class CountLikelihood:
             bool(self.subtree_missing[node].any()) for node in range(len(tree.parents))
         )
         self._transition_cache: OrderedDict[
-            tuple[bool, float, float, float, int, int | None], np.ndarray
+            tuple[bool, float, float, float, int, int | None, float | None], np.ndarray
         ] = OrderedDict()
         self._transition_cache_bytes = 0
         self._profile_counts = None
@@ -817,17 +910,49 @@ class CountLikelihood:
             tuple[tuple[int, bytes, bytes], dict[int, np.ndarray]] | None
         ) = None
 
+    def _tip_detection(self, node):
+        column = self._censored_tips.get(node)
+        return None if column is None else self.detection[column]
+
     def _cached_transition(
-        self, duplication, loss, time, max_count, *, log=False, max_tip_count=None
+        self,
+        duplication,
+        loss,
+        time,
+        max_count,
+        *,
+        log=False,
+        max_tip_count=None,
+        censor_detection=None,
     ):
         # Optimizer perturbations leave many branch groups unchanged. Cache
         # exact keys only, with bounds on both matrix payload and entry count.
-        key = (log, float(duplication), float(loss), time, max_count, max_tip_count)
+        if censor_detection is not None:
+            max_tip_count = self.copy_number_cap
+        key = (
+            log,
+            float(duplication),
+            float(loss),
+            time,
+            max_count,
+            max_tip_count,
+            censor_detection,
+        )
         cached = self._transition_cache.get(key)
         if cached is not None:
             self._transition_cache.move_to_end(key)
             return cached
-        if log:
+        if censor_detection is not None:
+            matrix = _censored_transition(
+                duplication,
+                loss,
+                time,
+                max_count,
+                self.copy_number_cap,
+                censor_detection,
+                log=log,
+            )
+        elif log:
             matrix = _birth_death_log_transition(
                 duplication, loss, time, max_count, max_tip_count
             )
@@ -883,27 +1008,43 @@ class CountLikelihood:
                 continue
             duplication, loss = rates[self.branch_groups[node]] * scale
             tip_bound = tip_bounds.get(node)
-            key = (float(duplication), float(loss), time, tip_bound)
+            detection = self._tip_detection(node)
             pulse_event = (
                 event
                 if event is not None and event.node == node
                 else self._fixed_by_node.get(node)
             )
-            if pulse_event is None or (
-                pulse_event.retention == 0 and not _split_zero_event
+            if (
+                pulse_event is not None
+                and pulse_event.retention == 0
+                and not _split_zero_event
             ):
-                if key not in cache:
-                    cache[key] = kernel(
-                        duplication, loss, time, max_count, max_tip_count=tip_bound
+                pulse_event = None
+            # Detection and censoring apply only after the final edge segment.
+            duration = (
+                time if pulse_event is None else time * (1 - pulse_event.fraction)
+            )
+            key = (float(duplication), float(loss), duration, tip_bound, detection)
+            if key not in cache:
+                cache[key] = (
+                    kernel(
+                        duplication, loss, duration, max_count, max_tip_count=tip_bound
                     )
-                matrices[node] = cache[key]
+                    if detection is None
+                    else self._cached_transition(
+                        duplication,
+                        loss,
+                        duration,
+                        max_count,
+                        censor_detection=detection,
+                    )
+                )
+            after = cache[key]
+            if pulse_event is None:
+                matrices[node] = after
             else:
                 before = kernel(
                     duplication, loss, time * pulse_event.fraction, max_count
-                )
-                after_time = time * (1 - pulse_event.fraction)
-                after = kernel(
-                    duplication, loss, after_time, max_count, max_tip_count=tip_bound
                 )
                 pulse = (
                     _pulse
@@ -1082,7 +1223,13 @@ class CountLikelihood:
                 pulse_event.retention == 0 and not _split_zero_event
             ):
                 tip_bound = tip_bounds.get(node)
-                key = (float(duplication), float(loss), time, tip_bound)
+                key = (
+                    float(duplication),
+                    float(loss),
+                    time,
+                    tip_bound,
+                    self._tip_detection(node),
+                )
                 if key not in cache:
                     cache[key] = self._cached_transition(
                         duplication,
@@ -1091,6 +1238,7 @@ class CountLikelihood:
                         max_count,
                         log=True,
                         max_tip_count=tip_bound,
+                        censor_detection=self._tip_detection(node),
                     )
                 matrices[node] = cache[key]
                 continue
@@ -1103,8 +1251,11 @@ class CountLikelihood:
                 time * (1 - pulse_event.fraction),
                 max_count,
                 log=True,
+                censor_detection=self._tip_detection(node),
             )
-            factors = _log_pulse_factors(before, after, pulse_event)
+            factors = _log_pulse_factors(
+                before, after, pulse_event, observed_after=node in self._censored_tips
+            )
             if factored:
                 matrices[node] = factors
                 continue
@@ -1128,7 +1279,7 @@ class CountLikelihood:
             counts = self.counts[rows, column]
             missing = np.isnan(counts)
             detection = self.detection[column]
-            if detection == 1:
+            if detection == 1 or node in self._censored_tips:
                 exact_counts[node] = (
                     np.where(missing, 0, counts).astype(np.intp),
                     missing,
@@ -1370,7 +1521,7 @@ class CountLikelihood:
             values = self.counts[:, column]
             missing = np.isnan(values)
             probability = self.detection[column]
-            if probability == 1:
+            if probability == 1 or node in self._censored_tips:
                 # Exact tip counts select a transition column. The placeholder
                 # index for missing counts is replaced by one during pruning.
                 emissions[node] = np.where(missing, 0, values).astype(np.intp)

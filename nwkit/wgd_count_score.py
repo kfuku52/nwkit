@@ -10,7 +10,7 @@ from nwkit.wgd_count_model import (
 )
 
 
-def _edge_scores(rates, time, transition):
+def _edge_scores(rates, time, transition, censor_detection=None):
     """Differentiate the edge kernel with respect to the two log rates."""
     duplication, loss = rates
     if not time:
@@ -25,7 +25,7 @@ def _edge_scores(rates, time, transition):
         exp = np.exp(-x)
         integral = -np.expm1(-x) * time / x
         slope = ((1 + x) * exp - 1) * (time / x) ** 2
-    _, b, survival, _ = _birth_death_probabilities(duplication, loss, time)
+    _, b, survival, success = _birth_death_probabilities(duplication, loss, time)
     denominator = 1 + rates[low] * integral
     # Differentiate I/(1 + min(lambda, mu) I) on either side of equality.
     quotient = integral / denominator
@@ -40,14 +40,28 @@ def _edge_scores(rates, time, transition):
 
     # The one-copy probability generating function is a+(1-a)(1-b)z/(1-bz).
     # Differentiate its n-th power using the coefficients for n-1 copies.
+    if censor_detection is not None:
+        # Differentiate the binomially thinned geometric parameters.
+        p = censor_detection
+        denom = p + (1 - p) * success
+        db = db * (p / denom) / denom
+        da = da * (p / denom) - survival * (1 - p) * db
+        b *= p / denom
+        survival *= p / denom
     previous = transition[:-1]
-    first = lfilter((1.0, -1.0), (1.0, -b), previous, axis=1)
+    # Without (1-z), the coefficients are derivatives of P(Y <= j).
+    # The final column uses -dP(Y <= C-1), including all counts beyond C.
+    numerator = (1.0, -1.0) if censor_detection is None else (1.0,)
+    first = lfilter(numerator, (1.0, -b), previous, axis=1)
     second = np.zeros_like(first)
     second[:, 1:] = -survival * lfilter((1.0,), (1.0, -b), first[:, :-1], axis=1)
     result = np.zeros((2, *transition.shape))
     result[:, 1:] = (
         (da * rates)[:, None, None] * first + (db * rates)[:, None, None] * second
     ) * np.arange(1, len(transition))[None, :, None]
+    if censor_detection is not None:
+        result[:, :, -1] = 0
+        result[:, :, 1:] -= result[:, :, :-1]
     return result
 
 
@@ -72,10 +86,11 @@ def _pulse_score(event, bound, pulse):
 def _edge_derivatives(model, rates, scale, bound, node, matrix, event):
     rates = rates[model.branch_groups[node]] * scale
     time = model.tree.lengths[node]
+    detection = model._tip_detection(node)
     candidate = event is not None and event.node == node
     pulse_event = event if candidate else model._fixed_by_node.get(node)
     if pulse_event is None or (pulse_event.retention == 0 and not candidate):
-        return _edge_scores(rates, time, matrix)
+        return _edge_scores(rates, time, matrix, detection)
     before_time = time * pulse_event.fraction
     after_time = time * (1 - pulse_event.fraction)
     before = model._cached_transition(*rates, before_time, bound)
@@ -84,6 +99,7 @@ def _edge_derivatives(model, rates, scale, bound, node, matrix, event):
         after_time,
         bound,
         max_tip_count=matrix.shape[1] - 1 if matrix.shape[1] <= bound else None,
+        censor_detection=detection,
     )
     pulse = multiplication_transition(
         pulse_event.retention, pulse_event.multiplicity, bound
@@ -91,11 +107,11 @@ def _edge_derivatives(model, rates, scale, bound, node, matrix, event):
     if pulse_event.retention == 0:
         # The null uses the full edge. Its q score is the right derivative of
         # the split edge, verified by the doubled-state convergence check.
-        branch = _edge_scores(rates, time, matrix)
+        branch = _edge_scores(rates, time, matrix, detection)
     else:
         branch = _edge_scores(rates, before_time, before) @ (pulse @ after) + (
             before @ pulse
-        ) @ _edge_scores(rates, after_time, after)
+        ) @ _edge_scores(rates, after_time, after, detection)
     if candidate:
         q = before @ _pulse_score(pulse_event, bound, pulse) @ after
         return np.concatenate((branch, q[None]))

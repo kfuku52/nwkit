@@ -49,6 +49,7 @@ def branch_model(shared):
             ascertainment=shared.ascertainment,
             fixed_events=shared.fixed_events,
             copy_number_cap=shared.copy_number_cap,
+            copy_number_cap_mode=shared.copy_number_cap_mode,
         ),
         np.array([shared.branch_groups[node] for node in active]),
     )
@@ -187,7 +188,11 @@ class RelaxedObjective:
             ascertainment=source.ascertainment,
             fixed_events=source.fixed_events,
             copy_number_cap=source.copy_number_cap,
+            copy_number_cap_mode=source.copy_number_cap_mode,
         )
+        # Subsets without a tail observation still need the full fit's
+        # terminal thinning kernel for an identical numerical stencil.
+        submodel._censored_tips = source._censored_tips
         objective = RelaxedObjective(
             submodel,
             self.groups,

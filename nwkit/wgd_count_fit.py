@@ -496,6 +496,8 @@ def _burst_model(model, node):
         branch_groups=assignments,
         ascertainment=model.ascertainment,
         fixed_events=model.fixed_events,
+        copy_number_cap=model.copy_number_cap,
+        copy_number_cap_mode=model.copy_number_cap_mode,
     )
 
 
@@ -834,6 +836,8 @@ def scan_counts(
             model.branch_groups,
             model.ascertainment,
             model.fixed_events,
+            model.copy_number_cap,
+            model.copy_number_cap_mode,
         )
         with ProcessPoolExecutor(
             max_workers=workers,
@@ -879,7 +883,15 @@ def scan_counts(
 
 
 def _model_from_data(
-    tree, counts, detection, rate_scales, groups, ascertainment, fixed_events=()
+    tree,
+    counts,
+    detection,
+    rate_scales,
+    groups,
+    ascertainment,
+    fixed_events=(),
+    copy_number_cap=0,
+    copy_number_cap_mode="clip",
 ):
     return CountLikelihood(
         tree,
@@ -889,6 +901,8 @@ def _model_from_data(
         branch_groups=groups,
         ascertainment=ascertainment,
         fixed_events=fixed_events,
+        copy_number_cap=copy_number_cap,
+        copy_number_cap_mode=copy_number_cap_mode,
     )
 
 
@@ -901,11 +915,21 @@ def _bootstrap_scan_statistic(
     ascertainment,
     options,
     fixed_events=(),
+    copy_number_cap=0,
+    copy_number_cap_mode="clip",
     *,
     saved=None,
 ):
     simulated = _model_from_data(
-        tree, counts, detection, rate_scales, groups, ascertainment, fixed_events
+        tree,
+        counts,
+        detection,
+        rate_scales,
+        groups,
+        ascertainment,
+        fixed_events,
+        copy_number_cap,
+        copy_number_cap_mode,
     )
     if saved is None:
         result = scan_counts(simulated, **options)
@@ -1105,7 +1129,9 @@ def calibrate_scan(
             model.branch_groups,
             model.ascertainment,
             options,
-            *([model.fixed_events] if model.fixed_events else []),
+            model.fixed_events,
+            model.copy_number_cap,
+            model.copy_number_cap_mode,
         )
 
     statistics = [None] * draws if checkpoint is None else checkpoint.statistics

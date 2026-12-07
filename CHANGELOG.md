@@ -4,6 +4,13 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.18] - 2026-12-08
+
+- Add right-censored tip copy counts to the WGD count scan, with analytic
+  scores and the same observation rule in bootstrap and adequacy draws.
+- Evaluate the censored tail directly. For wide copy-count ranges, use the
+  geometric recurrence over all ancestral counts in each step.
+
 ## [0.47.17] - 2026-12-07
 
 - Resume WGD count scans across nodes using the same numerical build and report

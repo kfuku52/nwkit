@@ -679,3 +679,28 @@ def test_observed_checkpoint_reuses_fits_within_interrupted_branch(
     assert resumed.read_bytes() == fresh.read_bytes()
     saved = json.loads(checkpoint.read_text())["data"]
     assert saved["complete"] and "components" not in saved
+
+
+def test_censored_observation_metadata_and_resume_guard(tmp_path):
+    tree, counts = inputs(tmp_path)
+    # Include both exact counts and tails on the same branch. With only
+    # lower bounds on both descendants, an arbitrarily large expansion fits.
+    counts.write_text(counts.read_text().replace("f0\t2\t2", "f0\t851\t3"))
+    output = tmp_path / "model.json"
+    args = command(tree, counts) + [
+        "--copy-number-cap",
+        "3",
+        "--fit-checkpoint",
+        str(tmp_path / "fit.json"),
+        "--model-out",
+        str(output),
+        "-o",
+        str(tmp_path / "scan.tsv"),
+    ]
+    main(args + ["--copy-number-cap-mode", "censored"])
+    model = json.loads(output.read_text())
+    assert model["copy_number_cap_mode"] == "censored"
+    assert model["num_censored_cells"] == 2
+    assert model["num_clipped_cells"] == 1
+    with pytest.raises(ValueError, match="copy_number_cap_mode"):
+        main(args)

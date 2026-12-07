@@ -298,3 +298,39 @@ def test_checkpoint_host_portability_and_legacy_compatibility(tmp_path, monkeypa
     with pytest.raises(ValueError, match=r"relaxed_fit_sha256.wgd_count_model.py"):
         with ckpt.open_observed_checkpoint(path, args, inputs):
             pass
+
+
+@pytest.mark.parametrize("p", [1.0, 0.6])
+@pytest.mark.parametrize("fraction", [None, 0, 0.5, 1])
+def test_censored_terminal_scores_match_independent_differences(tmp_path, p, fraction):
+    path = tmp_path / "tree.nwk"
+    path.write_text("((A:0.4,B:0.3):0.5,C:0.7);\n")
+    design, _, _ = _count_tree(read_tree(str(path), "auto", True, rooted="auto"))
+    shared = CountLikelihood(
+        design,
+        [[1, 3, 0], [8, 1, 2], [3, 0, 1], [np.nan, 1, 3]],
+        detection=[p, 0.8, 1],
+        rate_scales=[0.7, 1.3],
+        copy_number_cap=3,
+        copy_number_cap_mode="censored",
+    )
+    model, groups = branch_model(shared)
+    event = (
+        None
+        if fraction is None
+        else MultiplicationEvent(design.tip_nodes[0], 0, fraction)
+    )
+    objective = RelaxedObjective(
+        model, groups, np.array([[-1.5, -1.8]]), np.eye(2), 16, False, event
+    )
+    point = np.r_[np.tile([-1.5, -1.8], 4), 0.09]
+    if event is not None:
+        point = np.append(point, 0.3)
+    assert model.copy_number_cap_mode == "censored"
+    _, score = objective.score(point)
+    for axis in range(len(point)):
+        offset = np.eye(len(point))[axis] * 1e-5
+        full = (
+            objective.likelihood(point + offset) - objective.likelihood(point - offset)
+        ) / 2e-5
+        np.testing.assert_allclose(score[:, axis], full, atol=1e-8)

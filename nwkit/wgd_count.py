@@ -570,6 +570,7 @@ def wgd_count_main(args):
         ascertainment=args.ascertainment,
         fixed_events=_fixed_events(getattr(args, "fixed_events_tsv", None), design),
         copy_number_cap=copy_number_cap,
+        copy_number_cap_mode=getattr(args, "copy_number_cap_mode", "clip"),
     )
     maximum = np.nanmax(model.counts)
     bound = initial_count_bound(maximum)
@@ -726,9 +727,16 @@ def wgd_count_main(args):
     if copy_number_cap:
         metadata["copy_number_cap"] = copy_number_cap
         metadata["num_clipped_cells"] = int(np.sum(counts > copy_number_cap))
-        metadata["limitations"].append(
-            "Counts at the cap are fitted as exact counts. Null calibration and adequacy use the same clipping rule."
-        )
+        metadata["copy_number_cap_mode"] = model.copy_number_cap_mode
+        if model.copy_number_cap_mode == "censored":
+            metadata["num_censored_cells"] = int(np.sum(counts >= copy_number_cap))
+            metadata["limitations"].append(
+                "Counts at or above the cap are right-censored after detection. Null calibration and adequacy use the same observation rule."
+            )
+        else:
+            metadata["limitations"].append(
+                "Counts at the cap are fitted as exact counts. Null calibration and adequacy use the same clipping rule."
+            )
     if adequacy_draws:
         metadata["background_adequacy"] = count_background_adequacy(
             model, result.background, adequacy_draws, args.seed

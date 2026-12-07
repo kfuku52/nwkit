@@ -23,7 +23,7 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
             "copy-number-cap",
             0,
             int,
-            "Clip each observed and simulated tip count to this maximum (0 disables clipping).",
+            "Cap observed and simulated tip counts at this value (0 disables the cap).",
         ),
         (
             "detection-tsv",
@@ -151,6 +151,13 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
         if "-" in name:
             flags.append("--" + name.replace("-", "_"))
         parser.add_argument(*flags, default=default, type=kind, help=help_text)
+    parser.add_argument(
+        "--copy-number-cap-mode",
+        "--copy_number_cap_mode",
+        choices=["clip", "censored"],
+        default="clip",
+        help="Treat the cap as an exact count (clip, default) or a lower bound including equality (censored, requires a positive cap).",
+    )
     parser.add_argument(
         "--rate-model",
         "--rate_model",

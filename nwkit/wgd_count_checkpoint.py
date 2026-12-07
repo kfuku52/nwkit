@@ -129,6 +129,8 @@ def _observed_identities(args, inputs, include_legacy=False):
         }
     if cap := getattr(args, "copy_number_cap", 0):
         identity["settings"]["copy_number_cap"] = cap
+        if getattr(args, "copy_number_cap_mode", "clip") == "censored":
+            identity["settings"]["copy_number_cap_mode"] = "censored"
     legacy = (
         _legacy_relaxed_identity(identity, legacy_implementation)
         if legacy_implementation is not None and args.rate_model == "relaxed"
