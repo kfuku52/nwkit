@@ -281,6 +281,14 @@ likelihoods, and `delta_marginal_aic` (pulse minus background). Negative values
 favor the pulse. `likelihood_ratio_statistic` records twice the marginal
 likelihood gain in this mode. The branch-burst columns are unavailable.
 These scores are exploratory and the position grid is unpenalized.
-`--fit-checkpoint` saves completed background updates and position fits.
+`--fit-checkpoint` saves the in-progress background every ten optimizer
+iterations as well as completed background updates and position fits. Increase
+`--max-iterations` or `--relaxed-hyper-iterations` to resume after the
+corresponding limit. Candidate fitting starts after the background
+hyperparameters converge. A separate background job can run with
+`--background-only`; then use the same fit checkpoint for the scan.
+`--scan-workers` limits parallel gamma categories in background fitting and
+parallel WGD positions in candidate fitting. Set BLAS threads to one when
+using multiple workers.
 `--background-adequacy-draws` checks the observed counts against simulations
 conditional on the fitted branch rates.

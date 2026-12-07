@@ -1392,6 +1392,7 @@ class CountLikelihood:
         _split_zero_event=False,
         _cache=None,
         _changed_branch=None,
+        _category_logs=None,
     ):
         if max_count < np.nanmax(self.counts):
             raise ValueError("Maximum state count is below an observed count.")
@@ -1468,6 +1469,8 @@ class CountLikelihood:
                 )
             observed_logs.append(logs)
             selection_logs.append(self._selection_logs(rates, scale, root_mean, event))
+            if _category_logs is not None:
+                _category_logs.append((logs, selection_logs[-1], rare))
         scale_log = np.log(len(self.rate_scales))
         observed_log = (
             _logsum_probabilities(np.stack(observed_logs), axis=0) - scale_log

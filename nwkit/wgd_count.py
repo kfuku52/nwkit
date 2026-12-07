@@ -341,6 +341,8 @@ def _validate_count_run(args, paths, adequacy_draws):
 
 
 def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options):
+    from concurrent.futures import ThreadPoolExecutor
+
     from nwkit.wgd_count_relaxed import (
         branch_model,
         fit_relaxed_background,
@@ -365,14 +367,31 @@ def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options
                     _verify_fit_inputs(args, input_identity)
                     observed.save(fit)
 
-            background = fit_relaxed_background(
-                model,
-                shape,
-                options,
-                hyper_iterations=args.relaxed_hyper_iterations,
-                resume=background,
-                on_step=save_background,
-            )
+            def save_mode(progress):
+                if observed is not None:
+                    # Only the inputs loaded into memory at startup are used.
+                    # Recheck their identity before committing a completed fit.
+                    observed.save(observed.background, relaxed_progress=progress)
+
+            category_workers = min(args.scan_workers, len(model.rate_scales))
+            with (
+                ThreadPoolExecutor(max_workers=category_workers)
+                if category_workers > 1
+                else nullcontext()
+            ) as executor:
+                background = fit_relaxed_background(
+                    model,
+                    shape,
+                    options,
+                    hyper_iterations=args.relaxed_hyper_iterations,
+                    resume=background,
+                    on_step=save_background,
+                    progress=observed.relaxed_progress
+                    if observed is not None
+                    else None,
+                    on_progress=save_mode if observed is not None else None,
+                    executor=executor,
+                )
             save_background(background)
         if getattr(args, "background_only", False):
             return None, branch_rates, shape

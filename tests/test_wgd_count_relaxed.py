@@ -67,7 +67,7 @@ def test_relaxed_run_can_resume_completed_fit(
         "--rate-model",
         "relaxed",
         "--relaxed-hyper-iterations",
-        "2",
+        "80",
         "--candidate-branches",
         "1",
         "--event-fractions",
@@ -111,3 +111,104 @@ def test_relaxed_run_can_resume_completed_fit(
     before = model.read_bytes(), table.read_bytes()
     main(args)
     assert (model.read_bytes(), table.read_bytes()) == before
+
+
+@pytest.mark.parametrize("retention", [None, 0.0, 0.4, 1.0])
+def test_edge_scores_at_bounds_and_with_rate_mixture(tmp_path, retention):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "tree.nwk"
+    path.write_text("((A:0.4,B:0.3):0.5,(C:0.7,D:0.2):0.3);\n")
+    design, _, _ = _count_tree(read_tree(str(path), "auto", True, rooted="auto"))
+    counts = np.array(
+        [[1, 1, 0, 1], [2, 0, 2, 0], [1, 3, 1, 0], [1, np.nan, 2, np.nan]]
+    )
+    shared = CountLikelihood(
+        design, counts, rate_scales=np.array([0.7, 1.3]), ascertainment="root-clades"
+    )
+    model, groups = branch_model(shared)
+    event = None if retention is None else MultiplicationEvent(1, retention, 0.5, 3)
+    logs = np.tile([-1.5, -1.5], 6)
+    # Rates straddle equality at short relative distances and on both sides.
+    logs[1::2] += np.array([-1e-7, 1e-7, 0, -0.7, 0.7, 0.3])
+    point = np.r_[logs, 0.0, np.log(0.3)]
+    if event is not None:
+        point = np.append(point, retention)
+    with ThreadPoolExecutor(2) as executor:
+        objective = RelaxedObjective(
+            model,
+            groups,
+            np.array([[-1.5, -1.5]]),
+            np.eye(2),
+            40,
+            True,
+            event,
+            executor,
+        )
+        ref, gradient = objective.score(point)
+        numeric_ref, numeric = objective.numerical_score(point, step=2e-5)
+        np.testing.assert_allclose(ref, numeric_ref, rtol=0, atol=2e-12)
+        np.testing.assert_allclose(gradient, numeric, atol=3e-7, rtol=2e-8)
+        np.testing.assert_allclose(
+            objective.confirm_score(point, 2e-5), numeric, atol=1e-9
+        )
+
+
+def test_relaxed_resume_with_raised_iteration_limits(tmp_path, monkeypatch):
+    from nwkit import wgd_count_relaxed
+    from nwkit.wgd_count_fit import CountConvergenceError
+
+    tree = tmp_path / "tree.nwk"
+    tree.write_text("((A:0.4,B:0.3):0.5,C:0.7);\n")
+    counts = tmp_path / "counts.tsv"
+    counts.write_text(
+        "family_id\tA\tB\tC\n"
+        + "".join(
+            f"f{i}\t{a}\t{b}\t{c}\n"
+            for i, (a, b, c) in enumerate(
+                [[1, 1, 1]] * 20
+                + [[2, 2, 1]] * 25
+                + [[1, 0, 1], [1, 3, 1], [1, 1, 2], [2, 1, 0]] * 5
+            )
+        )
+    )
+    checkpoint = tmp_path / "checkpoint.json"
+    args = [
+        "wgd-count",
+        "-i",
+        str(tree),
+        "--counts",
+        str(counts),
+        "--rate-model",
+        "relaxed",
+        "--fit-checkpoint",
+        str(checkpoint),
+        "--background-only",
+    ]
+    fit_mode = wgd_count_relaxed._fit_mode
+
+    def limit_first_mode(objective, point, limit, progress, report):
+        return fit_mode(objective, point, 1, progress, report)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(wgd_count_relaxed, "_fit_mode", limit_first_mode)
+        with pytest.raises(CountConvergenceError, match="after 1 iterations"):
+            main([*args, "--relaxed-hyper-iterations", "1"])
+    saved = json.loads(checkpoint.read_bytes())["data"]
+    assert saved["background"] is None
+    assert saved["relaxed_progress"]["iterations"] == 1
+
+    def reject_shared_refit(*args, **kwargs):
+        pytest.fail("the initial fit should be recovered from mode progress")
+
+    monkeypatch.setattr(wgd_count_relaxed, "fit_counts", reject_shared_refit)
+    with pytest.raises(
+        CountConvergenceError, match="no remaining hyperparameter updates"
+    ):
+        main([*args, "--relaxed-hyper-iterations", "1", "--max-iterations", "220"])
+    saved = json.loads(checkpoint.read_bytes())["data"]
+    assert saved["background"]["relaxed"]["hyper_iterations"] == 1
+    assert "relaxed_progress" not in saved
+    main([*args, "--relaxed-hyper-iterations", "80", "--max-iterations", "220"])
+    saved = json.loads(checkpoint.read_bytes())["data"]
+    assert saved["background"]["relaxed"]["hyper_converged"]

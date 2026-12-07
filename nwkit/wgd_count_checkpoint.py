@@ -94,10 +94,18 @@ def observed_identity(args, inputs):
     }
 
     if args.rate_model == "relaxed":
-        identity["settings"]["relaxed_hyper_iterations"] = args.relaxed_hyper_iterations
-        identity["relaxed_fit_sha256"] = sha256_file(
-            Path(__file__).with_name("wgd_count_relaxed.py")
-        )
+        # Iteration budgets can be increased when resuming; they are not
+        # part of the likelihood or its acceptance criteria.
+        identity["settings"].pop("max_iterations")
+        identity["relaxed_fit_sha256"] = {
+            name: sha256_file(Path(__file__).with_name(name))
+            for name in (
+                "wgd_count_relaxed.py",
+                "wgd_count_score.py",
+                "wgd_count_model.py",
+                "wgd_count_fit.py",
+            )
+        }
     if cap := getattr(args, "copy_number_cap", 0):
         identity["settings"]["copy_number_cap"] = cap
     return json.loads(json.dumps(identity, allow_nan=False, sort_keys=True))
@@ -342,6 +350,7 @@ class ObservedCheckpoint:
         self.path = path
         self.identity = identity
         self.background = None
+        self.relaxed_progress = None
         self.candidates = None
         self.complete = False
         self.components: dict[int, dict[int, CountFit]] = {}
@@ -358,6 +367,7 @@ class ObservedCheckpoint:
                         "WGD fit checkpoint does not match the inputs, search, or runtime."
                     )
                 self.background = _restore_fit(data["background"])
+                self.relaxed_progress = data.get("relaxed_progress")
                 self.complete = data["complete"]
                 if type(self.complete) is not bool or (
                     self.complete and not data["candidates"]
@@ -393,7 +403,15 @@ class ObservedCheckpoint:
     def _checksum(data):
         return hashlib.sha256(_encode_fit_record(data).encode()).hexdigest()
 
-    def save(self, background, candidates=None, *, complete=False, components=None):
+    def save(
+        self,
+        background,
+        candidates=None,
+        *,
+        complete=False,
+        components=None,
+        relaxed_progress=None,
+    ):
         if components is None:
             components = self.components
         rows = (
@@ -417,6 +435,8 @@ class ObservedCheckpoint:
             "candidates": rows,
             "complete": complete,
         }
+        if relaxed_progress is not None:
+            data["relaxed_progress"] = relaxed_progress
         if components:
             data["components"] = {
                 str(node): {
@@ -429,6 +449,7 @@ class ObservedCheckpoint:
             self.path, lambda stream: stream.write(_encode_fit_record(payload))
         )
         self.background = background
+        self.relaxed_progress = relaxed_progress
         self.candidates = candidates
         self.complete = complete
         self.components = components

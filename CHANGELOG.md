@@ -4,6 +4,12 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.16] - 2026-12-07
+
+- Use analytic edge scores, parallel gamma categories and Fisher preconditioning
+  in the relaxed WGD count fit. Verify the final gradient independently and
+  resume unfinished background modes after increasing an iteration budget.
+
 ## [0.47.15] - 2026-12-06
 
 - Compare a WGD pulse with a duplication–loss background that partially pools

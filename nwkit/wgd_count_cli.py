@@ -84,7 +84,7 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
             "scan-workers",
             1,
             int,
-            "Concurrent WGD-position and branch-burst fits before calibration; use one BLAS thread per worker (default 1).",
+            "Concurrent WGD-position and branch-burst fits. Also bounds gamma-category parallelism in the relaxed background; use one BLAS thread per worker (default 1).",
         ),
         (
             "bootstrap-workers",
@@ -130,9 +130,9 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
         ),
         (
             "relaxed-hyper-iterations",
-            8,
+            32,
             int,
-            "Maximum empirical Bayes background updates in relaxed mode (default 8).",
+            "Maximum empirical Bayes background updates in relaxed mode (default 32). Increase to resume an unfinished background fit.",
         ),
         (
             "max-iterations",
