@@ -19,6 +19,7 @@ import numpy as np
 from ete4 import Tree
 
 from nwkit.fasta import parse_fasta
+from nwkit.file_paths import sha256_file
 from nwkit.radte_sequence import read_alignment
 from nwkit.util import get_subtree_leaf_bitmasks
 
@@ -623,8 +624,6 @@ def _iqtree_bootstrap_sites(columns, *, chronology, records, width, model, **opt
 
 
 def prepare_iqtree(c, args):
-    from nwkit.radte import _hash_file
-
     model = requested_model(args)
     exact = IQTreeLikelihood(
         c,
@@ -646,7 +645,7 @@ def prepare_iqtree(c, args):
         iqtree_version=exact.version,
         iqtree_interface=exact.interface,
         iqtree_library=exact.worker_info,
-        iqtree_binary_sha256=_hash_file(exact.executable),
+        iqtree_binary_sha256=sha256_file(exact.executable),
         derivative_method="iqtree-score; finite-difference-log-length-hessian",
         alignment_sites=len(exact.sequences[exact.names[0]])
         // (3 if exact.alphabet == "codon" else 1),

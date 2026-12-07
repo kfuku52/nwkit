@@ -194,9 +194,13 @@ and does not transmit alpha limits or selection uncertainty.
 
 `--resume-model previous.json` regenerates requested artifacts only when input,
 complete configuration and implementation fingerprints match. The implementation
-fingerprint includes Python sources and numerical dependency versions. This reuses
-a **completed** analysis; interrupted bootstrap checkpoints are not supported.
-Different input coordinates, errors, layouts, configuration or source code reject
+fingerprint includes Python sources and numerical dependency versions. Edits
+confined to the standalone tree drawing modules and the version-only package
+declaration permit reuse. Shared utilities, fitting code and new modules remain
+part of the fingerprint. A model saved with
+the earlier whole-package fingerprint needs its original installation for replay.
+This reuses a **completed** analysis; interrupted bootstrap checkpoints are not supported.
+Different input coordinates, errors, layouts, configuration or fingerprinted code reject
 reuse. Publication is transactional and protects input files and old outputs.
 
 `tools/benchmark_native_shift.py` compares equivalent dense and tree fixed-layout

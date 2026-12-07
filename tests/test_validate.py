@@ -317,5 +317,5 @@ def test_require_all_lengths_reports_only_missing_nonroot_lengths(
             infile=tmp_nwk(text), outfile=str(outfile), require_all_lengths=required
         )
     )
-    table = pd.read_csv(outfile, sep="\t").fillna("")
+    table = pd.read_csv(outfile, sep="\t", keep_default_na=False)
     assert ("missing_branch_length" in table.loc[0, "issues"]) is missing

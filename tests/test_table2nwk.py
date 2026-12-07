@@ -125,3 +125,20 @@ class TestTable2NwkMain:
                     outformat="auto",
                 )
             )
+
+
+@pytest.mark.parametrize(
+    ("links", "message"),
+    [
+        ("0\t-1\n2\t1\n1\t2\n", "cycle"),
+        ("0\t-1\n2\t1\n", "Parent branch_id 1 was not found"),
+    ],
+)
+def test_invalid_parent_chain_preserves_output(tmp_path, links, message):
+    source = tmp_path / "invalid.tsv"
+    source.write_text("branch_id\tparent\n" + links)
+    target = tmp_path / "tree.nwk"
+    target.write_text("previous tree")
+    with pytest.raises(ValueError, match=message):
+        table2nwk_main(make_args(infile=str(source), outfile=str(target)))
+    assert target.read_text() == "previous tree"

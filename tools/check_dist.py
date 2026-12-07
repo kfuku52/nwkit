@@ -13,9 +13,12 @@ from nwkit import __version__  # noqa: E402
 WHEEL_NAME = f"nwkit-{__version__}-py3-none-any.whl"
 
 
-def _wheel_members(path: Path) -> set[str]:
-    with zipfile.ZipFile(path) as wheel:
-        return set(wheel.namelist())
+def _same_contents(first: Path, second: Path) -> bool:
+    with first.open("rb") as left, second.open("rb") as right:
+        while chunk := left.read(1024 * 1024):
+            if chunk != right.read(len(chunk)):
+                return False
+        return not right.read(1)
 
 
 def main() -> int:
@@ -26,9 +29,9 @@ def main() -> int:
     for artifact in (direct_wheel, wheel, direct_sdist, sdist):
         if not artifact.is_file():
             raise FileNotFoundError(f"Expected distribution was not built: {artifact}")
-    if direct_wheel.read_bytes() != wheel.read_bytes():
+    if not _same_contents(direct_wheel, wheel):
         raise RuntimeError("Direct and sdist-built wheels are not byte-for-byte equal.")
-    if direct_sdist.read_bytes() != sdist.read_bytes():
+    if not _same_contents(direct_sdist, sdist):
         raise RuntimeError(
             "Independent source distributions are not byte-for-byte equal."
         )
@@ -73,24 +76,24 @@ def main() -> int:
         "nwkit/pgls_pipeline.py",
         "THIRD_PARTY_NOTICES",
     }
-    for candidate in (direct_wheel, wheel):
-        members = _wheel_members(candidate)
-        missing = required_wheel - members
-        if missing:
-            raise RuntimeError(f"Wheel is missing required members: {sorted(missing)}")
-        if any(
-            Path(member).name in {"iqtree3", "iqtree3.exe", "nwkit-iqtree-worker"}
-            or Path(member).name.startswith("libiqtree.")
-            for member in members
-        ):
-            raise RuntimeError(
-                "NWKIT wheels must not bundle IQ-TREE binaries or libraries."
-            )
-        if any(
-            member in forbidden_names or member.endswith("/THIRD_PARTY_NOTICES")
-            for member in members
-        ):
-            raise RuntimeError(f"Wheel contains a forbidden member: {candidate}")
+    with zipfile.ZipFile(wheel) as archive:
+        members = set(archive.namelist())
+    missing = required_wheel - members
+    if missing:
+        raise RuntimeError(f"Wheel is missing required members: {sorted(missing)}")
+    if any(
+        Path(member).name in {"iqtree3", "iqtree3.exe", "nwkit-iqtree-worker"}
+        or Path(member).name.startswith("libiqtree.")
+        for member in members
+    ):
+        raise RuntimeError(
+            "NWKIT wheels must not bundle IQ-TREE binaries or libraries."
+        )
+    if any(
+        member in forbidden_names or member.endswith("/THIRD_PARTY_NOTICES")
+        for member in members
+    ):
+        raise RuntimeError(f"Wheel contains a forbidden member: {wheel}")
 
     with tarfile.open(sdist, "r:gz") as archive:
         sdist_members = set(archive.getnames())
@@ -309,9 +312,14 @@ def main() -> int:
             "/tools/benchmark.py",
         }
     )
-    for suffix in sorted(required_sdist):
-        if not any(member.endswith(suffix) for member in sdist_members):
-            raise RuntimeError(f"Source distribution is missing {suffix}.")
+    root = sdist.name.removesuffix(".tar.gz")
+    missing = sorted(
+        path for path in required_sdist if root + path not in sdist_members
+    )
+    if missing:
+        raise RuntimeError(
+            f"Source distribution is missing required members: {missing}"
+        )
     forbidden_sdist_suffixes = tuple(
         "/{}".format(name) for name in sorted(forbidden_names)
     )

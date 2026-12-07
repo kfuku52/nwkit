@@ -41,9 +41,6 @@ def _recover_affine_mean(slope, mean, intercept, result):
         return result
 
 
-_COVARIANCE_WORKSPACE_BYTES = 4 * 1024**2
-
-
 def _propagated_variance(slope, variance, innovation):
     squared = slope * slope
     if squared < float_info.min or not math.isfinite(squared):
@@ -53,84 +50,6 @@ def _propagated_variance(slope, variance, innovation):
             return innovation
         return slope * (slope * variance) + innovation
     return squared * variance + innovation
-
-
-def _fill_covariance_blocks(
-    covariance, lca, requested, variances, loading, factors, stable
-):
-    """Every requested pair is written at its LCA, with bounded product tiles."""
-    local: list[list[int]] = [[] for _ in lca.nodes]
-    for output, index in enumerate(requested):
-        local[index].append(output)
-    descendants: dict[int, np.ndarray] = {}
-    output_loading = loading[np.asarray(requested, dtype=int)]
-    for ancestor in range(len(lca.nodes) - 1, -1, -1):
-        own = np.asarray(local[ancestor], dtype=int)
-        groups = [own] if len(own) else []
-        for child in lca.nodes[ancestor].children:
-            group = descendants.pop(lca.index_by_node[child])
-            if len(group):
-                groups.append(group)
-        merged = np.empty(sum(map(len, groups)), dtype=int)
-        if len(own):
-            own_value = variances[ancestor]
-            if factors is not None:
-                # Repeated requests for one node are off-diagonal pairs in
-                # the original API: retain its loading-product arithmetic.
-                with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-                    own_value = (
-                        loading[ancestor] * loading[ancestor] * factors[ancestor]
-                    )
-                if not np.isfinite(own_value) or (
-                    own_value == 0 and variances[ancestor] > 0
-                ):
-                    own_value = stable(ancestor, ancestor, ancestor)
-            covariance[own[:, None], own] = own_value
-            covariance[own, own] = variances[ancestor]
-        # Unit-loading blocks start in a zero-filled matrix. Still assign
-        # negative zero explicitly so the pairwise and block paths agree.
-        skip_cross_blocks = (
-            factors is None
-            and variances[ancestor] == 0.0
-            and not np.signbit(variances[ancestor])
-        )
-        start = 0
-        for group in groups:
-            if start and not skip_cross_blocks:
-                # Tile both axes, allowing for the product and finite/zero masks.
-                max_entries = max(1, _COVARIANCE_WORKSPACE_BYTES // 24)
-                columns = min(len(group), max_entries)
-                rows = max(1, min(start, max_entries // columns))
-                for second in range(0, len(group), columns):
-                    right = group[second : second + columns]
-                    for first in range(0, start, rows):
-                        left = merged[first : min(start, first + rows)]
-                        if factors is None:
-                            covariance[left[:, None], right] = variances[ancestor]
-                            covariance[right[:, None], left] = variances[ancestor]
-                            continue
-                        with np.errstate(
-                            over="ignore", under="ignore", invalid="ignore"
-                        ):
-                            block = (
-                                output_loading[left, None]
-                                * output_loading[right][None, :]
-                            )
-                            block *= factors[ancestor]
-                        bad = ~np.isfinite(block) | (
-                            (block == 0) & (variances[ancestor] > 0)
-                        )
-                        for row, column in zip(*np.nonzero(bad), strict=True):
-                            one, two = sorted((int(left[row]), int(right[column])))
-                            block[row, column] = stable(
-                                requested[one], requested[two], ancestor
-                            )
-                        covariance[left[:, None], right] = block
-                        covariance[right[:, None], left] = block.T
-                        del block, bad
-            merged[start : start + len(group)] = group
-            start += len(group)
-        descendants[ancestor] = merged
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,6 +456,9 @@ def _fill_affine_covariance(covariance, requested, lca, factors, loadings, varia
         covariance[row, row] = variances[first]
         for column in range(row + 1, len(requested)):
             second = requested[column]
+            if first == second:
+                covariance[row, column] = covariance[column, row] = variances[first]
+                continue
             ancestor = lca.common_ancestor_indices(first, second)
             factor = float(factors[ancestor])
             value = float(loadings[first]) * float(loadings[second]) * factor
@@ -810,13 +732,6 @@ def _mean_at_tiny_variance_ratio(mean1, mean2, variance1, variance2):
     return mean1 + math.copysign(contribution, mean2)
 
 
-def _stationary_ou_variance(alpha, variance_rate):
-    divisor = 2.0 * alpha
-    if math.isfinite(divisor):
-        return variance_rate / divisor
-    return (variance_rate / alpha) / 2
-
-
 def ou_stationary_variance(alpha: float, variance_rate: float) -> float:
     """Convert OU diffusion to stationary variance for positive alpha."""
 
@@ -1002,22 +917,3 @@ def exponential_rate_edge_variance(start: float, length: float, rate: float) -> 
     if not math.isfinite(variance) or variance <= 0.0:
         raise ValueError("A positive rate-change branch variance is not finite.")
     return variance
-
-
-def _rate_edge_variance_from_logs(start_exponent, edge_exponent, rate):
-    if edge_exponent > 1:
-        log_variance = (start_exponent + edge_exponent) + math.log1p(
-            -math.exp(-edge_exponent)
-        )
-    else:
-        log_variance = start_exponent + math.log(abs(math.expm1(edge_exponent)))
-    return _checked_rate_exp(log_variance - math.log(abs(rate)))
-
-
-def _checked_rate_exp(log_variance):
-    try:
-        return math.exp(log_variance)
-    except OverflowError as exc:
-        raise ValueError(
-            "A rate-change branch variance exceeds floating-point range."
-        ) from exc

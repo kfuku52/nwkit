@@ -939,3 +939,111 @@ def test_audit_rejects_path_nested_under_image_output_directory(tmp_path):
         )
 
     assert not out_dir.exists()
+
+
+@pytest.mark.parametrize(
+    ("argv", "role"),
+    [
+        (["ksrate"], "--ks-tsv"),
+        (["ksrate", "--ks-tsv", "other"], "--trios-out"),
+        (["wgd-count"], "--counts"),
+        (["wgd-count", "--counts", "other"], "--detection-tsv"),
+        (["wgd-count", "--counts", "other"], "--rate-groups-tsv"),
+        (["wgd-count", "--counts", "other"], "--fixed-events-tsv"),
+        (["wgd-count", "--counts", "other"], "--bootstrap-checkpoint"),
+        (["wgd-count", "--counts", "other"], "--fit-checkpoint"),
+        (["wgd-tree", "--species-tree", "(A,B);"], "--count-model"),
+        (
+            [
+                "shift",
+                "--trait",
+                "other",
+                "--state-column",
+                "x",
+                "--model-out",
+                "new.json",
+            ],
+            "--resume-model",
+        ),
+    ],
+)
+def test_audit_cannot_append_to_analysis_files(tmp_path, argv, role):
+    existing = tmp_path / "analysis"
+    existing.write_bytes(b"original content")
+    with pytest.raises(ValueError, match="distinct"):
+        main([*argv, "-i", "(A,B);", role, str(existing), "--audit", str(existing)])
+    assert existing.read_bytes() == b"original content"
+
+
+@pytest.mark.parametrize("suffix", ["", "-journal", "-wal", "-shm"])
+def test_wgd_bootstrap_progress_is_protected_from_audit(tmp_path, suffix):
+    checkpoint = tmp_path / "bootstrap.json"
+    progress = tmp_path / ("bootstrap.json.partial.sqlite3" + suffix)
+    progress.write_bytes(b"prior")
+    with pytest.raises(ValueError, match="distinct"):
+        main(
+            [
+                "wgd-count",
+                "--counts",
+                "unused",
+                "--bootstrap-checkpoint",
+                str(checkpoint),
+                "--audit",
+                str(progress),
+            ]
+        )
+    assert progress.read_bytes() == b"prior"
+
+
+def test_audited_duplicate_stdin_fails_before_reading(tmp_path):
+    audit = tmp_path / "audit.jsonl"
+    with pytest.raises(ValueError, match="STDIN.*one input"):
+        main(
+            [
+                "wgd-count",
+                "-i",
+                "(A,B);",
+                "--counts",
+                "-",
+                "--fixed-events-tsv",
+                "-",
+                "--audit",
+                str(audit),
+            ]
+        )
+    assert not audit.exists()
+
+
+@pytest.mark.parametrize(
+    "backbone", ["ncbi", "ncbi_apgiv", "ncbi_apgv", "vertlife", "user", "ncbi_user"]
+)
+def test_constraint_stdin_belongs_to_the_selected_backbone(backbone):
+    from nwkit.cli import parser
+    from nwkit.conventions import get_stdin_input_options
+
+    args = parser.parse_args(
+        ["constrain", "--backbone", backbone, "--species-list", "-"]
+    )
+    roles = {dest for dest, _ in get_stdin_input_options(args)}
+    assert roles == (
+        {"species_list", "infile"} if backbone.endswith("user") else {"species_list"}
+    )
+
+
+def test_audit_cannot_create_generax_workdir(tmp_path):
+    workdir = tmp_path / "work"
+    with pytest.raises(ValueError, match="inside output directory.*--workdir"):
+        main(
+            [
+                "gene-tree-search",
+                "-i",
+                "(a,b);",
+                "--species-tree",
+                "(a,b);",
+                "--workdir",
+                str(workdir),
+                "--audit",
+                str(workdir / "audit.jsonl"),
+            ]
+        )
+    assert not workdir.exists()

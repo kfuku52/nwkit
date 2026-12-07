@@ -33,6 +33,7 @@ from nwkit.evolution import EvolutionaryCovarianceFactory
 from nwkit.gaussian import finite_mean, symmetric_average
 from nwkit.measurement_error import _finite_difference_hessian
 from nwkit.model_matrix import CategoricalObservation, ReplicatedObservation
+from nwkit.model_matrix import observed_response_levels as observed_response_levels
 from nwkit.regression_inference import (
     BootstrapTest,
     bootstrap_statistic_test,
@@ -307,17 +308,6 @@ def summarize_glmm_threshold(fit, threshold_index, critical):
         threshold + critical * standard_error,
         "ok",
     )
-
-
-def observed_response_levels(values: Sequence[object]) -> list[str]:
-    """Return globally sorted response levels, including replicate counts."""
-    levels: set[str] = set()
-    for value in values:
-        if isinstance(value, CategoricalObservation):
-            levels.update(str(level) for level in value.probabilities)
-        else:
-            levels.add(str(value))
-    return sorted(levels)
 
 
 def response_count_matrix(

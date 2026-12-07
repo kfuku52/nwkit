@@ -88,7 +88,22 @@ def test_comparison_retains_missing_and_separate_timing(tmp_path):
     import zipfile
 
     outfile = tmp_path / "comparison.html"
-    main(["draw", "--comparison", str(path), "--outfile", str(outfile)])
+    audit = tmp_path / "audit.jsonl"
+    main(
+        [
+            "--debug",
+            "draw",
+            "--comparison",
+            str(path),
+            "--outfile",
+            str(outfile),
+            "--audit",
+            str(audit),
+        ]
+    )
+    record = json.loads(audit.read_text())
+    assert record["command"] == "draw"
+    assert record["stdin"] is None
     encoded = (
         outfile.read_text().split('id="sourcebundle">', 1)[1].split("</script>", 1)[0]
     )

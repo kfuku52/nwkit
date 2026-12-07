@@ -87,6 +87,7 @@ from nwkit.output_transaction import output_transaction
 from nwkit.species_parser import DEFAULT_SPECIES_REGEX, get_species_parser
 from nwkit.util import (
     acquire_exclusive_lock,
+    close_ncbi_db,
     extract_taxonomy_query,
     get_ete_ncbitaxa,
     read_tree,
@@ -736,12 +737,7 @@ def _close_ncbi_db(ncbi):
         except Exception as exc:
             warn_cleanup_failure("NCBI taxonomy database handle", exc)
         return
-    db = getattr(ncbi, "db", None)
-    if db is not None:
-        try:
-            db.close()
-        except Exception as exc:
-            warn_cleanup_failure("NCBI taxonomy database handle", exc)
+    close_ncbi_db(ncbi)
 
 
 def parse_sources(style, source_arg):

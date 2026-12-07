@@ -81,7 +81,7 @@ from nwkit.regress import (
     SENSITIVITY_COLUMNS,
     fit_reconciled_pgls,
 )
-from nwkit.regression_observation import read_censoring_models
+from nwkit.regression_observation import map_response_auxiliary, read_censoring_models
 from nwkit.rsc_diagnostics import (
     ORIGIN_DIAGNOSTIC_COLUMNS,
     build_categorical_origin_diagnostics,
@@ -585,13 +585,6 @@ def _read_gene_auxiliary_values(args, gene_tree, columns, *, allow_missing=False
         allow_missing=allow_missing,
         tip_label="gene tip",
     )
-
-
-def _map_response_auxiliary(column_by_response, values_by_column):
-    return {
-        response: values_by_column[column]
-        for response, column in column_by_response.items()
-    }
 
 
 def _read_species_predictor_inputs(
@@ -3173,14 +3166,14 @@ def build_regression_pipeline(
         ),
         allow_missing=True,
     )
-    response_offsets = _map_response_auxiliary(
+    response_offsets = map_response_auxiliary(
         response_offset_columns, regular_auxiliary
     )
-    response_trials = _map_response_auxiliary(response_trial_columns, regular_auxiliary)
-    response_censor_lower = _map_response_auxiliary(
+    response_trials = map_response_auxiliary(response_trial_columns, regular_auxiliary)
+    response_censor_lower = map_response_auxiliary(
         response_lower_columns, censor_auxiliary
     )
-    response_censor_upper = _map_response_auxiliary(
+    response_censor_upper = map_response_auxiliary(
         response_upper_columns, censor_auxiliary
     )
     response_specs = resolve_response_specs(

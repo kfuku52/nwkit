@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from nwkit.file_paths import sha256_file
 from nwkit.output_transaction import output_lock_path, write_text_output
 from nwkit.shift_native_provenance import native_implementation_sha256
 from nwkit.util import acquire_exclusive_lock
@@ -18,12 +19,26 @@ from nwkit.wgd_count_fit import CountFit, CountScan, ScanCandidate
 from nwkit.wgd_count_model import MultiplicationEvent
 
 
-def _digest(path):
-    result = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            result.update(chunk)
-    return result.hexdigest()
+def _progress_path(checkpoint):
+    return Path(str(checkpoint) + ".partial.sqlite3")
+
+
+def _run_lock(checkpoint, suffix):
+    return output_lock_path(str(checkpoint)) + "." + suffix
+
+
+def checkpoint_companion_paths(fit, bootstrap):
+    """Reserved paths owned by checkpoint writers and SQLite."""
+    for name, path in (("observed", fit), ("bootstrap", bootstrap)):
+        if path in (None, "", "-"):
+            continue
+        target = Path(path).resolve()
+        yield name + " output lock", output_lock_path(str(target))
+        yield name + " run lock", _run_lock(target, name)
+        if name == "bootstrap":
+            db = str(_progress_path(target))
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                yield "bootstrap progress" + suffix, db + suffix
 
 
 def checkpoint_inputs(args):
@@ -33,7 +48,8 @@ def checkpoint_inputs(args):
     if any(getattr(args, key) == "-" for key in inputs):
         raise ValueError("WGD checkpoint requires file inputs, not STDIN.")
     return {
-        key: _digest(path) if (path := getattr(args, key)) else None for key in inputs
+        key: sha256_file(path) if (path := getattr(args, key)) else None
+        for key in inputs
     }
 
 
@@ -107,7 +123,7 @@ class BootstrapCheckpoint:
     def open_progress(self):
         # The parent process is the only writer. Keep progress in one compact
         # transactional store, independent of the completed-statistics JSON.
-        path = self.path.with_name(self.path.name + ".partial.sqlite3")
+        path = _progress_path(self.path)
         if all(value is not None for value in self.statistics) and not os.path.lexists(
             path
         ):
@@ -241,7 +257,7 @@ def open_checkpoint(path, identity, draws):
         yield None
         return
     path = Path(path).resolve()
-    lock = output_lock_path(str(path)) + ".bootstrap"
+    lock = _run_lock(path, "bootstrap")
     with acquire_exclusive_lock(lock, lock_label="WGD bootstrap checkpoint"):
         statistics: list[float | None] = [None] * draws
         if path.exists():
@@ -440,6 +456,6 @@ class ObservedCheckpoint:
 @contextmanager
 def open_observed_checkpoint(path, args, inputs):
     path = Path(path).resolve()
-    lock = output_lock_path(str(path)) + ".observed"
+    lock = _run_lock(path, "observed")
     with acquire_exclusive_lock(lock, lock_label="WGD fit checkpoint"):
         yield ObservedCheckpoint(path, observed_identity(args, inputs))

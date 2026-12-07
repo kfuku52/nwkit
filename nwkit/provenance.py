@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from nwkit import __version__
-from nwkit.conventions import get_stdin_input_options
+from nwkit.conventions import get_stdin_input_options, uses_primary_infile
 from nwkit.rooting_state import get_rooting_info
 from nwkit.util import (
     acquire_exclusive_lock,
@@ -32,6 +32,9 @@ OUTPUT_ARGUMENTS = frozenset(
         "branch_models_out",
         "bootstrap_intervals_out",
         "bootstrap_out",
+        "bootstrap_checkpoint",
+        "fit_checkpoint",
+        "trios_out",
         "candidates_out",
         "covariance_out",
         "cross_validation_out",
@@ -110,6 +113,13 @@ INPUT_PATH_ARGUMENTS = frozenset(
         "branch_models",
         "branch_regimes",
         "regime_models",
+        "counts",
+        "detection_tsv",
+        "rate_groups_tsv",
+        "fixed_events_tsv",
+        "count_model",
+        "ks_tsv",
+        "resume_model",
         "folds",
         "predictor_file",
         "infile",
@@ -256,10 +266,6 @@ class _TeeTextWriter:
         return lines
 
 
-def _sha256_bytes(data):
-    return hashlib.sha256(data).hexdigest()
-
-
 def _sha256_file(path):
     hasher = hashlib.sha256()
     size = 0
@@ -363,17 +369,6 @@ def _path_candidates_from_value(value):
 
 def _skip_declared_input_argument(args, argument):
     if argument == "comparison" and getattr(args, "command", None) != "draw":
-        return True
-    if argument == "infile" and (
-        getattr(args, "radte_prefix", None)
-        or getattr(args, "document", None)
-        or (
-            getattr(args, "command", None) == "draw"
-            and (
-                getattr(args, "comparison", None) or getattr(args, "panel_table", None)
-            )
-        )
-    ):
         return True
     return (
         argument in ("manifest", "attribution")
@@ -587,150 +582,101 @@ def _input_file_records(args, input_candidates=None):
     return sorted(records, key=lambda record: (record["argument"], record["path"]))
 
 
-def _selection_output_values(args):
-    if getattr(args, "command", None) != "regress-select":
+def _prefix_output_values(args):
+    prefix = getattr(args, "out_prefix", None)
+    if not prefix:
         return {}
-    from nwkit.regression_selection_cli import selection_output_paths
+    if args.command == "regress-select":
+        from nwkit.regression_selection_cli import selection_output_paths
 
-    return {
-        "out_prefix:" + key: value
-        for key, value in selection_output_paths(args.out_prefix).items()
-    }
+        return selection_output_paths(prefix)
+    if args.command == "radte":
+        from nwkit.radte import radte_paths
+
+        return radte_paths(prefix)
+    if args.command == "radte-compare":
+        from nwkit.radte_compare import comparison_paths
+
+        return comparison_paths(prefix)
+    return {}
 
 
-def _output_file_records(args):
-    records_by_path: dict[str, dict[str, Any]] = {}
-    output_arguments = set(OUTPUT_ARGUMENTS)
-    if getattr(args, "command", None) == "image":
-        output_arguments.update(("manifest", "attribution"))
-    output_values = {
-        argument: getattr(args, argument, None) for argument in output_arguments
-    }
-    output_values.update(_selection_output_values(args))
-    for argument, value in output_values.items():
-        if argument == "audit":
-            continue
+def _declared_output_paths(args):
+    for argument in OUTPUT_ARGUMENTS - {"audit", "group_table_prefix"}:
+        for path in _path_candidates_from_value(getattr(args, argument, None)):
+            if path not in ("", "-"):
+                yield argument, path
+    if getattr(args, "command", None) == "skim":
+        prefix = getattr(args, "group_table_prefix", None)
         if (
-            argument == "group_table_prefix"
-            and value in (None, "")
-            and getattr(args, "command", None) == "skim"
-            and bool(getattr(args, "output_groupfile", False))
+            not prefix
+            and getattr(args, "output_groupfile", False)
+            and args.outfile != "-"
         ):
-            outfile = getattr(args, "outfile", None)
-            if outfile not in (None, "", "-"):
-                value = outfile.removesuffix(".nwk")
-        candidates = _path_candidates_from_value(value)
-        if argument == "group_table_prefix":
-            candidates = [
-                "{}.{}".format(candidate, suffix)
-                for candidate in candidates
-                for suffix in ("all.tsv", "sampled.tsv")
-            ]
-        for candidate in candidates:
-            if candidate in ("", "-"):
-                continue
-            realpath = os.path.realpath(candidate)
-            record = records_by_path.get(realpath)
-            if record is not None:
-                record["arguments"].add(argument)
-                continue
-            if os.path.isfile(realpath):
-                digest, size = _sha256_file(realpath)
-                records_by_path[realpath] = {
-                    "path": realpath,
-                    "type": "file",
-                    "sha256": digest,
-                    "bytes": size,
-                    "arguments": {argument},
-                }
-            elif os.path.isdir(realpath):
-                digest, size, file_count = _sha256_directory(realpath)
-                records_by_path[realpath] = {
-                    "path": realpath,
-                    "type": "directory",
-                    "sha256": digest,
-                    "bytes": size,
-                    "file_count": file_count,
-                    "arguments": {argument},
-                }
-    records = list()
-    for record in records_by_path.values():
-        arguments = sorted(record.pop("arguments"))
-        record["argument"] = arguments[0]
-        record["arguments"] = arguments
-        records.append(record)
-    return sorted(records, key=lambda record: (record["argument"], record["path"]))
+            prefix = args.outfile.removesuffix(".nwk")
+        if prefix:
+            for suffix in ("all", "sampled"):
+                yield "group_table_prefix", f"{prefix}.{suffix}.tsv"
+    for key, path in _prefix_output_values(args).items():
+        yield "out_prefix:" + key, path
+    if getattr(args, "command", None) == "image" and getattr(args, "out_dir", None):
+        from nwkit.image import default_output_paths
+
+        _, _, manifest, attribution, unmatched = default_output_paths(args)
+        if not getattr(args, "manifest_out", None):
+            yield "manifest_out", manifest
+        if not getattr(args, "attribution_out", None):
+            yield "attribution_out", attribution
+        yield "unmatched", unmatched
 
 
 def _planned_output_records(args):
-    records_by_path: dict[str, dict[str, Any]] = {}
-    output_values = {
-        argument: getattr(args, argument, None) for argument in OUTPUT_ARGUMENTS
-    }
-    output_values.update(_selection_output_values(args))
-    for argument, value in output_values.items():
-        if argument == "audit":
-            continue
-        candidates = _path_candidates_from_value(value)
-        if argument == "group_table_prefix":
-            candidates = [
-                "{}.{}".format(candidate, suffix)
-                for candidate in candidates
-                for suffix in ("all.tsv", "sampled.tsv")
-            ]
-        for candidate in candidates:
-            if candidate in ("", "-"):
-                continue
-            realpath = os.path.realpath(candidate)
-            record = records_by_path.setdefault(
-                realpath,
-                {"path": realpath, "arguments": set()},
-            )
-            record["arguments"].add(argument)
+    roles_by_path: dict[str, set[str]] = {}
+    for argument, path in _declared_output_paths(args):
+        roles_by_path.setdefault(os.path.realpath(path), set()).add(argument)
     records = []
-    for record in records_by_path.values():
-        arguments = sorted(record.pop("arguments"))
-        record["argument"] = arguments[0]
-        record["arguments"] = arguments
-        records.append(record)
+    for path, roles in roles_by_path.items():
+        arguments = sorted(roles)
+        records.append({"path": path, "argument": arguments[0], "arguments": arguments})
     return sorted(records, key=lambda record: (record["argument"], record["path"]))
 
 
-def _primary_input_text(args, stdin_text):
-    infile = getattr(args, "infile", None)
-    response_contrasts = getattr(args, "response_contrasts", None)
-    gene_tree = getattr(args, "gene_tree", None)
-    gene_tree_ensemble = getattr(args, "gene_tree_ensemble", None)
-    ordinary_tree = getattr(args, "tree", None)
-    primary_input = (
-        ordinary_tree
-        if getattr(args, "command", None) in {"regress", "regress-select"}
-        and ordinary_tree not in (None, "")
-        else (
-            gene_tree
-            if getattr(args, "command", None) == "regress"
-            and gene_tree not in (None, "")
-            else (
-                gene_tree_ensemble
-                if getattr(args, "command", None) == "regress"
-                and gene_tree_ensemble not in (None, "")
-                else (
-                    response_contrasts
-                    if getattr(args, "command", None) == "regress"
-                    and response_contrasts not in (None, "")
-                    else infile
-                )
+def _output_file_records(planned):
+    records = []
+    for record in planned:
+        path = record["path"]
+        if os.path.isfile(path):
+            digest, size = _sha256_file(path)
+            records.append({**record, "type": "file", "sha256": digest, "bytes": size})
+        elif os.path.isdir(path):
+            digest, size, count = _sha256_directory(path)
+            records.append(
+                {
+                    **record,
+                    "type": "directory",
+                    "sha256": digest,
+                    "bytes": size,
+                    "file_count": count,
+                }
             )
-        )
-    )
+    return records
+
+
+def _primary_input_text(args, stdin_text):
+    primary_input = getattr(args, "infile", None) if uses_primary_infile(args) else None
+    if args.command == "regress":
+        for name in ("tree", "gene_tree", "gene_tree_ensemble", "response_contrasts"):
+            value = getattr(args, name, None)
+            if value:
+                primary_input = value
+                break
+    elif args.command == "regress-select":
+        primary_input = getattr(args, "tree", None) or primary_input
     if primary_input == "-":
         return stdin_text
     if isinstance(primary_input, str) and os.path.isfile(primary_input):
-        try:
-            with open(primary_input, errors="replace") as handle:
-                return handle.read(INPUT_SUMMARY_MAX_CHARS + 1)
-        except UnicodeDecodeError:
-            return None
+        with open(primary_input, errors="replace") as handle:
+            return handle.read(INPUT_SUMMARY_MAX_CHARS + 1)
     if isinstance(primary_input, str):
         return primary_input[: INPUT_SUMMARY_MAX_CHARS + 1]
     return None
@@ -899,93 +845,39 @@ def _write_audit(path, record):
             os.close(fd)
 
 
-def _image_output_collision_candidates(args):
-    if getattr(args, "command", None) != "image":
-        return []
-    out_dir = getattr(args, "out_dir", None)
-    if out_dir in (None, ""):
-        return []
-    out_dir = os.path.realpath(out_dir)
-    manifest_out = getattr(args, "manifest_out", None) or getattr(
-        args, "manifest", None
-    )
-    attribution_out = getattr(args, "attribution_out", None) or getattr(
-        args, "attribution", None
-    )
-    candidates = [
-        ("--out-dir/unmatched.tsv", os.path.join(out_dir, "unmatched.tsv")),
-    ]
-    if manifest_out in (None, ""):
-        candidates.append(("--manifest-out", os.path.join(out_dir, "manifest.tsv")))
-    if attribution_out in (None, ""):
-        candidates.append(
-            ("--attribution-out", os.path.join(out_dir, "ATTRIBUTION.md"))
-        )
-    return candidates
-
-
-def _prefix_output_collision_candidates(args):
-    prefix = getattr(args, "out_prefix", None)
-    if prefix in (None, ""):
-        return []
-    if getattr(args, "command", None) == "radte":
-        from nwkit.radte import radte_paths
-
-        return [
-            ("--out-prefix " + key, path) for key, path in radte_paths(prefix).items()
-        ]
-    if getattr(args, "command", None) == "radte-compare":
-        from nwkit.radte_compare import comparison_paths
-
-        return [
-            ("--out-prefix " + key, path)
-            for key, path in comparison_paths(prefix).items()
-        ]
-    if getattr(args, "command", None) == "regress-select":
-        return [
-            ("--out-prefix " + key, value)
-            for key, value in _selection_output_values(args).items()
-        ]
-    from nwkit.conventions import regression_bundle_lock_path, regression_bundle_paths
-
-    return [
-        ("--out-prefix " + key, path)
-        for key, path in regression_bundle_paths(prefix).items()
-    ] + [("--out-prefix transaction lock", regression_bundle_lock_path(prefix))]
-
-
 def _audit_collision_candidates(args, audit_path):
     candidates = [("--audit", audit_path)]
-    for argument in OUTPUT_ARGUMENTS:
-        if argument == "audit":
-            continue
-        value = getattr(args, argument, None)
-        if argument == "group_table_prefix":
-            if (
-                value in (None, "")
-                and getattr(args, "command", None) == "skim"
-                and bool(getattr(args, "output_groupfile", False))
-            ):
-                outfile = getattr(args, "outfile", None)
-                if outfile not in (None, "", "-"):
-                    value = outfile.removesuffix(".nwk")
-            if value not in (None, ""):
-                candidates.extend(
-                    (
-                        ("--group-table-prefix .all.tsv", "{}.all.tsv".format(value)),
-                        (
-                            "--group-table-prefix .sampled.tsv",
-                            "{}.sampled.tsv".format(value),
-                        ),
-                    )
-                )
-        else:
-            for candidate in _path_candidates_from_value(value):
-                candidates.append(
-                    ("--{}".format(argument.replace("_", "-")), candidate)
-                )
-    candidates.extend(_prefix_output_collision_candidates(args))
-    candidates.extend(_image_output_collision_candidates(args))
+    candidates.extend(
+        ("--" + role.replace("_", "-"), path)
+        for role, path in _declared_output_paths(args)
+    )
+    if getattr(args, "command", None) == "wgd-count":
+        from nwkit.wgd_count_checkpoint import checkpoint_companion_paths
+
+        candidates.extend(
+            checkpoint_companion_paths(
+                getattr(args, "fit_checkpoint", None),
+                getattr(args, "bootstrap_checkpoint", None),
+            )
+        )
+    if getattr(args, "command", None) == "regress" and getattr(
+        args, "out_prefix", None
+    ):
+        from nwkit.conventions import (
+            regression_bundle_lock_path,
+            regression_bundle_paths,
+        )
+
+        candidates.extend(
+            ("--out-prefix " + key, path)
+            for key, path in regression_bundle_paths(args.out_prefix).items()
+        )
+        candidates.append(
+            (
+                "--out-prefix transaction lock",
+                regression_bundle_lock_path(args.out_prefix),
+            )
+        )
     return candidates
 
 
@@ -1075,17 +967,7 @@ def _validate_audit_input_collision(audit_path, input_candidates):
     for argument, candidate in input_candidates:
         if candidate in ("", "-"):
             continue
-        candidate_realpath = os.path.realpath(candidate)
-        same_path = normalized_missing_path_key(
-            candidate_realpath
-        ) == normalized_missing_path_key(audit_realpath)
-        same_file = False
-        if not same_path and os.path.exists(audit_path) and os.path.exists(candidate):
-            try:
-                same_file = os.path.samefile(audit_path, candidate)
-            except OSError:
-                same_file = False
-        if same_path or same_file:
+        if paths_identify_same_file(audit_realpath, candidate):
             collision_arguments.add(argument)
     if collision_arguments:
         raise ValueError(
@@ -1097,22 +979,23 @@ def _validate_audit_input_collision(audit_path, input_candidates):
 
 
 def _validate_audit_directory_collision(args, audit_path):
-    audit_realpath = os.path.realpath(audit_path)
-    out_dir = getattr(args, "out_dir", None)
+    role = "workdir" if args.command == "gene-tree-search" else "out_dir"
+    out_dir = getattr(args, role, None)
     if out_dir in (None, "", "-"):
         return
-    output_directory = os.path.realpath(out_dir)
+    output_directory = normalized_missing_path_key(out_dir)
     try:
         nested = (
-            os.path.commonpath((audit_realpath, output_directory)) == output_directory
+            os.path.commonpath(
+                (normalized_missing_path_key(audit_path), output_directory)
+            )
+            == output_directory
         )
     except ValueError:
         nested = False
     if nested:
         raise ValueError(
-            "Audit path must not be inside output directory '--out-dir': '{}'.".format(
-                output_directory
-            )
+            f"Audit path must not be inside output directory '--{role.replace('_', '-')}': '{out_dir}'."
         )
 
 
@@ -1261,6 +1144,7 @@ def run_with_audit(args, argv, handler):
             try:
                 stderr_lines = stderr_tee.captured_lines
                 runtime_records = _runtime_input_file_records(args)
+                planned_outputs = _planned_output_records(args)
                 record = {
                     "schema": "nwkit-audit-v1",
                     "started_at_utc": started_at,
@@ -1268,7 +1152,7 @@ def run_with_audit(args, argv, handler):
                     "status": status,
                     "error": error,
                     "nwkit_version": __version__,
-                    "command": argv[0] if argv else "",
+                    "command": args.command,
                     "argv": list(argv),
                     "arguments": _argument_dict(args),
                     "random_seeds": _seed_arguments(args),
@@ -1282,8 +1166,8 @@ def run_with_audit(args, argv, handler):
                         "sha256": stdin_sha256,
                         "bytes": stdin_bytes,
                     },
-                    "planned_outputs": _planned_output_records(args),
-                    "outputs": _output_file_records(args),
+                    "planned_outputs": planned_outputs,
+                    "outputs": _output_file_records(planned_outputs),
                     "stdout": {
                         "sha256": stdout_tee.sha256,
                         "bytes": stdout_tee.byte_count,

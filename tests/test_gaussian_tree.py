@@ -6,7 +6,6 @@ from decimal import Decimal, localcontext
 import numpy as np
 import pytest
 
-from nwkit import gaussian_tree
 from nwkit.continuous_asr import compute_bm_marginals
 from nwkit.continuous_asr_process import fitted_scalar_process
 from nwkit.evolution import (
@@ -420,10 +419,10 @@ def test_flat_root_process_refuses_finite_covariance_views():
 
 
 @pytest.mark.parametrize("slopes", ["unit", "signed", "zero"])
-@pytest.mark.parametrize("workspace", [24, 4 * 1024**2])
+@pytest.mark.parametrize("count", [64, 129])
 @pytest.mark.parametrize("root_variance", [0.6, 0.0, -0.0])
-def test_large_covariance_blocks_preserve_arbitrary_duplicate_node_order(
-    slopes, workspace, root_variance, monkeypatch
+def test_batched_covariance_preserves_arbitrary_duplicate_node_order(
+    slopes, count, root_variance
 ):
     tree = tree_from("((A:1,B:2)I:0.5,(C:3,D:0.25)J:0.4)R;")
     nodes = list(tree.traverse("preorder"))
@@ -438,13 +437,11 @@ def test_large_covariance_blocks_preserve_arbitrary_duplicate_node_order(
         transitions[node] = GaussianTransition(slope, 0, float(rng.uniform(0.1, 2)))
     root = GaussianRootPrior("gaussian" if root_variance else "fixed", 0, root_variance)
     process = GaussianTreeProcess(tree, transitions, root, "custom")
-    requested = [nodes[i] for i in rng.integers(0, len(nodes), 64)]
-    expected = np.empty((64, 64))
-    expected[:63, :63] = process.covariance(requested[:63])
-    for i, node in enumerate(requested):
-        pair = process.covariance([node, requested[-1]])
-        expected[i, -1] = expected[-1, i] = pair[0, 1] if i < 63 else pair[1, 1]
-    monkeypatch.setattr(gaussian_tree, "_COVARIANCE_WORKSPACE_BYTES", workspace)
-    actual = process.covariance(requested)
+    indices = rng.integers(0, len(nodes), count)
+    pairs = np.array([[process.covariance([a, b])[0, 1] for b in nodes] for a in nodes])
+    expected = pairs[np.ix_(indices, indices)]
+    rows, cols = np.tril_indices(count, -1)
+    expected[rows, cols] = expected[cols, rows]
+    actual = process.covariance([nodes[i] for i in indices])
     np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(np.signbit(actual), np.signbit(expected))

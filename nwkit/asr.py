@@ -1,5 +1,4 @@
 import math
-import multiprocessing
 import sys
 from collections import defaultdict
 from collections.abc import Callable
@@ -53,6 +52,9 @@ from nwkit.util import (
     validate_distinct_output_paths,
     validate_unique_named_leaves,
     write_tree,
+)
+from nwkit.util import (
+    get_process_pool_context as _get_process_pool_context,
 )
 
 DEFAULT_RATE_BOUNDS = (10**-9, 10**3)
@@ -3251,13 +3253,6 @@ def _merge_projected_branch_counts(
             simulation_counts[(branch_id, from_state, to_state)] += count
 
 
-def _simulate_stochastic_map_chunk(spec, seed_sequences):
-    return [
-        _simulate_stochastic_map_once(spec, seed_sequence)
-        for seed_sequence in seed_sequences
-    ]
-
-
 def _simulate_stochastic_map_chunk_worker(payload):
     spec, seed_sequences = payload
     return _merge_simulation_counts(
@@ -3285,13 +3280,6 @@ def _merge_count_summaries(count_summaries):
         for key, count in chunk_any_counts.items():
             any_counts[key] += count
     return total_counts, any_counts
-
-
-def _get_process_pool_context():
-    try:
-        return multiprocessing.get_context("forkserver")
-    except ValueError:
-        return None
 
 
 def _validated_simulation_threads(num_simulations, threads):

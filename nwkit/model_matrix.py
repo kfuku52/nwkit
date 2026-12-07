@@ -258,7 +258,8 @@ def _probabilities(value: object, levels: Sequence[str]) -> np.ndarray:
     return probabilities
 
 
-def _observed_levels(values: Sequence[object]) -> list[str]:
+def observed_response_levels(values: Sequence[object]) -> list[str]:
+    """Return globally sorted levels, including replicate counts."""
     levels: set[str] = set()
     for value in values:
         if isinstance(value, CategoricalObservation):
@@ -300,7 +301,7 @@ def _values_for_samples(
 def _ordered_response_spec(
     response: str, values: Sequence[object], ordered_levels
 ) -> ResponseSpec:
-    observed = _observed_levels(values)
+    observed = observed_response_levels(values)
     levels = [str(level) for level in ordered_levels[response]]
     valid = (
         len(levels) >= 2
@@ -319,7 +320,7 @@ def _ordered_response_spec(
 def _categorical_response_spec(
     response: str, values: Sequence[object], references
 ) -> ResponseSpec:
-    observed = _observed_levels(values)
+    observed = observed_response_levels(values)
     if len(observed) < 2:
         raise ValueError(
             "Categorical response '{}' needs at least two levels.".format(response)
@@ -553,7 +554,7 @@ def _encode_discrete_predictor(
     values = [values_by_sample[sample] for sample in sample_names]
     if kind == "ordered":
         levels = [str(level) for level in ordered_levels[name]]
-        observed = set(_observed_levels(values))
+        observed = set(observed_response_levels(values))
         if (
             len(levels) < 2
             or len(levels) != len(set(levels))
@@ -568,7 +569,7 @@ def _encode_discrete_predictor(
         reference = ""
         coding = "polynomial"
     else:
-        levels = _observed_levels(values)
+        levels = observed_response_levels(values)
         if len(levels) < 2:
             raise ValueError(
                 "Categorical predictor '{}' needs at least two levels.".format(name)

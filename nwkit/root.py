@@ -35,6 +35,7 @@ from nwkit.rooting_state import ROOTING_PROPERTIES, require_rooted, rooting_oper
 from nwkit.util import (
     TREE_FORMAT_PROP,
     _sum_finite_singleton_root_branch_lengths,
+    close_ncbi_db,
     copy_tree_iteratively,
     extract_taxonomy_query,
     get_ete_ncbitaxa,
@@ -49,7 +50,6 @@ from nwkit.util import (
     validate_distinct_output_paths,
     validate_outputs_do_not_replace_inputs,
     validate_unique_named_leaves,
-    warn_cleanup_failure,
     write_tree,
 )
 
@@ -161,17 +161,6 @@ def _response_json_object(response, source_name):
     return data
 
 
-def _close_ncbi_handle(ncbi):
-    if ncbi is None:
-        return
-    db = getattr(ncbi, "db", None)
-    if db is not None:
-        try:
-            db.close()
-        except Exception as exc:
-            warn_cleanup_failure("NCBI taxonomy database handle", exc)
-
-
 def _is_placeholder_ncbi_name(name):
     normalized = re.sub(r"[_\s]+", " ", str(name or "").strip()).lower()
     if normalized == "":
@@ -262,7 +251,7 @@ def _resolve_ncbi_lineages(tree, taxid_tsv=None, rank="no", args=None, verbose=F
             )
         return lineages, unresolved_details
     finally:
-        _close_ncbi_handle(ncbi)
+        close_ncbi_db(ncbi)
 
 
 def _normalize_root_distance_for_reroot(tree):

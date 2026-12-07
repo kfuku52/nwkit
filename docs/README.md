@@ -5,14 +5,13 @@ project entry points and release metadata.
 
 ## Guides
 
-- [Generic reconciliation documents and embedded PDF/SVG drawing](guides/RECONCILIATION_DOCUMENT.md)
-
 User-facing command, data-format, model, and mathematical documentation lives
 in [`guides/`](guides/):
 
 - [Partial constraints and inferred-tree verification](guides/PARTIAL_CONSTRAINTS.md)
 - [All optimal reconciliation roots and loss exports](guides/RECONCILIATION_EXPORTS.md)
 - [ASR and ancestral-trait models](guides/ASR.md)
+- [Adaptive MCMCtree runs](guides/MCMCTREE_RUN.md)
 - [AngioCal fossil minimum-age constraints](guides/ANGIOCAL.md)
 - [Bounded conditional MUL/MSC estimation](guides/MUL_MSC_FIT.md)
 - [CLI and TSV conventions](guides/CLI_TSV_CONVENTIONS.md)
@@ -23,6 +22,7 @@ in [`guides/`](guides/):
 - [Experimental locus DL + ILS null comparison](guides/MUL_LOCUS_MC.md)
 - [Fixed gene-topology DL/WGD likelihood](guides/WGD_TREE.md)
 - [Focal-lineage Ks correction](guides/KSRATE.md)
+- [Generic reconciliation documents and embedded PDF/SVG drawing](guides/RECONCILIATION_DOCUMENT.md)
 - [Installation check and first analysis](guides/QUICK_START.md)
 - [Native gene-count DL/WGM candidates](guides/WGD_COUNT.md)
 - [Native MUL-tree reconciliation](guides/MUL_RECONCILE.md)
@@ -37,7 +37,6 @@ in [`guides/`](guides/):
 
 The complete guide list is available in the directory; filenames retain the
 historical names used by the CLI and examples.
-- [Adaptive MCMCtree runs](guides/MCMCTREE_RUN.md)
 
 ## Validation and research notes
 

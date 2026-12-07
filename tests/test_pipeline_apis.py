@@ -62,6 +62,29 @@ def test_foreground_clades_and_partial_backbone():
     assert unrooted_splits(tree, {"A", "B", "C", "D"}) == {frozenset({"A", "B"})}
 
 
+def test_node_statistics_workflow_table_and_taxonomy_keyword():
+    from nwkit.branch_features import get_misc_node_statistics
+
+    gene = "((Homo_sapiens_g1,Danio_rerio_g1),Homo_sapiens_g2);"
+    table = get_misc_node_statistics(gene, tax_annot=False)
+    assert (
+        table.columns.tolist()
+        == (
+            "branch_id taxon taxid num_sp num_leaf so_event dup_conf_score "
+            "parent sister child1 child2 so_event_parent"
+        ).split()
+    )
+    assert table.to_records(index=False).tolist() == [
+        (4, "", -999, 2, 3, "D", 0.5, -999, -999, 2, 3, "S"),
+        (2, "", -999, 2, 2, "S", 0.0, 4, 3, 1, 0, "D"),
+        (3, "Homo sapiens", -999, 1, 1, "L", 0.0, 4, 2, -999, -999, "D"),
+        (1, "Homo sapiens", -999, 1, 1, "L", 0.0, 2, 0, -999, -999, "S"),
+        (0, "Danio rerio", -999, 1, 1, "L", 0.0, 2, 1, -999, -999, "S"),
+    ]
+    with pytest.raises(NotImplementedError, match="tax_annot=True"):
+        get_misc_node_statistics(gene, tax_annot=True)
+
+
 @pytest.mark.parametrize(
     "newick",
     ["(((B),D),(C,A,E));", "(((B),D),(D,A,B));", "A;"],

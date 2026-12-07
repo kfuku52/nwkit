@@ -5,7 +5,6 @@ import os
 import sys
 import warnings
 from functools import partial
-from io import StringIO
 from typing import Any
 
 import numpy as np
@@ -59,8 +58,9 @@ from nwkit.sparse_laplace import (
     JointPredictorUncertainty,
 )
 from nwkit.util import (
-    normalized_missing_path_key,
+    paths_identify_same_file,
     read_input_text,
+    read_tsv_frame,
     validate_distinct_output_paths,
 )
 
@@ -341,24 +341,7 @@ def _read_tsv(path, option_name):
     text = read_input_text(path)
     if text.strip() == "":
         raise ValueError("'{}' is empty.".format(option_name))
-    header = text.splitlines()[0].split("\t")
-    duplicated = sorted({name for name in header if header.count(name) > 1})
-    if duplicated:
-        raise ValueError(
-            "'{}' contains duplicated column name(s): {}.".format(
-                option_name, ", ".join(duplicated)
-            )
-        )
-    try:
-        dataframe = pd.read_csv(
-            StringIO(text),
-            sep="\t",
-            dtype=str,
-            keep_default_na=False,
-            na_filter=False,
-        )
-    except Exception as exc:
-        raise ValueError("'{}' is not a valid TSV table.".format(option_name)) from exc
+    dataframe = read_tsv_frame(text, dtype=str, option_name=f"'{option_name}'")
     if dataframe.empty:
         raise ValueError("'{}' contains no data rows.".format(option_name))
     return dataframe
@@ -1191,15 +1174,6 @@ def _append_predictor_omnibus_rows(
             }
         )
         rows.append(template)
-
-
-def _clustered_score_crossproduct(design, weighted_residual, inverse, n_events):
-    scores = np.empty((n_events, design.shape[1]), dtype=float)
-    for column, values in enumerate(design.T):
-        scores[:, column] = np.bincount(
-            inverse, weights=values * weighted_residual, minlength=n_events
-        )
-    return scores.T @ scores
 
 
 def _fit_model(
@@ -4929,19 +4903,6 @@ def _write_regression_outputs(
         print(results.to_csv(sep="\t", index=False), end="")
 
 
-def _paths_identify_same_file(input_path, output_path):
-    if normalized_missing_path_key(input_path) == normalized_missing_path_key(
-        output_path
-    ):
-        return True
-    if not os.path.exists(input_path) or not os.path.exists(output_path):
-        return False
-    try:
-        return os.path.samefile(input_path, output_path)
-    except OSError:
-        return False
-
-
 def _validate_regression_file_output_paths(args):
     random_effects_path = getattr(args, "random_effects_out", None)
     sensitivity_path = getattr(args, "sensitivity_out", None)
@@ -4988,7 +4949,7 @@ def _validate_regression_file_output_paths(args):
         for output_path in output_paths:
             if output_path in (None, "", "-"):
                 continue
-            if _paths_identify_same_file(input_path, output_path):
+            if paths_identify_same_file(input_path, output_path):
                 raise ValueError(
                     "Regression output must not overwrite an input file: '{}'".format(
                         os.path.realpath(output_path)

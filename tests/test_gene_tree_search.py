@@ -1,5 +1,6 @@
 """Small exhaustive references, coupled anomalies, and the supplied BMI1 input."""
 
+import gzip
 import hashlib
 import io
 import json
@@ -232,6 +233,7 @@ def test_bmi1_is_detected_generally_and_fixture_has_provenance():
         (">A\nAC\n>A\nAC\n", "unique"),
         (">A\nAC\n>C\nAC\n", "mismatch"),
         (">A\n--\n>B\nAC\n", "observed"),
+        (">A\nA C\n>B\nAC\n", "Whitespace"),
     ],
 )
 def test_alignment_failures(text, match, tmp_path):
@@ -239,6 +241,14 @@ def test_alignment_failures(text, match, tmp_path):
     path.write_text(text)
     with pytest.raises(ValueError, match=match):
         read_alignment(path, ("A", "B"))
+
+
+def test_wrapped_alignment_preserves_sequences_and_reports_iterator_names(tmp_path):
+    path = tmp_path / "alignment.fa"
+    path.write_text(">A\nac\ngt\n>B\ntg\nca\n")
+    assert read_alignment(path, iter("AB")) == {"A": "ACGT", "B": "TGCA"}
+    with pytest.raises(ValueError, match=r"missing=\['C'\], extra=\['B'\]"):
+        read_alignment(path, iter("AC"))
 
 
 def test_gene_rax_eval_rejects_changed_topology(coupled, tmp_path):
@@ -320,7 +330,7 @@ def test_likelihood_gate_and_evaluation_failure_preserve_existing_outputs(
             for c in candidates
         }, {}
 
-    monkeypatch.setattr("nwkit.gene_tree_search.evaluate_candidates", score)
+    monkeypatch.setattr("nwkit.gene_tree_search._evaluate_records", score)
     main(args)
     frame = pd.read_csv(tmp_path / "scores.tsv", sep="\t")
     assert frame.loc[frame.selected, "candidate_id"].tolist() == ["baseline"]
@@ -329,10 +339,58 @@ def test_likelihood_gate_and_evaluation_failure_preserve_existing_outputs(
     def fail(*_args, **_kwargs):
         raise RuntimeError("backend failed")
 
-    monkeypatch.setattr("nwkit.gene_tree_search.evaluate_candidates", fail)
+    monkeypatch.setattr("nwkit.gene_tree_search._evaluate_records", fail)
     with pytest.raises(RuntimeError, match="backend failed"):
         main(args)
     assert all(p.read_bytes() == value for p, value in before.items())
+
+
+def test_cli_validates_and_stages_gzip_alignment_once(coupled, tmp_path, monkeypatch):
+    path = tmp_path / "genes.fa.gz"
+    work = tmp_path / "work"
+    args = _cli_args(tmp_path, coupled) + [
+        "--evaluation",
+        "generax",
+        "--alignment",
+        str(path),
+        "--workdir",
+        str(work),
+        "--subst-model",
+        "GTR",
+        "--eval-rounds",
+        "1",
+    ]
+    path.write_bytes(gzip.compress(b">unknown\nACGT\n"))
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "nwkit.gene_tree_search.discover_proposals",
+            lambda *a, **kw: pytest.fail("Search started before validation"),
+        )
+        with pytest.raises(ValueError, match="tip mismatch"):
+            main(args)
+    assert not work.exists()
+
+    names = sorted(coupled[1].leaf_names())
+    path.write_bytes(
+        gzip.compress("".join(f">{n}\nac\ngt\n" for n in reversed(names)).encode())
+    )
+    reads = []
+    open_gzip = gzip.open
+
+    def count_read(filename, *args, **kwargs):
+        reads.append(Path(filename))
+        return open_gzip(filename, *args, **kwargs)
+
+    def evaluate(candidates, *args, **kwargs):
+        return {c.id: Evaluation(-100, -10, tree_text(c.tree)) for c in candidates}, {}
+
+    monkeypatch.setattr(gzip, "open", count_read)
+    monkeypatch.setattr("nwkit.gene_tree_search_generax._evaluate_round", evaluate)
+    main(args)
+    assert reads == [path]
+    assert (work / "alignment.fasta").read_text() == "".join(
+        f">{n}\nACGT\n" for n in names
+    )
 
 
 def test_output_cannot_overwrite_an_input(coupled, tmp_path):
@@ -635,7 +693,7 @@ def test_two_tip_candidate_can_win_when_every_singleton_is_worse(
             for c in candidates
         }, {}
 
-    monkeypatch.setattr("nwkit.gene_tree_search.evaluate_candidates", score)
+    monkeypatch.setattr("nwkit.gene_tree_search._evaluate_records", score)
     main(args)
     frame = pd.read_csv(tmp_path / "scores.tsv", sep="\t")
     assert frame.loc[frame.selected, "num_moved_tips"].item() >= 2
@@ -667,7 +725,7 @@ def test_rounding_ambiguity_does_not_replace_baseline(coupled, tmp_path, monkeyp
             for c in candidates
         }, {}
 
-    monkeypatch.setattr("nwkit.gene_tree_search.evaluate_candidates", score)
+    monkeypatch.setattr("nwkit.gene_tree_search._evaluate_records", score)
     main(args)
     assert (
         json.loads((tmp_path / "report.json").read_text())["selected_candidate"]

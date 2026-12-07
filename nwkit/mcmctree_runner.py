@@ -23,7 +23,7 @@ from decimal import Decimal
 from itertools import islice
 from pathlib import Path
 
-from nwkit.file_paths import validate_outputs_do_not_replace_inputs
+from nwkit.file_paths import sha256_file, validate_outputs_do_not_replace_inputs
 from nwkit.output_transaction import output_transaction
 from nwkit.posterior_diagnostics import diagnose_chains
 
@@ -33,14 +33,6 @@ ESS_MIN = 400
 MAX_PAML_GENERATIONS = 2**31 - 1
 NEAR_RHAT = 1.02
 NEAR_ESS = 300
-
-
-def _digest(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024**2), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _save_json(path: Path, data: dict) -> None:
@@ -359,9 +351,9 @@ def _cached_segment(
             return None
         attempt = round_dir / name
         hashes = receipt["sha256"]
-        if hashes.keys() != outputs or any(
-            _digest(attempt / key) != hashes[key] for key in outputs
-        ):
+        if not isinstance(hashes, dict) or hashes.keys() != outputs:
+            return None
+        if any(sha256_file(attempt / key) != hashes[key] for key in outputs):
             return None
         return Segment(attempt, identity["draws"], hashes.get("mcmctree.ckpt"))
     except (OSError, KeyError, TypeError, ValueError):
@@ -423,7 +415,7 @@ def _run_segment(
             raise ValueError(
                 f"MCMCtree checkpoint is not at the final generation: {attempt}"
             )
-        hashes["mcmctree.ckpt"] = _digest(attempt / "mcmctree.ckpt")
+        hashes["mcmctree.ckpt"] = sha256_file(attempt / "mcmctree.ckpt")
     _save_json(
         chain / "completed.json",
         {"attempt": attempt.name, "identity": identity, "sha256": hashes},
@@ -749,12 +741,12 @@ def run_mcmctree(
     validate_outputs_do_not_replace_inputs(
         [("control", control), *inputs.items()], destinations.items()
     )
-    input_hashes = {label: _digest(path) for label, path in inputs.items()}
+    input_hashes = {label: sha256_file(path) for label, path in inputs.items()}
     contract = {
         "inputs": {"control": hashlib.sha256(raw_control).hexdigest(), **input_hashes},
-        "binary_sha256": _digest(binary),
-        "runner_sha256": _digest(Path(__file__)),
-        "diagnostics_sha256": _digest(
+        "binary_sha256": sha256_file(binary),
+        "runner_sha256": sha256_file(Path(__file__)),
+        "diagnostics_sha256": sha256_file(
             Path(__file__).with_name("data_r") / "mcmctree_diagnostics.R"
         ),
         "max_generations": sampling.generations(sampling.maximum_draws),
@@ -778,10 +770,13 @@ def run_mcmctree(
         saved_inputs.mkdir(exist_ok=True)
         for label, source in inputs.items():
             destination = saved_inputs / label
-            if not destination.is_file() or _digest(destination) != input_hashes[label]:
+            if (
+                not destination.is_file()
+                or sha256_file(destination) != input_hashes[label]
+            ):
                 pending = destination.with_suffix(".pending")
                 shutil.copyfile(source, pending)
-                if _digest(pending) != input_hashes[label]:
+                if sha256_file(pending) != input_hashes[label]:
                     raise ValueError(f"MCMCtree input changed while copying: {source}")
                 pending.replace(destination)
         (saved_inputs / "initial.ctl").write_bytes(raw_control)

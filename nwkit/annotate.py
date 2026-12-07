@@ -1,6 +1,5 @@
 import math
 import sys
-from collections import Counter
 from typing import Any
 
 import pandas as pd
@@ -112,43 +111,6 @@ def _parse_aggregation(raw, table_columns):
         )
     prop = parts[2].strip() if len(parts) == 3 else "{}_{}".format(column, method)
     return column, method, _validate_property_name(prop)
-
-
-def _aggregate(values, method, column):
-    if method == "count":
-        return len(values), True, "count_non_missing"
-    if not values:
-        return None, False, "no_non_missing_values"
-    unique_by_text: dict[str, Any] = {}
-    for value in values:
-        unique_by_text.setdefault(str(value), value)
-    if method == "unique":
-        if len(unique_by_text) == 1:
-            return next(iter(unique_by_text.values())), True, "single_unique_value"
-        return None, False, "multiple_values"
-    if method == "mode":
-        counts = Counter(str(value) for value in values)
-        winning_text = sorted(counts, key=lambda text: (-counts[text], text))[0]
-        return unique_by_text[winning_text], True, "deterministic_mode"
-    if method == "list":
-        return "|".join(sorted(unique_by_text)), True, "sorted_unique_values"
-    try:
-        numeric = pd.to_numeric(pd.Series(values), errors="raise")
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "Aggregation '{}' requires numeric values in column '{}'.".format(
-                method, column
-            )
-        ) from exc
-    if method == "mean":
-        return float(numeric.mean()), True, "numeric_mean"
-    if method == "sum":
-        return float(numeric.sum()), True, "numeric_sum"
-    if method == "min":
-        return float(numeric.min()), True, "numeric_minimum"
-    if method == "max":
-        return float(numeric.max()), True, "numeric_maximum"
-    raise AssertionError("Unhandled aggregation method: {}".format(method))
 
 
 def _aggregation_requirements(aggregations):

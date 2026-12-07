@@ -19,7 +19,11 @@ reuses those fits as well as the completed branches. A third run can
 enable bootstrap and add
 `--bootstrap-checkpoint`, reusing the completed observed fits. The fit
 checkpoint binds the tree, counts, fitting settings, and numerical runtime.
-It is distinct from the checkpoint for completed bootstrap draws.
+Both checkpoint types also bind NWKIT's Python sources except the standalone
+tree drawing modules and the version-only package declaration. A drawing-only
+release permits reuse. Changes to shared helpers or fitting code require a
+fresh checkpoint. Checkpoints from the
+earlier whole-package fingerprint can be resumed with their original installation.
 
 With `--bootstrap-checkpoint`, successful background and position fits in
 unfinished draws are also saved in a sibling `*.partial.sqlite3` file.
@@ -127,6 +131,13 @@ likelihood, not the same treatment as missing data.
 When survival probabilities approach the floating-point limit, the likelihood
 computes observation conditioning in log space for the affected missingness
 patterns.
+
+When the likelihood stalls close to a constrained optimum, the fitter can
+take a Newton step along the free parameters. It checks positive curvature,
+compares the likelihood to the independent starts, and verifies the projected
+gradient at two difference scales against the same tolerance of `1e-5`.
+Both scales use fourth-order differences. Near a parameter bound the stencil
+shifts toward the available side while keeping all evaluations inside the box.
 
 State probabilities and root tails are never renormalized to hide omitted
 mass. Every fitted model is checked by doubling the maximum count state and
