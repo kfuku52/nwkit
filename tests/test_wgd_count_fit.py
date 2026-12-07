@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 
@@ -69,6 +71,16 @@ def test_background_fit_time_units_and_truncation_diagnostic():
     assert (
         json.loads(json.dumps(_fit_json(fit)))["nuisance_bound_reached"] == fit.boundary
     )
+
+
+def test_parallel_background_starts_match_serial_fit():
+    from nwkit.wgd_count import _fit_json
+
+    data = model([[1, 1, 1], [1, 2, 1], [1, 1, 0], [2, 2, 2]] * 8)
+    serial = fit_counts(data, max_states=64)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        parallel = fit_counts(data, max_states=64, _executor=executor)
+    assert _fit_json(parallel) == _fit_json(serial)
 
 
 def test_calibration_uses_maximum_and_repeats_null_fit(monkeypatch):

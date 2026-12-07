@@ -4,6 +4,13 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.19] - 2026-12-08
+
+- Run independent starts of the relaxed WGD shared-rate initialization in
+  parallel when scan workers are available. Log its elapsed wall time.
+- Reduce count pruning allocations and compute only the transition columns
+  required by the observed exact tip counts.
+
 ## [0.47.18] - 2026-12-08
 
 - Add right-censored tip copy counts to the WGD count scan, with analytic

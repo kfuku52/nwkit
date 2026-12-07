@@ -373,10 +373,11 @@ def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options
                     # Recheck their identity before committing a completed fit.
                     observed.save(observed.background, relaxed_progress=progress)
 
-            category_workers = min(args.scan_workers, len(model.rate_scales))
+            # Two independent starts precede the per-category rate fit.
+            background_workers = min(args.scan_workers, max(2, len(model.rate_scales)))
             with (
-                ThreadPoolExecutor(max_workers=category_workers)
-                if category_workers > 1
+                ThreadPoolExecutor(max_workers=background_workers)
+                if background_workers > 1
                 else nullcontext()
             ) as executor:
                 background = fit_relaxed_background(

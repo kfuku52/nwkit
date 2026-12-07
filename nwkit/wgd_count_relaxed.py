@@ -2,7 +2,6 @@
 
 import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from copy import copy
 from dataclasses import replace
 from multiprocessing import get_context
 from time import monotonic
@@ -84,10 +83,9 @@ class RelaxedObjective:
         # Each category owns its transition cache. Observation profiles and
         # observed counts are immutable throughout a fit and can be shared.
         model._observation_profiles()
-        self.category_models = [copy(model) for _ in range(self.categories)]
-        for category in self.category_models:
-            category._transition_cache = type(model._transition_cache)()
-            category._transition_cache_bytes = 0
+        self.category_models = [
+            model._independent_transition_cache() for _ in range(self.categories)
+        ]
         self.width = 2 * len(groups)
         self.time_unit = np.median(
             [length for length in model.tree.lengths if length > 0]
@@ -658,15 +656,19 @@ def fit_relaxed_background(
     if resume is None:
         from nwkit.wgd_count_checkpoint import _fit_payload, _restore_fit
 
+        started = monotonic()
         saved_start = progress.get("shared_start") if progress is not None else None
         shared_fit = (
             _restore_fit(saved_start)
             if saved_start is not None
-            else fit_counts(shared, **options)
+            else fit_counts(shared, **options, _executor=executor)
         )
         shared_start = _fit_payload(shared_fit)
         print(
-            "WGM count: fitted shared-rate starting model", file=sys.stderr, flush=True
+            f"WGM count: {'reused' if saved_start is not None else 'fitted'} "
+            f"shared-rate starting model, elapsed {monotonic() - started:.0f}s",
+            file=sys.stderr,
+            flush=True,
         )
         means = np.log(shared_fit.rates * unit)
         covariance = prior.copy()

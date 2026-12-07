@@ -305,8 +305,9 @@ numerical environment settings. NWKIT lists mismatched fields on rejection.
 Relaxed checkpoints from 0.47.16 are reusable after verification of their
 original source and runtime signature. If the source or runtime has changed,
 keep the original checkpoint and start a separate scan.
-`--scan-workers` limits parallel gamma categories in background fitting and
-parallel WGD positions in candidate fitting. Set BLAS threads to one when
-using multiple workers.
+`--scan-workers` limits parallel WGD positions, gamma categories in background
+fitting, and the two independent starts of the initial shared-rate fit.
+The starts are considered in the same order as in a serial fit and use the
+same convergence checks. Set BLAS threads to one when using multiple workers.
 `--background-adequacy-draws` checks the observed counts against simulations
 conditional on the fitted branch rates.

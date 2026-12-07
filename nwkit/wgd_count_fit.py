@@ -3,6 +3,7 @@
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
+from functools import partial
 from multiprocessing import get_context
 from multiprocessing.managers import SyncManager
 from queue import Empty
@@ -241,13 +242,14 @@ def _fit_at_bound(
     multiplicity=2,
     initial=None,
     max_iterations=200,
+    executor=None,
 ):
     bounds, unpack, pack = _fit_coordinates(model, node, fraction, multiplicity)
     groups = model.num_groups
 
-    def objective(parameters):
+    def objective(parameters, worker=model):
         rates, root_mean, event = unpack(parameters)
-        value = model.log_likelihood(rates, root_mean, max_count, event)
+        value = worker.log_likelihood(rates, root_mean, max_count, event)
         if not np.isfinite(value):
             raise ValueError("Count optimizer encountered a nonfinite likelihood.")
         return -value
@@ -268,17 +270,28 @@ def _fit_at_bound(
         starts.append(parameters)
     if initial is not None:
         starts.insert(0, pack(initial))
-    results = [
-        minimize(
-            objective,
+
+    def search(start):
+        evaluate = (
+            objective
+            if executor is None
+            else partial(objective, worker=model._independent_transition_cache())
+        )
+        return minimize(
+            evaluate,
             start,
             method="L-BFGS-B",
             jac="3-point",
             bounds=bounds,
             options={"maxiter": max_iterations, "ftol": 0.0, "gtol": 1e-5},
         )
-        for start in starts
-    ]
+
+    # Starts are independent. Keep their original order for ties, and
+    # verify stationarity and state truncation on the main model.
+    if executor is not None:
+        model._observation_profiles()
+    mapper = map if executor is None else executor.map
+    results = list(mapper(search, starts))
     valid, messages = [], []
     closest = None
 
@@ -451,6 +464,7 @@ def fit_counts(
     max_states: int = 256,
     state_tolerance: float = 1e-7,
     max_iterations: int = 200,
+    _executor=None,
 ) -> CountFit:
     """Fit and independently check per-family truncation error at twice the bound."""
     if not np.isfinite(state_tolerance) or state_tolerance <= 0:
@@ -470,6 +484,7 @@ def fit_counts(
             multiplicity=multiplicity,
             initial=initial,
             max_iterations=max_iterations,
+            executor=_executor,
         )
         error = model.convergence(fit.rates, fit.root_mean, bound, fit.event)
         if error <= state_tolerance:

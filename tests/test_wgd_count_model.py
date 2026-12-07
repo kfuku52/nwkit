@@ -182,12 +182,16 @@ def test_likelihood_transition_cache_is_bounded_and_preserves_results(monkeypatc
     monkeypatch.setattr(wgd_count_model, "_TRANSITION_CACHE_BYTES", 0)
     expected = model.family_log_likelihoods(rates, 1.4, bound, event)
     assert not model._transition_cache
-    monkeypatch.setattr(wgd_count_model, "_TRANSITION_CACHE_BYTES", 2 * matrix_bytes)
+    monkeypatch.setattr(wgd_count_model, "_TRANSITION_CACHE_BYTES", matrix_bytes)
     np.testing.assert_array_equal(
         model.family_log_likelihoods(rates, 1.4, bound, event), expected
     )
-    assert len(model._transition_cache) == 2
-    assert model._transition_cache_bytes == 2 * matrix_bytes
+    # The square pre-pulse kernel is evicted. The last tip kernel retains
+    # only the columns for counts 0 through 3.
+    cached = tuple(model._transition_cache.values())
+    assert [kernel.shape for kernel in cached] == [(bound + 1, 4)]
+    cached_bytes = sum(kernel.nbytes for kernel in cached)
+    assert model._transition_cache_bytes == cached_bytes < matrix_bytes
     # Public kernels remain independent mutable arrays, even on a cache hit.
     matrix = model.transitions(rates, 1.0, bound)[2]
     matrix[:] = np.nan
@@ -196,7 +200,7 @@ def test_likelihood_transition_cache_is_bounded_and_preserves_results(monkeypatc
     )
     # Oversized entries do not displace the cached working set.
     model._cached_transition(*rates[0], 0.7, 20)
-    assert model._transition_cache_bytes == 2 * matrix_bytes
+    assert model._transition_cache_bytes == cached_bytes
 
 
 def test_transition_cache_separates_log_kernels_and_count_bounds(monkeypatch):

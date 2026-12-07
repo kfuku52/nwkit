@@ -6,6 +6,7 @@ space. Callers must check convergence as the maximum count is increased.
 
 import math
 from collections import OrderedDict
+from copy import copy
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -910,6 +911,13 @@ class CountLikelihood:
             tuple[tuple[int, bytes, bytes], dict[int, np.ndarray]] | None
         ) = None
 
+    def _independent_transition_cache(self):
+        """Give a concurrent likelihood its own mutable transition cache."""
+        worker = copy(self)
+        worker._transition_cache = OrderedDict()
+        worker._transition_cache_bytes = 0
+        return worker
+
     def _tip_detection(self, node):
         column = self._censored_tips.get(node)
         return None if column is None else self.detection[column]
@@ -1131,8 +1139,7 @@ class CountLikelihood:
                 if node in emissions:
                     likelihoods[node] = emissions[node][members]
                     continue
-                width = len(prior) if node else len(root_prior)
-                value = np.ones((len(members), width))
+                value = None
                 scale = np.zeros(len(members))
                 for child in self.children[node]:
                     profiles = child_profiles[child]
@@ -1169,7 +1176,12 @@ class CountLikelihood:
                     if self._subtree_has_missing[child]:
                         missing = self.subtree_missing[child][members]
                         contribution[missing] = 1.0
-                    value *= contribution
+                    # The contribution is private to this parent. Use it as
+                    # the first product without allocating an array of ones.
+                    if value is None:
+                        value = contribution
+                    else:
+                        value *= contribution
                     if (child_scale := scales[child]) is not None:
                         inherited_scale = child_scale[profiles]
                         if missing is not None:
@@ -1183,6 +1195,7 @@ class CountLikelihood:
                         value, normalizer[:, None], where=positive[:, None], out=value
                     )
                     scale += np.log(normalizer)
+                assert value is not None
                 likelihoods[node], scales[node] = value, scale
             logs = (np.log(likelihoods[0] @ root_prior) + scales[0])[root_profiles]
             return (logs, (likelihoods, scales, edge_parts)) if save else logs
@@ -1551,15 +1564,11 @@ class CountLikelihood:
         emissions = self._emissions(max_count)
         # With perfect detection a leaf message selects only the observed
         # columns. Keep all ancestral and pulse states at the original bound.
-        tip_bounds = (
-            {
-                node: count
-                for node, values in emissions.items()
-                if values.ndim == 1 and (count := int(values.max())) < max_count
-            }
-            if max_count >= _GEOMETRIC_RECURRENCE_MIN_COUNT
-            else None
-        )
+        tip_bounds = {
+            node: count
+            for node, values in emissions.items()
+            if values.ndim == 1 and (count := int(values.max())) < max_count
+        }
         pulse = None
         if event is not None and (event.retention != 0 or _split_zero_event):
             # The event matrix only depends on retention and multiplicity, not
