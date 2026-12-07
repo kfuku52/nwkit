@@ -4,6 +4,10 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## 0.47.15 (2026-12-07)
+
+- Dependabot dependency update (automated metadata).
+
 ## [0.47.14] - 2026-12-02
 
 - Preserve fourth-order accuracy when WGD count gradient checks approach a
