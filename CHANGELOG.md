@@ -4,6 +4,15 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.17] - 2026-12-07
+
+- Resume WGD count scans across nodes using the same numerical build and report
+  the exact fields on incompatible checkpoints. Reuse verified relaxed count
+  fits from 0.47.16 under the matching runtime.
+- Refine disputed relaxed WGD convergence scores with fourth-order finite
+  differences at two step sizes and retain successful positions across failures
+  in serial as well as parallel scans.
+
 ## [0.47.16] - 2026-12-07
 
 - Use analytic edge scores, parallel gamma categories and Fisher preconditioning

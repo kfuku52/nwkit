@@ -287,6 +287,12 @@ iterations as well as completed background updates and position fits. Increase
 corresponding limit. Candidate fitting starts after the background
 hyperparameters converge. A separate background job can run with
 `--background-only`; then use the same fit checkpoint for the scan.
+Checkpoint matching allows different compute nodes with the same numerical
+build, Python and package versions, processor architecture, and explicit
+numerical environment settings. NWKIT lists mismatched fields on rejection.
+Relaxed checkpoints from 0.47.16 are reusable after verification of their
+original source and runtime signature. If the source or runtime has changed,
+keep the original checkpoint and start a separate scan.
 `--scan-workers` limits parallel gamma categories in background fitting and
 parallel WGD positions in candidate fitting. Set BLAS threads to one when
 using multiple workers.

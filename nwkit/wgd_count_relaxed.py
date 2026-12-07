@@ -17,6 +17,7 @@ from nwkit.wgd_count_fit import (
     CountFit,
     CountScan,
     ScanCandidate,
+    _objective_gradient,
     _projected_gradient_norm,
     _scan_nodes,
     fit_counts,
@@ -213,6 +214,32 @@ class RelaxedObjective:
             ]
         )
 
+    def confirm_coordinates(self, point, coordinates):
+        """Independent fourth-order derivatives for a disputed projected score."""
+        cache: list = []
+        self.likelihood(point, cache)
+        estimates = np.empty((2, len(coordinates)))
+        for column, axis in enumerate(coordinates):
+            branch = self.active[axis // 2] if axis < self.width else None
+            if self.event is not None and axis == len(point) - 1:
+                branch = self.event.node
+
+            def family_log_at(value, axis=axis, branch=branch):
+                trial = point.copy()
+                trial[axis] = value[0]
+                return self.likelihood(
+                    trial, cache if branch is not None else None, branch
+                )
+
+            for row, step_factor in enumerate((1.0, 0.5)):
+                estimates[row, column] = _objective_gradient(
+                    family_log_at,
+                    point[[axis]],
+                    [self.bounds[axis]],
+                    step_factor=step_factor,
+                )[0]
+        return estimates
+
     def _selection(self, point):
         rates, root, event = self.unpack(point)
         logs = np.stack(
@@ -342,6 +369,33 @@ class RelaxedObjective:
 _MODE_TOLERANCE = 5e-6
 
 
+def _confirm_mode(objective, point, gradient, size):
+    # The inexpensive confirmation suffices away from sharp likelihood
+    # curvature. Resolve any disagreements with bounded fourth-order stencils
+    # at two scales, keeping the original projected score threshold.
+    numerical = objective.confirm_score(point, step=2e-5)
+    assert objective.cached is not None
+    score_sum = objective.cached[2].sum(axis=0) / size
+    prior_gradient = gradient + score_sum
+    confirmed = prior_gradient - numerical.sum(axis=0) / size
+    lower, upper = np.asarray(objective.bounds).T
+    projected = point - np.clip(point - confirmed, lower, upper)
+    disputed = np.flatnonzero(
+        ~np.isfinite(projected) | (np.abs(projected) > _MODE_TOLERANCE)
+    )
+    if not len(disputed):
+        trial = _projected_gradient_norm(point, confirmed, objective.bounds)
+        return confirmed, trial
+    gradients = np.tile(confirmed, (2, 1))
+    gradients[:, disputed] = (
+        prior_gradient[disputed] - objective.confirm_coordinates(point, disputed) / size
+    )
+    check = np.abs(point - np.clip(point - gradients, lower, upper))
+    norms = np.where(np.all(np.isfinite(check), axis=1), check.max(axis=1), np.inf)
+    worst = int(np.argmax(norms))
+    return gradients[worst], float(norms[worst])
+
+
 def _fit_mode(objective, point, limit, progress, report):
     """Use diagonal Fisher scaling and bounded scoring if the fit stalls."""
     size = len(objective.model.counts)
@@ -374,17 +428,12 @@ def _fit_mode(objective, point, limit, progress, report):
     while True:
         value, gradient, axis, residual = diagnostics(point)
         if residual <= _MODE_TOLERANCE:
-            # Validate the analytic edge scores independently at the final mode.
-            # Use numerical differences of the original likelihood, including
-            # its boundary and log-semiring paths.
-            numerical = objective.confirm_score(point, step=2e-5)
-            numerical_gradient = gradient.copy()
-            assert objective.cached is not None
-            numerical_gradient += (objective.cached[2] - numerical).sum(axis=0) / size
-            residual = max(
-                residual,
-                _projected_gradient_norm(point, numerical_gradient, objective.bounds),
+            numerical_gradient, numerical_residual = _confirm_mode(
+                objective, point, gradient, size
             )
+            residual = max(residual, numerical_residual)
+            check = point - np.clip(point - numerical_gradient, lower, upper)
+            axis = int(np.argmax(abs(check)))
             if residual <= _MODE_TOLERANCE:
                 report(
                     iterations,
@@ -395,7 +444,7 @@ def _fit_mode(objective, point, limit, progress, report):
                 return point, residual, iterations, evaluations, message
             raise CountConvergenceError(
                 f"Relaxed WGD score validation failed at iteration {iterations} "
-                f"(max projected score per family {residual:.3g})."
+                f"(max projected score per family {residual:.3g}, {objective.parameter_label(axis)})."
             )
         if iterations >= limit:
             report(iterations, point, (value, gradient, axis, residual), message)
@@ -759,6 +808,13 @@ def scan_relaxed(
         for index in range(len(fractions))
         if index not in fits.get(node, {})
     ]
+    reused = sum(len(fits.get(node, {})) for node in nodes)
+    if reused:
+        print(
+            f"WGM count: reusing {reused} completed positions; {len(tasks)} remaining",
+            file=sys.stderr,
+            flush=True,
+        )
     arguments = (shared, background, options, fractions, multiplicity)
 
     def record(node, index, fit):
@@ -774,10 +830,21 @@ def scan_relaxed(
         )
 
     errors = []
+
+    def collect(node, index, get_fit):
+        try:
+            record(node, index, get_fit())
+        except CountConvergenceError as error:
+            errors.append(
+                f"Branch {shared.tree.branch_ids[node]} fraction {fractions[index]:g}: {error}"
+            )
+
     if workers == 1:
         _init_worker(*arguments)
         for node, index in tasks:
-            record(node, index, _fit_position(node, index))
+            collect(
+                node, index, lambda node=node, index=index: _fit_position(node, index)
+            )
     elif tasks:
         with ProcessPoolExecutor(
             max_workers=min(workers, len(tasks)),
@@ -788,12 +855,7 @@ def scan_relaxed(
             pending = {executor.submit(_fit_position, *task): task for task in tasks}
             for future in as_completed(pending):
                 node, index = pending[future]
-                try:
-                    record(node, index, future.result())
-                except CountConvergenceError as error:
-                    errors.append(
-                        f"Branch {shared.tree.branch_ids[node]} fraction {fractions[index]:g}: {error}"
-                    )
+                collect(node, index, future.result)
     if errors:
         raise CountConvergenceError("\n".join(errors))
     candidates = []

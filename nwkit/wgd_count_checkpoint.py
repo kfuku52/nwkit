@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sqlite3
+import sys
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -13,7 +14,7 @@ import numpy as np
 
 from nwkit.file_paths import sha256_file
 from nwkit.output_transaction import output_lock_path, write_text_output
-from nwkit.shift_native_provenance import native_implementation_sha256
+from nwkit.shift_native_provenance import _digest, native_implementation
 from nwkit.util import acquire_exclusive_lock
 from nwkit.wgd_count_fit import CountFit, CountScan, ScanCandidate
 from nwkit.wgd_count_model import MultiplicationEvent
@@ -71,17 +72,37 @@ _OBSERVED_SETTINGS = (
 )
 
 
-def observed_identity(args, inputs):
-    identity = {
-        "inputs": inputs,
-        "settings": {key: getattr(args, key) for key in _OBSERVED_SETTINGS},
-        "implementation_sha256": native_implementation_sha256(),
-        "numeric_configuration": {
+def _numeric_configuration():
+    if hasattr(np.__config__, "get_info"):
+        return {
             name: np.__config__.get_info(name)
             for name in ("blas_opt_info", "lapack_opt_info")
         }
-        if hasattr(np.__config__, "get_info")
-        else np.show_config(mode="dicts"),
+    return np.show_config(mode="dicts")
+
+
+def _build_configuration(configuration):
+    # NumPy lists detected host features alongside build metadata. CPU dispatch
+    # can differ across nodes that run the same numerical libraries and code.
+    configuration = configuration.copy()
+    if "SIMD Extensions" in configuration:
+        configuration["SIMD Extensions"] = {
+            key: value
+            for key, value in configuration["SIMD Extensions"].items()
+            if key not in {"found", "not found"}
+        }
+    return configuration
+
+
+def _observed_identities(args, inputs, include_legacy=False):
+    implementation = native_implementation()
+    legacy_implementation = implementation if include_legacy else None
+    configuration = _numeric_configuration()
+    identity = {
+        "inputs": inputs,
+        "settings": {key: getattr(args, key) for key in _OBSERVED_SETTINGS},
+        "implementation_sha256": _digest({**implementation, "platform": sys.platform}),
+        "numeric_configuration": _build_configuration(configuration),
         "numeric_environment": {
             name: os.environ.get(name)
             for name in (
@@ -98,7 +119,7 @@ def observed_identity(args, inputs):
         # part of the likelihood or its acceptance criteria.
         identity["settings"].pop("max_iterations")
         identity["relaxed_fit_sha256"] = {
-            name: sha256_file(Path(__file__).with_name(name))
+            name: implementation["sources"][name]
             for name in (
                 "wgd_count_relaxed.py",
                 "wgd_count_score.py",
@@ -108,7 +129,49 @@ def observed_identity(args, inputs):
         }
     if cap := getattr(args, "copy_number_cap", 0):
         identity["settings"]["copy_number_cap"] = cap
-    return json.loads(json.dumps(identity, allow_nan=False, sort_keys=True))
+    legacy = (
+        _legacy_relaxed_identity(identity, legacy_implementation)
+        if legacy_implementation is not None and args.rate_model == "relaxed"
+        else None
+    )
+    return json.loads(json.dumps((identity, legacy), allow_nan=False, sort_keys=True))
+
+
+# Scientific fits from 0.47.16 already passed the same acceptance and state
+# checks. Reconstruct its complete provenance hash, changing only the two source
+# files updated for checkpoint portability and the confirmation stencil.
+_PREVIOUS_RELAXED_SOURCES = {
+    "wgd_count_checkpoint.py": "1e4086ae7225ab9182c4fa163017444547a19ad2ac82abb0dab5c116d93a49d9",
+    "wgd_count_relaxed.py": "4cc53318ea0182bf3f76e88e896ce2fc2409d67b09ac87b29dfc4299ef7610cc",
+}
+
+
+def _legacy_relaxed_identity(identity, implementation):
+    sources = {**implementation["sources"], **_PREVIOUS_RELAXED_SOURCES}
+    return {
+        **identity,
+        "implementation_sha256": _digest({**implementation, "sources": sources}),
+        "relaxed_fit_sha256": {
+            name: sources[name] for name in identity["relaxed_fit_sha256"]
+        },
+    }
+
+
+def observed_identity(args, inputs):
+    return _observed_identities(args, inputs)[0]
+
+
+def _identity_differences(saved, expected, prefix=""):
+    missing = object()
+    for name in sorted(saved.keys() | expected.keys()):
+        old, new = saved.get(name, missing), expected.get(name, missing)
+        if old == new:
+            continue
+        key = f"{prefix}.{name}" if prefix else name
+        if isinstance(old, dict) and isinstance(new, dict):
+            yield from _identity_differences(old, new, key)
+        else:
+            yield key
 
 
 def checkpoint_identity(args, result, inputs):
@@ -346,7 +409,7 @@ def _encode_fit_record(record):
 class ObservedCheckpoint:
     """One atomic record for the background, candidates and unfinished branches."""
 
-    def __init__(self, path, identity):
+    def __init__(self, path, identity, legacy=None):
         self.path = path
         self.identity = identity
         self.background = None
@@ -358,14 +421,23 @@ class ObservedCheckpoint:
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
                 data = payload["data"]
-                if (
-                    data["schema_version"] != 1
-                    or data["identity"] != identity
-                    or payload["sha256"] != self._checksum(data)
-                ):
-                    raise ValueError(
-                        "WGD fit checkpoint does not match the inputs, search, or runtime."
-                    )
+                if data["schema_version"] != 1:
+                    raise ValueError("WGD fit checkpoint has an unsupported schema.")
+                if payload["sha256"] != self._checksum(data):
+                    raise ValueError("WGD fit checkpoint checksum does not match.")
+                saved = data["identity"]
+                if legacy is not None:
+                    previous = {
+                        **saved,
+                        "numeric_configuration": _build_configuration(
+                            saved["numeric_configuration"]
+                        ),
+                    }
+                    if previous == legacy:
+                        saved = identity
+                if saved != identity:
+                    mismatch = ", ".join(_identity_differences(saved, identity))
+                    raise ValueError(f"WGD fit checkpoint does not match ({mismatch}).")
                 self.background = _restore_fit(data["background"])
                 self.relaxed_progress = data.get("relaxed_progress")
                 self.complete = data["complete"]
@@ -491,4 +563,7 @@ def open_observed_checkpoint(path, args, inputs):
     path = Path(path).resolve()
     lock = _run_lock(path, "observed")
     with acquire_exclusive_lock(lock, lock_label="WGD fit checkpoint"):
-        yield ObservedCheckpoint(path, observed_identity(args, inputs))
+        identity, legacy = _observed_identities(
+            args, inputs, include_legacy=path.exists()
+        )
+        yield ObservedCheckpoint(path, identity, legacy)

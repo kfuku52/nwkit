@@ -212,3 +212,89 @@ def test_relaxed_resume_with_raised_iteration_limits(tmp_path, monkeypatch):
     main([*args, "--relaxed-hyper-iterations", "80", "--max-iterations", "220"])
     saved = json.loads(checkpoint.read_bytes())["data"]
     assert saved["background"]["relaxed"]["hyper_converged"]
+
+
+def test_score_confirmation_resolves_a_disputed_boundary_gradient(
+    tmp_path, monkeypatch
+):
+    from nwkit.wgd_count_relaxed import _confirm_mode
+
+    path = tmp_path / "tree.nwk"
+    path.write_text("((A:0.4,B:0.3):0.5,C:0.7);\n")
+    design, _, _ = _count_tree(read_tree(str(path), "auto", True, rooted="auto"))
+    shared = CountLikelihood(design, np.array([[1, 1, 1], [3, 2, 1]]))
+    model, groups = branch_model(shared)
+    objective = RelaxedObjective(
+        model,
+        groups,
+        np.array([[-1.5, -1.5]]),
+        np.eye(2),
+        20,
+        False,
+        MultiplicationEvent(1, 0, 0.5),
+    )
+    point = np.r_[np.tile([-1.5, -1.5], 4), 0.1, 0.0]
+    objective(point)
+    actual = objective.numerical_score(point, 1e-5)[1]
+    from_confirmation = actual.copy()
+    from_confirmation[:, -1] += 1e-5
+    monkeypatch.setattr(
+        objective, "confirm_score", lambda *_args, **_opts: from_confirmation
+    )
+    gradient = (actual - objective.cached[2]).mean(axis=0)
+    corrected, residual = _confirm_mode(objective, point, gradient, len(actual))
+    assert residual < 1e-7
+    assert corrected[-1] == pytest.approx(0, abs=1e-7)
+    # A real derivative outside the projected tolerance is still rejected.
+    gradient[-1] -= 1e-4
+    _, residual = _confirm_mode(objective, point, gradient, len(actual))
+    assert residual > 5e-6
+
+
+def test_checkpoint_host_portability_and_legacy_compatibility(tmp_path, monkeypatch):
+    from nwkit import wgd_count_checkpoint as ckpt
+
+    path = tmp_path / "observed.json"
+    # Use real parsed settings to exercise every checkpoint setting.
+    from nwkit.cli import parser
+
+    args = parser.parse_args(
+        ["wgd-count", "-i", "tree", "--counts", "counts", "--rate-model", "relaxed"]
+    )
+    inputs = {"infile": "tree-digest", "counts": "counts-digest"}
+    native = ckpt.native_implementation()
+    configuration = {
+        "Build Dependencies": {"blas": "expected"},
+        "SIMD Extensions": {
+            "baseline": ["SSE2"],
+            "found": ["AVX2"],
+            "not found": ["AVX512F"],
+        },
+    }
+    monkeypatch.setattr(ckpt, "native_implementation", lambda: native)
+    monkeypatch.setattr(ckpt, "_numeric_configuration", lambda: configuration)
+    current, previous = ckpt._observed_identities(args, inputs, include_legacy=True)
+    legacy = {**previous, "numeric_configuration": configuration}
+    ckpt.ObservedCheckpoint(path, legacy).save(None)
+    with ckpt.open_observed_checkpoint(path, args, inputs) as opened:
+        assert opened.identity == current
+        opened.save(None)
+    native["platform"] = "different kernel on the same architecture"
+    configuration["SIMD Extensions"].update(
+        found=["AVX2", "AVX512F"], **{"not found": []}
+    )
+    with ckpt.open_observed_checkpoint(path, args, inputs) as opened:
+        assert opened.identity == current
+    configuration["Build Dependencies"]["blas"] = "different"
+    with pytest.raises(
+        ValueError, match=r"numeric_configuration.Build Dependencies.blas"
+    ):
+        with ckpt.open_observed_checkpoint(path, args, inputs):
+            pass
+    configuration["Build Dependencies"]["blas"] = "expected"
+    native["sources"]["wgd_count_model.py"] = "unexpected"
+    path = tmp_path / "legacy.json"
+    ckpt.ObservedCheckpoint(path, legacy).save(None)
+    with pytest.raises(ValueError, match=r"relaxed_fit_sha256.wgd_count_model.py"):
+        with ckpt.open_observed_checkpoint(path, args, inputs):
+            pass
