@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.20] - 2026-12-08
+
+- Add optional joint WGD pulse selection with relaxed branch rates. Refit
+  retained pulses together, test removals, and checkpoint completed fits.
+
 ## [0.47.19] - 2026-12-08
 
 - Run independent starts of the relaxed WGD shared-rate initialization in

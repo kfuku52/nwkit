@@ -311,3 +311,28 @@ The starts are considered in the same order as in a serial fit and use the
 same convergence checks. Set BLAS threads to one when using multiple workers.
 `--background-adequacy-draws` checks the observed counts against simulations
 conditional on the fitted branch rates.
+
+### Joint pulse selection
+
+Add `--max-joint-events N` (N ≥ 2) to the relaxed count scan. NWKIT starts
+from the best single pulse if it improves marginal AIC. It then tries adding
+one pulse on each remaining candidate branch, at each position on the grid.
+Every fit re-estimates the branch rates, root mean, and retention of all its
+inferred pulses together. NWKIT checks each accepted pulse by dropping it
+and refitting, and continues checking additions and removals until marginal
+AIC stops improving or the event limit prevents further additions. The
+background rate hyperparameters and the locations of accepted pulses stay
+fixed during subsequent fits. Supplied fixed events remain fixed and are
+outside the inferred event limit.
+
+The single-pulse columns remain available. The joint columns record selection,
+joint retention and position, and how much marginal AIC increases when the
+pulse is removed and the remaining model is refitted. The model JSON
+`joint_selection` records the final model, selected pulses, and whether
+the event limit was reached. The search is stepwise and can miss combinations
+that improve the fit only when added together. The position grid and search
+over event sets are unpenalized. Use the scores as exploratory evidence.
+
+`--scan-workers` also parallelizes the joint candidate fits. The same
+`--fit-checkpoint` carries completed joint fits across retries; the
+usual input, source, and runtime checks apply.

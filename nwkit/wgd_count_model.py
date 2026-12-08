@@ -1651,13 +1651,17 @@ class CountLikelihood:
             self.family_log_likelihoods(rates, root_mean, max_count, event).sum()
         )
 
-    def convergence(self, rates, root_mean, max_count, event=None):
+    def convergence(
+        self, rates, root_mean, max_count, event=None, *, split_zero_events=False
+    ):
         """Per-family doubling error, including the q->0+ split-edge boundary."""
         # The positive-q limit has a truncated latent count at the pulse even
         # though q=0 uses the exact full-edge kernel. Evaluate the split kernel
         # at exactly zero, so no epsilon perturbation changes the probability law.
         checks = (
-            (False, True) if event is not None and event.retention == 0 else (False,)
+            (False, True)
+            if split_zero_events or (event is not None and event.retention == 0)
+            else (False,)
         )
         error = 0.0
         for split_zero in checks:

@@ -2,7 +2,7 @@
 
 import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import replace
+from dataclasses import asdict, replace
 from multiprocessing import get_context
 from time import monotonic
 from typing import Any
@@ -67,8 +67,14 @@ class RelaxedObjective:
         estimate_shape,
         event,
         executor=None,
+        *,
+        joint_events=(),
     ):
-        self.model = model
+        self.model = model._independent_transition_cache() if joint_events else model
+        self.joint_events = joint_events
+        self.fixed = model._fixed_by_node
+        self.variable_nodes = tuple(pulse.node for pulse in joint_events)
+        self.retention_nodes = self.variable_nodes if event is None else (event.node,)
         self.groups = groups
         self.means = means
         self.precision = np.linalg.inv(covariance)
@@ -82,9 +88,9 @@ class RelaxedObjective:
         ]
         # Each category owns its transition cache. Observation profiles and
         # observed counts are immutable throughout a fit and can be shared.
-        model._observation_profiles()
+        self.model._observation_profiles()
         self.category_models = [
-            model._independent_transition_cache() for _ in range(self.categories)
+            self.model._independent_transition_cache() for _ in range(self.categories)
         ]
         self.width = 2 * len(groups)
         self.time_unit = np.median(
@@ -94,10 +100,17 @@ class RelaxedObjective:
         self.bounds.append((0, np.log(max(10, 2 * np.nanmax(model.counts)))))
         if estimate_shape:
             self.bounds.append((np.log(0.05), np.log(20)))
-        if event is not None:
-            self.bounds.append((0, 1))
+        self.retention_start = len(self.bounds)
+        self.bounds.extend([(0, 1)] * len(self.retention_nodes))
         self.point = None
         self.cached: tuple | None = None
+
+    def _coordinate_branch(self, axis):
+        if axis < self.width:
+            return self.active[axis // 2]
+        if axis >= self.retention_start:
+            return self.retention_nodes[axis - self.retention_start]
+        return None
 
     def unpack(self, point):
         rates = np.exp(point[: self.width]).reshape(-1, 2) / self.time_unit
@@ -106,6 +119,16 @@ class RelaxedObjective:
             self.model.rate_scales = rate_categories(
                 float(np.exp(point[self.width + 1])), self.categories
             )
+        if self.joint_events:
+            events = self.fixed | {
+                pulse.node: replace(pulse, retention=float(q))
+                for pulse, q in zip(
+                    self.joint_events, point[self.retention_start :], strict=True
+                )
+            }
+            self.model._fixed_by_node = events
+            for category in self.category_models:
+                category._fixed_by_node = events
         event = (
             None
             if self.event is None
@@ -129,9 +152,7 @@ class RelaxedObjective:
         reference = self.likelihood(point, cache)
         scores = np.empty((len(reference), len(point)))
         for index, (lower, upper) in enumerate(self.bounds):
-            changed = self.active[index // 2] if index < self.width else None
-            if self.event is not None and index == len(point) - 1:
-                changed = self.event.node
+            changed = self._coordinate_branch(index)
             workspace = cache if changed is not None else None
             increment = step
             left, right = point.copy(), point.copy()
@@ -171,6 +192,7 @@ class RelaxedObjective:
             root_probabilities(root, self.bound),
             cache[0],
             event,
+            self.variable_nodes,
         )
         scores[rare] = np.nan
         return observed, selection, scores
@@ -199,6 +221,7 @@ class RelaxedObjective:
             self.bound,
             self.estimate_shape,
             self.event,
+            joint_events=self.joint_events,
         )
         # Keep the root bound of the full dataset in one-sided stencils.
         objective.bounds = self.bounds
@@ -223,9 +246,7 @@ class RelaxedObjective:
         self.likelihood(point, cache)
         estimates = np.empty((2, len(coordinates)))
         for column, axis in enumerate(coordinates):
-            branch = self.active[axis // 2] if axis < self.width else None
-            if self.event is not None and axis == len(point) - 1:
-                branch = self.event.node
+            branch = self._coordinate_branch(axis)
 
             def family_log_at(value, axis=axis, branch=branch):
                 trial = point.copy()
@@ -311,7 +332,7 @@ class RelaxedObjective:
             elif self.estimate_shape and index == self.width + 1:
                 scores[:, index] = shape_score - derivative[pattern]
             else:
-                axis = index if index <= self.width else -1
+                axis = index - int(self.estimate_shape and index > self.width)
                 scores[:, index] = observed_scores[:, axis] - derivative[pattern]
         # Restrict the independent log-semiring finite differences to families
         # for which an individual category could not be differentiated safely.
@@ -336,11 +357,11 @@ class RelaxedObjective:
             )
         if axis == self.width:
             return "log root mean"
-        return (
-            "log gamma shape"
-            if self.estimate_shape and axis == self.width + 1
-            else "retention"
-        )
+        if axis < self.retention_start:
+            return "log gamma shape"
+        if self.joint_events:
+            return f"branch {self.model.tree.branch_ids[self._coordinate_branch(axis)]} retention"
+        return "retention"
 
     def __call__(self, point):
         if self.point is None or not np.array_equal(self.point, point):
@@ -538,6 +559,7 @@ def fit_relaxed(
     options,
     *,
     event=None,
+    joint_events=(),
     shape=None,
     executor=None,
     progress=None,
@@ -551,6 +573,8 @@ def fit_relaxed(
         point = np.append(point, np.log(shape))
     if event is not None:
         point = np.append(point, event.retention)
+    if joint_events:
+        point = np.append(point, [pulse.retention for pulse in joint_events])
     iteration = 0
     if progress is not None:
         bound, point, iteration = (
@@ -560,7 +584,15 @@ def fit_relaxed(
         )
     while 2 * bound <= options["max_states"]:
         objective = RelaxedObjective(
-            model, groups, means, covariance, bound, estimate_shape, event, executor
+            model,
+            groups,
+            means,
+            covariance,
+            bound,
+            estimate_shape,
+            event,
+            executor,
+            joint_events=joint_events,
         )
         started = monotonic()
 
@@ -573,7 +605,11 @@ def fit_relaxed(
             objective=objective,
             started=started,
         ):
-            if event is not None and message in (None, "converged", "Fisher step"):
+            if (event is not None or joint_events) and message in (
+                None,
+                "converged",
+                "Fisher step",
+            ):
                 return
             value, gradient, axis, residual = diagnostics
             print(
@@ -605,19 +641,36 @@ def fit_relaxed(
                 "Relaxed WGD rate mode reached an integration bound."
             )
         rates, root_mean, fitted_event = objective.unpack(point)
-        error = model.convergence(rates, root_mean, bound, fitted_event)
+        fitted_pulses = tuple(
+            objective.model._fixed_by_node[pulse.node] for pulse in joint_events
+        )
+        error = objective.model.convergence(
+            rates,
+            root_mean,
+            bound,
+            fitted_event,
+            split_zero_events=any(pulse.retention == 0 for pulse in fitted_pulses),
+        )
         if error <= options["state_tolerance"]:
-            marginal, posterior_covariance = objective.posterior(point, event is None)
+            marginal, posterior_covariance = objective.posterior(
+                point, event is None and not joint_events
+            )
             # Conditional likelihood at the mode is retained for tree consumers.
             updated_shape = (
                 float(np.exp(point[objective.width + 1])) if estimate_shape else None
             )
-            conditional = model.log_likelihood(rates, root_mean, bound, fitted_event)
+            conditional = objective.model.log_likelihood(
+                rates, root_mean, bound, fitted_event
+            )
             fit = CountFit(
                 rates,
                 root_mean,
                 conditional,
-                len(means) * 2 + 3 + 1 + int(event is not None) + int(estimate_shape),
+                len(means) * 2
+                + 3
+                + 1
+                + len(objective.retention_nodes)
+                + int(estimate_shape),
                 bound,
                 error,
                 True,
@@ -629,6 +682,11 @@ def fit_relaxed(
                     "projected_score_per_family": float(projected),
                     "optimizer_iterations": iterations,
                     "optimizer_evaluations": evaluations,
+                    **(
+                        {"joint_events": [asdict(pulse) for pulse in fitted_pulses]}
+                        if joint_events
+                        else {}
+                    ),
                 },
             )
             return fit, posterior_covariance, updated_shape

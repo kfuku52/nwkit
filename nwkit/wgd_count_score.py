@@ -83,13 +83,16 @@ def _pulse_score(event, bound, pulse):
     return result
 
 
-def _edge_derivatives(model, rates, scale, bound, node, matrix, event):
+def _edge_derivatives(model, rates, scale, bound, node, matrix, event, variable):
     rates = rates[model.branch_groups[node]] * scale
     time = model.tree.lengths[node]
     detection = model._tip_detection(node)
-    candidate = event is not None and event.node == node
-    pulse_event = event if candidate else model._fixed_by_node.get(node)
-    if pulse_event is None or (pulse_event.retention == 0 and not candidate):
+    pulse_event = (
+        event
+        if event is not None and event.node == node
+        else model._fixed_by_node.get(node)
+    )
+    if pulse_event is None or (pulse_event.retention == 0 and not variable):
         return _edge_scores(rates, time, matrix, detection)
     before_time = time * pulse_event.fraction
     after_time = time * (1 - pulse_event.fraction)
@@ -112,7 +115,7 @@ def _edge_derivatives(model, rates, scale, bound, node, matrix, event):
         branch = _edge_scores(rates, before_time, before) @ (pulse @ after) + (
             before @ pulse
         ) @ _edge_scores(rates, after_time, after, detection)
-    if candidate:
+    if variable:
         q = before @ _pulse_score(pulse_event, bound, pulse) @ after
         return np.concatenate((branch, q[None]))
     return branch
@@ -123,13 +126,17 @@ def _normalize(rows):
     return np.divide(rows, scale, out=rows, where=scale > 0)
 
 
-def outside_scores(model, rates, scale, bound, prior, cache, event):
+def outside_scores(model, rates, scale, bound, prior, cache, event, variable_nodes=()):
     """Return per-family derivatives of the unconditioned category log likelihood."""
     matrices, (inside, _, edge_parts) = cache
     _, profiles, root_profiles = model._observation_profiles()
-    scores = np.zeros(
-        (len(root_profiles), 2 * model.num_groups + 1 + int(event is not None))
-    )
+    retention_start = 2 * model.num_groups + 1
+    if event is not None:
+        variable_nodes = (event.node,)
+    retention_axes = {
+        node: retention_start + i for i, node in enumerate(variable_nodes)
+    }
+    scores = np.zeros((len(root_profiles), retention_start + len(retention_axes)))
     # Use the same root support as probability pruning. Very small or
     # nonfinite contractions require the independent numerical score path.
     if len(prior) >= _WIDE_PRUNING_MIN_STATES:
@@ -178,9 +185,16 @@ def outside_scores(model, rates, scale, bound, prior, cache, event):
                     _normalize(cavity)
             descendants = inside[node]
             matrix = matrices[node]
-            if model.tree.lengths[node] or (event is not None and event.node == node):
+            if model.tree.lengths[node] or node in retention_axes:
                 derivative = _edge_derivatives(
-                    model, rates, scale, bound, node, matrix, event
+                    model,
+                    rates,
+                    scale,
+                    bound,
+                    node,
+                    matrix,
+                    event,
+                    node in retention_axes,
                 )
                 if not parent:
                     derivative = derivative[:, root_states, :]
@@ -194,8 +208,8 @@ def outside_scores(model, rates, scale, bound, prior, cache, event):
                     2 * model.branch_groups[node],
                     2 * model.branch_groups[node] + 1,
                 ]
-                if len(derivative) == 3:
-                    columns.append(scores.shape[1] - 1)
+                if node in retention_axes:
+                    columns.append(retention_axes[node])
                 for axis, kernel in zip(columns, derivative, strict=True):
                     if descendants.ndim == 1:
                         products = kernel.T[descendants[child_rows]]

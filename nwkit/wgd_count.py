@@ -187,7 +187,13 @@ def _fixed_events(path, design):
 def _fit_json(fit):
     return {
         **(
-            {"relaxed": dict(sorted(fit.relaxed.items()))}
+            {
+                "relaxed": {
+                    key: value
+                    for key, value in sorted(fit.relaxed.items())
+                    if key != "joint_events"
+                }
+            }
             if fit.relaxed is not None
             else {}
         ),
@@ -326,6 +332,11 @@ def _validate_count_run(args, paths, adequacy_draws):
         raise ValueError("--alpha must be in (0, 1).")
     if args.multiplicity < 2:
         raise ValueError("--multiplicity must be >= 2.")
+    max_joint_events = getattr(args, "max_joint_events", 1)
+    if max_joint_events < 1 or (max_joint_events > 1 and args.rate_model != "relaxed"):
+        raise ValueError(
+            "--max-joint-events must be positive and values above 1 require --rate-model relaxed."
+        )
     checkpoint_path = getattr(args, "bootstrap_checkpoint", None)
     if checkpoint_path is not None and not args.bootstrap:
         raise ValueError("--bootstrap-checkpoint requires positive --bootstrap.")
@@ -395,7 +406,7 @@ def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options
                 )
             save_background(background)
         if getattr(args, "background_only", False):
-            return None, branch_rates, shape
+            return None, branch_rates, shape, None
         result = observed.scan(fractions, multiplicity) if observed else None
         if result is None:
             result = scan_relaxed(
@@ -413,10 +424,23 @@ def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options
                 observed.save(
                     background, result.candidates, complete=True, components={}
                 )
+        joint = None
+        if getattr(args, "max_joint_events", 1) > 1:
+            from nwkit.wgd_count_joint import select_joint
+
+            joint = select_joint(
+                model,
+                result,
+                args.scan_workers,
+                args.max_joint_events,
+                options,
+                checkpoint=observed,
+                verify_inputs=lambda: _verify_fit_inputs(args, input_identity),
+            )
     shape = background.relaxed["family_gamma_shape"]
     if shape is not None:
         branch_rates.rate_scales = rate_categories(shape, len(model.rate_scales))
-    return result, branch_rates, shape
+    return result, branch_rates, shape, joint
 
 
 def _run_shared(args, model, selected, fit_path, input_identity, options):
@@ -478,8 +502,11 @@ def _run_shared(args, model, selected, fit_path, input_identity, options):
     return result
 
 
-def _candidate_table(args, design, nodes, clades, num_families, result):
+def _candidate_table(args, design, nodes, clades, num_families, result, joint=None):
     rows = []
+    selected = (
+        {event.node: event for event in joint.events} if joint is not None else {}
+    )
     for rank, candidate in enumerate(result.candidates, 1):
         fit = candidate.event_fit
         event = fit.event
@@ -534,6 +561,16 @@ def _candidate_table(args, design, nodes, clades, num_families, result):
                 "marginal_log_likelihood"
             ]
             rows[-1]["delta_marginal_aic"] = 2 - candidate.improvement
+        if joint is not None:
+            pulse = selected.get(candidate.node)
+            rows[-1].update(
+                joint_selected=pulse is not None,
+                joint_retention=pulse.retention if pulse is not None else None,
+                joint_event_fraction=pulse.fraction if pulse is not None else None,
+                joint_removal_delta_marginal_aic=joint.removal_costs.get(
+                    candidate.node
+                ),
+            )
     return pd.DataFrame(rows).to_csv(
         sep="\t", index=False, float_format="%.12g", na_rep="NA"
     )
@@ -600,12 +637,14 @@ def wgd_count_main(args):
         max_iterations=args.max_iterations,
     )
     relaxed = args.rate_model == "relaxed"
+    max_joint_events = getattr(args, "max_joint_events", 1)
+    joint = None
     if relaxed:
         if args.bootstrap or args.relaxed_hyper_iterations < 1:
             raise ValueError(
                 "Relaxed WGD needs --bootstrap 0 and positive hyper-iterations."
             )
-        result, model, shape = _run_relaxed(
+        result, model, shape, joint = _run_relaxed(
             args, model, shape, selected, fit_path, input_identity, options
         )
         if result is None:
@@ -646,7 +685,7 @@ def wgd_count_main(args):
             raise ValueError("WGD bootstrap inputs changed during null calibration.")
     if fit_path is not None and not args.bootstrap:
         _verify_fit_inputs(args, input_identity)
-    table = _candidate_table(args, design, nodes, clades, len(families), result)
+    table = _candidate_table(args, design, nodes, clades, len(families), result, joint)
     metadata = {
         "schema_version": 1,
         "method": "native-linear-DL-retained-WGM-count-v1",
@@ -711,6 +750,28 @@ def wgd_count_main(args):
             "Marginal scores use a Fisher-curvature Laplace approximation and background "
             "hyperparameter estimates. AIC differences are exploratory.",
         ]
+    if joint is not None:
+        metadata["joint_selection"] = {
+            "method": "stepwise-marginal-aic",
+            "max_events": max_joint_events,
+            "event_limit_reached": len(joint.events) == max_joint_events,
+            "fit": _fit_json(joint.fit),
+            "events": [
+                {
+                    "branch_id": design.branch_ids[event.node],
+                    "species_event_id": design.clade_ids[event.node],
+                    "retention": event.retention,
+                    "event_fraction": event.fraction,
+                    "multiplicity": event.multiplicity,
+                    "removal_delta_marginal_aic": joint.removal_costs[event.node],
+                }
+                for event in joint.events
+            ],
+        }
+        metadata["limitations"][1] = (
+            "Joint pulse selection is a stepwise search. Accepted branch positions stay fixed during "
+            "subsequent fits. Allopolyploid donor trees and gene-tree-node attribution are not inferred."
+        )
     if model.fixed_events:
         metadata["fixed_background_events"] = [
             {

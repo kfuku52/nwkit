@@ -135,6 +135,12 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
             "Maximum empirical Bayes background updates in relaxed mode (default 32). Increase to resume an unfinished background fit.",
         ),
         (
+            "max-joint-events",
+            1,
+            int,
+            "Maximum inferred pulses in a joint relaxed-rate search (default 1 preserves the branchwise scan).",
+        ),
+        (
             "max-iterations",
             200,
             int,

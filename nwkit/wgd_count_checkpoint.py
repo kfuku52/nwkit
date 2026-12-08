@@ -416,6 +416,7 @@ class ObservedCheckpoint:
         self.identity = identity
         self.background = None
         self.relaxed_progress = None
+        self.joint_fits = ()
         self.candidates = None
         self.complete = False
         self.components: dict[int, dict[int, CountFit]] = {}
@@ -442,6 +443,9 @@ class ObservedCheckpoint:
                     raise ValueError(f"WGD fit checkpoint does not match ({mismatch}).")
                 self.background = _restore_fit(data["background"])
                 self.relaxed_progress = data.get("relaxed_progress")
+                self.joint_fits = tuple(
+                    _restore_fit(fit) for fit in data.get("joint_fits", ())
+                )
                 self.complete = data["complete"]
                 if type(self.complete) is not bool or (
                     self.complete and not data["candidates"]
@@ -485,7 +489,10 @@ class ObservedCheckpoint:
         complete=False,
         components=None,
         relaxed_progress=None,
+        joint_fits=None,
     ):
+        if joint_fits is None:
+            joint_fits = self.joint_fits
         if components is None:
             components = self.components
         rows = (
@@ -509,6 +516,8 @@ class ObservedCheckpoint:
             "candidates": rows,
             "complete": complete,
         }
+        if joint_fits:
+            data["joint_fits"] = [_fit_payload(fit) for fit in joint_fits]
         if relaxed_progress is not None:
             data["relaxed_progress"] = relaxed_progress
         if components:
@@ -524,6 +533,7 @@ class ObservedCheckpoint:
         )
         self.background = background
         self.relaxed_progress = relaxed_progress
+        self.joint_fits = joint_fits
         self.candidates = candidates
         self.complete = complete
         self.components = components
