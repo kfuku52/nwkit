@@ -24,6 +24,10 @@ def _progress_path(checkpoint):
     return Path(str(checkpoint) + ".partial.sqlite3")
 
 
+def _joint_path(checkpoint):
+    return Path(str(checkpoint) + ".joint.sqlite3")
+
+
 def _run_lock(checkpoint, suffix):
     return output_lock_path(str(checkpoint)) + "." + suffix
 
@@ -36,10 +40,9 @@ def checkpoint_companion_paths(fit, bootstrap):
         target = Path(path).resolve()
         yield name + " output lock", output_lock_path(str(target))
         yield name + " run lock", _run_lock(target, name)
-        if name == "bootstrap":
-            db = str(_progress_path(target))
-            for suffix in ("", "-journal", "-wal", "-shm"):
-                yield "bootstrap progress" + suffix, db + suffix
+        db = str(_progress_path(target) if name == "bootstrap" else _joint_path(target))
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            yield name + " progress" + suffix, db + suffix
 
 
 def checkpoint_inputs(args):
@@ -406,6 +409,71 @@ def _restore_fit(values):
 
 def _encode_fit_record(record):
     return json.dumps(record, allow_nan=False, sort_keys=True, separators=(",", ":"))
+
+
+class JointFitStore:
+    """Store trial fits by their canonical branch/position set."""
+
+    def __init__(self, database):
+        self.database = database
+
+    def get(self, key):
+        row = self.database.execute(
+            "SELECT payload, digest FROM trials WHERE events = ?",
+            (_encode_fit_record(key),),
+        ).fetchone()
+        if row is None:
+            return None
+        payload, digest = row
+        if hashlib.sha256(payload.encode()).hexdigest() != digest:
+            raise ValueError("WGD joint trial checksum does not match.")
+        return _restore_fit(json.loads(payload))
+
+    def has(self, key):
+        return (
+            self.database.execute(
+                "SELECT 1 FROM trials WHERE events = ?", (_encode_fit_record(key),)
+            ).fetchone()
+            is not None
+        )
+
+    def put(self, key, fit):
+        payload = _encode_fit_record(_fit_payload(fit))
+        self.database.execute(
+            "INSERT OR REPLACE INTO trials VALUES (?, ?, ?)",
+            (
+                _encode_fit_record(key),
+                payload,
+                hashlib.sha256(payload.encode()).hexdigest(),
+            ),
+        )
+
+    def flush(self):
+        self.database.commit()
+
+
+@contextmanager
+def open_joint_trials(checkpoint):
+    path = _joint_path(checkpoint.path)
+    if path.is_symlink():
+        raise ValueError("WGD joint progress cannot be a symlink.")
+    identity = _encode_fit_record(checkpoint.identity)
+    with closing(sqlite3.connect(path)) as database:
+        with database:
+            database.execute(
+                "CREATE TABLE IF NOT EXISTS identity (record TEXT PRIMARY KEY)"
+            )
+            previous = database.execute("SELECT record FROM identity").fetchone()
+            if previous is not None and previous != (identity,):
+                raise ValueError(
+                    "WGD joint progress does not match the observed checkpoint."
+                )
+            database.execute("INSERT OR IGNORE INTO identity VALUES (?)", (identity,))
+            database.execute(
+                "CREATE TABLE IF NOT EXISTS trials (events TEXT PRIMARY KEY, payload TEXT, "
+                "digest TEXT) WITHOUT ROWID"
+            )
+        yield JointFitStore(database)
 
 
 class ObservedCheckpoint:

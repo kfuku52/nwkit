@@ -5,7 +5,7 @@ space. Callers must check convergence as the maximum count is increased.
 """
 
 import math
-from collections import OrderedDict
+from collections import ChainMap, OrderedDict
 from copy import copy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -918,6 +918,21 @@ class CountLikelihood:
         worker._transition_cache_bytes = 0
         return worker
 
+    def _subset_rows(self, rows):
+        """Create a private view of family data for one bounded evaluation."""
+        subset = copy(self)
+        subset.counts = self.counts[rows]
+        ids, index = np.unique(self.pattern_index[rows], return_inverse=True)
+        subset.patterns = self.patterns[ids]
+        subset.pattern_index = index.ravel()
+        subset.subtree_missing = {
+            node: missing[rows] for node, missing in self.subtree_missing.items()
+        }
+        subset._profile_counts = None
+        subset._profile_layout = None
+        subset._emission_cache = None
+        return subset
+
     def _tip_detection(self, node):
         column = self._censored_tips.get(node)
         return None if column is None else self.detection[column]
@@ -1010,10 +1025,13 @@ class CountLikelihood:
         matrices = {}
         cache = {}
         tip_bounds = _tip_bounds or {}
-        for node, time in enumerate(self.tree.lengths[1:], 1):
-            if _reuse_matrices is not None and node != _changed_branch:
-                matrices[node] = _reuse_matrices[node]
-                continue
+        nodes = (
+            range(1, len(self.tree.lengths))
+            if _reuse_matrices is None
+            else (_changed_branch,)
+        )
+        for node in nodes:
+            time = self.tree.lengths[node]
             duplication, loss = rates[self.branch_groups[node]] * scale
             tip_bound = tip_bounds.get(node)
             detection = self._tip_detection(node)
@@ -1064,7 +1082,9 @@ class CountLikelihood:
                         pulse_event.retention, pulse_event.multiplicity, max_count
                     )
                 matrices[node] = before @ pulse @ after
-        return matrices
+        return (
+            matrices if _reuse_matrices is None else ChainMap(matrices, _reuse_matrices)
+        )
 
     def _fixed_pulse(self, event, max_count):
         kernel = (
@@ -1112,16 +1132,18 @@ class CountLikelihood:
         size = len(self.tree.parents)
         likelihoods = [None] * size
         scales = [None] * size
-        edge_parts = {} if reuse is None else reuse[2].copy()
-        if reuse is None:
-            dirty = None
-        else:
+        edge_parts = {} if reuse is None else reuse[2]
+        nodes: range | list[int] = range(size - 1, -1, -1)
+        dirty = set()
+        if reuse is not None:
             likelihoods, scales = reuse[0].copy(), reuse[1].copy()
-            dirty = set()
             child = changed
+            path = []
             while child > 0:
                 dirty.add(child)
                 child = self.tree.parents[child]
+                path.append(child)
+            nodes = path
         root_states = slice(None)
         if len(prior) >= _WIDE_PRUNING_MIN_STATES:
             support = np.flatnonzero(prior)
@@ -1130,11 +1152,7 @@ class CountLikelihood:
             root_states = slice(support[0], support[-1] + 1)
         root_prior = prior[root_states]
         with np.errstate(divide="ignore"):
-            for node in range(size - 1, -1, -1):
-                if reuse is not None and not any(
-                    child in dirty for child in self.children[node]
-                ):
-                    continue
+            for node in nodes:
                 members = representatives[node]
                 if node in emissions:
                     likelihoods[node] = emissions[node][members]
@@ -1144,12 +1162,12 @@ class CountLikelihood:
                 for child in self.children[node]:
                     profiles = child_profiles[child]
                     child_values = likelihoods[child]
-                    matrix = matrices[child]
-                    if node == 0:
-                        matrix = matrix[root_states]
                     if reuse is not None and child not in dirty:
                         contribution = edge_parts[child].copy()
                     else:
+                        matrix = matrices[child]
+                        if node == 0:
+                            matrix = matrix[root_states]
                         if child_values.ndim == 1:
                             contribution = matrix.T[child_values[profiles]]
                         else:
@@ -1210,6 +1228,7 @@ class CountLikelihood:
         _split_zero_event=False,
         factored=False,
         rows=None,
+        only_branch=None,
     ):
         matrices, cache = {}, {}
         tip_bounds = {}
@@ -1225,7 +1244,11 @@ class CountLikelihood:
                 if detection == 1 and count < max_count
             }
         rates = np.asarray(rates)
-        for node, time in enumerate(self.tree.lengths[1:], 1):
+        nodes = (
+            range(1, len(self.tree.lengths)) if only_branch is None else (only_branch,)
+        )
+        for node in nodes:
+            time = self.tree.lengths[node]
             duplication, loss = rates[self.branch_groups[node]] * scale
             pulse_event = (
                 event
@@ -1278,7 +1301,9 @@ class CountLikelihood:
             matrices[node] = matrix
         return matrices
 
-    def _prune_log(self, matrices, root_mean, max_count, rows):
+    def _prune_log(
+        self, matrices, root_mean, max_count, rows, *, cache=None, changed=None
+    ):
         states = np.arange(max_count + 1)
         prior = np.full(max_count + 1, -np.inf)
         single_root_state = root_mean == 1
@@ -1286,8 +1311,53 @@ class CountLikelihood:
             prior[1:] = -np.log(root_mean) + np.arange(max_count) * np.log1p(
                 -1 / root_mean
             )
-        likelihoods = {}
-        exact_counts = {}
+        if changed is None:
+            likelihoods: dict[int, np.ndarray] = {}
+            exact_counts: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+            edges: dict[int, np.ndarray] = {}
+            self._log_tip_messages(rows, states, likelihoods, exact_counts)
+            todo: range | list[int] = range(len(self.children) - 1, -1, -1)
+            dirty: set[int] = set()
+        else:
+            original, exact_counts, edges = cache
+            likelihoods = original.copy()
+            path = []
+            dirty = set()
+            while changed > 0:
+                dirty.add(changed)
+                changed = self.tree.parents[changed]
+                path.append(changed)
+            todo = path
+        for node in todo:
+            if not self.children[node]:
+                continue
+            single_state = node == 0 and single_root_state
+            value = np.zeros((len(rows), 1 if single_state else max_count + 1))
+            for child in self.children[node]:
+                if changed is not None and child not in dirty:
+                    contribution = edges[child]
+                else:
+                    contribution = self._log_edge_message(
+                        matrices[child],
+                        single_state,
+                        likelihoods.get(child),
+                        exact_counts.get(child),
+                        child,
+                        rows,
+                    )
+                if cache is None:
+                    likelihoods.pop(child, None)
+                elif changed is None:
+                    edges[child] = contribution
+                value += contribution
+            likelihoods[node] = value
+        if cache is not None and changed is None:
+            cache.extend((likelihoods, exact_counts, edges))
+        if single_root_state:
+            return likelihoods[0][:, 0]
+        return logsumexp(likelihoods[0] + prior[None, :], axis=1)
+
+    def _log_tip_messages(self, rows, states, likelihoods, exact_counts):
         for column, node in enumerate(self.tree.tip_nodes):
             counts = self.counts[rows, column]
             missing = np.isnan(counts)
@@ -1297,44 +1367,33 @@ class CountLikelihood:
                     np.where(missing, 0, counts).astype(np.intp),
                     missing,
                 )
-                continue
-            distinct, inverse = np.unique(
-                np.where(missing, 0, counts), return_inverse=True
-            )
-            value = binom.logpmf(distinct[:, None], states[None, :], detection)[inverse]
-            value[missing] = 0.0
-            likelihoods[node] = value
-        for node in range(len(self.tree.parents) - 1, -1, -1):
-            if not self.children[node]:
-                continue
-            single_state = node == 0 and single_root_state
-            value = np.zeros((len(rows), 1 if single_state else max_count + 1))
-            for child in self.children[node]:
-                edge = matrices[child]
-                factors = edge if isinstance(edge, tuple) else (edge,)
-                if single_state:
-                    factors = (factors[0][1:2], *factors[1:])
-                if (tip := exact_counts.pop(child, None)) is not None:
-                    counts, missing = tip
-                    contribution = factors[-1].T[counts]
-                else:
-                    contribution = _log_pruning_contribution(
-                        factors[-1], likelihoods.pop(child)
-                    )
-                # Only these families need log arithmetic. Project their
-                # messages through the edge factors without composing a dense
-                # log transition for every pair of ancestral and tip states.
-                for factor in reversed(factors[:-1]):
-                    contribution = _log_pruning_contribution(factor, contribution)
-                if tip is not None:
-                    contribution[missing] = 0.0
-                if self._subtree_has_missing[child]:
-                    contribution[self.subtree_missing[child][rows]] = 0.0
-                value += contribution
-            likelihoods[node] = value
-        if single_root_state:
-            return likelihoods[0][:, 0]
-        return logsumexp(likelihoods[0] + prior[None, :], axis=1)
+            else:
+                distinct, inverse = np.unique(
+                    np.where(missing, 0, counts), return_inverse=True
+                )
+                value = binom.logpmf(distinct[:, None], states[None, :], detection)[
+                    inverse
+                ]
+                value[missing] = 0.0
+                likelihoods[node] = value
+
+    def _log_edge_message(self, edge, single_state, values, tip, node, rows):
+        factors = edge if isinstance(edge, tuple) else (edge,)
+        if single_state:
+            factors = (factors[0][1:2], *factors[1:])
+        if tip is not None:
+            counts, missing = tip
+            contribution = factors[-1].T[counts]
+        else:
+            contribution = _log_pruning_contribution(factors[-1], values)
+        # Apply WGD factors without composing a dense log transition.
+        for factor in reversed(factors[:-1]):
+            contribution = _log_pruning_contribution(factor, contribution)
+        if tip is not None:
+            contribution[missing] = 0.0
+        if self._subtree_has_missing[node]:
+            contribution[self.subtree_missing[node][rows]] = 0.0
+        return contribution
 
     def _selection_logs(self, rates, scale, root_mean, event):
         rates = np.asarray(rates, dtype=float)
@@ -1546,6 +1605,33 @@ class CountLikelihood:
             emissions[node] = matrix
         return emissions
 
+    def _rare_observed(
+        self, rates, scale, mean, bound, event, rare, *, split_zero, cache, changed
+    ):
+        same_rows = changed is not None and cache and np.array_equal(cache[0], rare)
+        only_branch = changed if same_rows else None
+        matrices = self._log_transitions(
+            rates,
+            scale,
+            bound,
+            event,
+            _split_zero_event=split_zero,
+            factored=True,
+            rows=rare,
+            only_branch=only_branch,
+        )
+        if same_rows:
+            messages = cache[1]
+            matrices = ChainMap(matrices, cache[2])
+        else:
+            messages = [] if changed is None and cache is not None else None
+        logs = self._prune_log(
+            matrices, mean, bound, rare, cache=messages, changed=only_branch
+        )
+        if changed is None and cache is not None:
+            cache.extend((rare, messages, matrices))
+        return logs
+
     def family_log_likelihoods(
         self,
         rates,
@@ -1557,20 +1643,58 @@ class CountLikelihood:
         _cache=None,
         _changed_branch=None,
         _category_logs=None,
+        _transition_sets=None,
     ):
+        batch = getattr(self, "_family_batch_size", 0)
+        if (
+            batch
+            and len(self.counts) > batch
+            and _cache is None
+            and _category_logs is None
+        ):
+            return np.concatenate(
+                [
+                    self._subset_rows(
+                        slice(start, start + batch)
+                    ).family_log_likelihoods(
+                        rates,
+                        root_mean,
+                        max_count,
+                        event,
+                        _split_zero_event=_split_zero_event,
+                    )
+                    for start in range(0, len(self.counts), batch)
+                ]
+            )
         if max_count < np.nanmax(self.counts):
             raise ValueError("Maximum state count is below an observed count.")
         prior = root_probabilities(root_mean, max_count)
-        emissions = self._emissions(max_count)
-        # With perfect detection a leaf message selects only the observed
-        # columns. Keep all ancestral and pulse states at the original bound.
-        tip_bounds = {
-            node: count
-            for node, values in emissions.items()
-            if values.ndim == 1 and (count := int(values.max())) < max_count
-        }
+        if _changed_branch is not None:
+            emissions = {}
+            width = _cache[0][0][_changed_branch].shape[1]
+            tip_bounds = {_changed_branch: width - 1} if width <= max_count else {}
+        else:
+            emissions = self._emissions(max_count)
+            # With perfect detection a leaf message selects only the observed
+            # columns. Keep all ancestral and pulse states at the original bound.
+            tip_bounds = {
+                node: count
+                for node, values in emissions.items()
+                if values.ndim == 1 and (count := int(values.max())) < max_count
+            }
+            tip_maxima = getattr(self, "_full_tip_maxima", None)
+            if tip_maxima is not None:
+                tip_bounds = {
+                    node: value
+                    for node, value in tip_maxima.items()
+                    if emissions[node].ndim == 1 and value < max_count
+                }
         pulse = None
-        if event is not None and (event.retention != 0 or _split_zero_event):
+        if (
+            event is not None
+            and (event.retention != 0 or _split_zero_event)
+            and not _transition_sets
+        ):
             # The event matrix only depends on retention and multiplicity, not
             # on the background branch rates or the family's rate category.
             pulse = multiplication_transition(
@@ -1579,21 +1703,26 @@ class CountLikelihood:
         observed_logs, selection_logs = [], []
         for category, scale in enumerate(self.rate_scales):
             reuse = _cache[category] if _changed_branch is not None else None
-            transitions = self.transitions(
-                rates,
-                scale,
-                max_count,
-                event,
-                _split_zero_event=_split_zero_event,
-                _kernel=self._cached_transition,
-                _pulse=pulse,
-                _tip_bounds=tip_bounds,
-                _reuse_matrices=reuse[0] if reuse is not None else None,
-                _changed_branch=_changed_branch,
-            )
+            if _transition_sets is not None and category in _transition_sets:
+                transitions = _transition_sets[category]
+            else:
+                transitions = self.transitions(
+                    rates,
+                    scale,
+                    max_count,
+                    event,
+                    _split_zero_event=_split_zero_event,
+                    _kernel=self._cached_transition,
+                    _pulse=pulse,
+                    _tip_bounds=tip_bounds,
+                    _reuse_matrices=reuse[0] if reuse is not None else None,
+                    _changed_branch=_changed_branch,
+                )
+                if _transition_sets is not None:
+                    _transition_sets[category] = transitions
             if _cache is not None and reuse is None:
                 logs, pruning = self._prune(emissions, transitions, prior, save=True)
-                _cache.append((transitions, pruning))
+                _cache.append((transitions, pruning, []))
             else:
                 logs = self._prune(
                     emissions,
@@ -1615,17 +1744,21 @@ class CountLikelihood:
             )
             rare = np.flatnonzero(logs < arithmetic_limit)
             if len(rare):
-                log_transitions = self._log_transitions(
+                cache = (
+                    _cache[category][2]
+                    if _cache is not None and _category_logs is None
+                    else None
+                )
+                logs[rare] = self._rare_observed(
                     rates,
                     scale,
+                    root_mean,
                     max_count,
                     event,
-                    _split_zero_event=_split_zero_event,
-                    factored=True,
-                    rows=rare,
-                )
-                logs[rare] = self._prune_log(
-                    log_transitions, root_mean, max_count, rare
+                    rare,
+                    split_zero=_split_zero_event,
+                    cache=cache,
+                    changed=_changed_branch,
                 )
             observed_logs.append(logs)
             selection_logs.append(self._selection_logs(rates, scale, root_mean, event))

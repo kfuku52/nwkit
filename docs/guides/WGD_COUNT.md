@@ -312,6 +312,18 @@ same convergence checks. Set BLAS threads to one when using multiple workers.
 `--background-adequacy-draws` checks the observed counts against simulations
 conditional on the fitted branch rates.
 
+### Memory and concurrency
+
+Use `--memory-gb` to plan memory use across concurrent relaxed fits and
+`--scan-workers` to bound the number of workers. The memory setting is an estimate
+in GiB. Allow headroom for latent state expansion and numerical-library
+allocations. `--family-batch-size` limits the families in each block; zero
+automatically selects a block size. Large worker pools map read-only observations from one temporary local copy.
+The blocks contribute to the same
+likelihood, gradient, Fisher information and independent convergence checks.
+The observation cap and its censored tail probability are separate from the
+latent state bound. Batching includes all input families.
+
 ### Joint pulse selection
 
 Add `--max-joint-events N` (N ≥ 2) to the relaxed count scan. NWKIT starts
@@ -333,6 +345,20 @@ the event limit was reached. The search is stepwise and can miss combinations
 that improve the fit only when added together. The position grid and search
 over event sets are unpenalized. Use the scores as exploratory evidence.
 
+With `--joint-search screened`, the first refits in each forward round cover
+the top `--joint-screen-branches` branches from each of two rankings. One ranking
+uses the one-sided score for retention at zero under the current model, and the
+other uses the single-pulse marginal AIC. The shortlist includes every grid
+position for each of those branches. If no shortlisted fit improves marginal
+AIC, NWKIT checks the remaining additions. A successful shortlist can miss a
+better addition and change subsequent rounds. The initial single-pulse scan
+and removal fits still cover all eligible branches or selected pulses,
+respectively. The default `--joint-search exhaustive` checks all additions
+in every round.
+
 `--scan-workers` also parallelizes the joint candidate fits. The same
 `--fit-checkpoint` carries completed joint fits across retries; the
-usual input, source, and runtime checks apply.
+usual input, source, and runtime checks apply. In large relaxed scans or when
+`--memory-gb` is active, newly fitted joint trials are saved in a companion
+`<fit-checkpoint>.joint.sqlite3` file. Keep it alongside the JSON to reuse
+those trials.

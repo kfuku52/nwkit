@@ -18,6 +18,34 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
         required=True,
         help="Wide TSV: family_id and exact species-tree tip columns; missing is not zero.",
     )
+    parser.add_argument(
+        "--joint-search",
+        "--joint_search",
+        choices=("exhaustive", "screened"),
+        default="exhaustive",
+        help="Joint additions: fit every position or rank by the conditional q score before full refits.",
+    )
+    parser.add_argument(
+        "--joint-screen-branches",
+        "--joint_screen_branches",
+        type=int,
+        default=24,
+        help="Branches per ranking (conditional score and single-pulse AIC) to refit at every position.",
+    )
+    parser.add_argument(
+        "--memory-gb",
+        "--memory_gb",
+        type=float,
+        default=0,
+        help="Job-wide memory target in GiB for relaxed fit batching and worker selection (0 uses automatic batching).",
+    )
+    parser.add_argument(
+        "--family-batch-size",
+        "--family_batch_size",
+        type=int,
+        default=0,
+        help="Maximum families per relaxed evaluation block (0 chooses automatically).",
+    )
     for name, default, kind, help_text in (
         (
             "copy-number-cap",

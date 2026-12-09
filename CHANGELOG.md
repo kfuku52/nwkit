@@ -4,6 +4,13 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.21] - 2026-12-08
+
+- Batch relaxed WGD likelihood and score calculations, share large count inputs
+  across workers, and size concurrent fits from a memory target.
+- Add optional screening of joint WGD additions and incremental checkpoints
+  for large searches. Use analytic ascertainment scores for supported roots.
+
 ## [0.47.20] - 2026-12-08
 
 - Add optional joint WGD pulse selection with relaxed branch rates. Refit

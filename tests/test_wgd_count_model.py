@@ -1011,6 +1011,33 @@ def test_fixed_pulses_match_single_candidate_under_rare_detection(partial):
     )
 
 
+def test_rare_cached_branch_change_recomputes_all_ancestor_messages():
+    design = CountTree(
+        (-1, 0, 1, 1, 0),
+        (0.0, 0.3, 1.0, 0.8, 0.6),
+        (2, 3, 4),
+        ("A", "B", "C"),
+        (0, 1, 2, 3, 4),
+        ("ABC", "AB", "A", "B", "C"),
+    )
+    model = CountLikelihood(
+        design,
+        [[1, 1, 1], [1, np.nan, 2]],
+        detection=[1e-200, 1e-200, 1e-200],
+        branch_groups=(0, 0, 1, 2, 3),
+    )
+    rates = np.tile([0.1, 500.0], (4, 1))
+    cache = []
+    model.family_log_likelihoods(rates, 1.1, 8, _cache=cache)
+    assert len(cache[0][2][0]) == 2
+    rates[1, 1] += 0.01
+    expected = model.family_log_likelihoods(rates, 1.1, 8)
+    actual = model.family_log_likelihoods(
+        rates, 1.1, 8, _cache=cache, _changed_branch=2
+    )
+    np.testing.assert_array_equal(actual, expected)
+
+
 @pytest.mark.parametrize("node", [0, -1, True, 1.5])
 def test_invalid_event_node_is_not_silently_ignored(node):
     with pytest.raises(ValueError, match="positive integer"):

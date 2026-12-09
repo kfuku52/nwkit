@@ -128,7 +128,7 @@ def _normalize(rows):
 
 def outside_scores(model, rates, scale, bound, prior, cache, event, variable_nodes=()):
     """Return per-family derivatives of the unconditioned category log likelihood."""
-    matrices, (inside, _, edge_parts) = cache
+    matrices, (inside, _, edge_parts) = cache[:2]
     _, profiles, root_profiles = model._observation_profiles()
     retention_start = 2 * model.num_groups + 1
     if event is not None:

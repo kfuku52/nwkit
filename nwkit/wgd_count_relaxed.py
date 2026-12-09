@@ -1,9 +1,9 @@
 """Empirical Bayes WGD scan with partially pooled log duplication/loss rates."""
 
 import sys
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from dataclasses import asdict, replace
-from multiprocessing import get_context
+from itertools import islice
 from time import monotonic
 from typing import Any
 
@@ -31,6 +31,8 @@ from nwkit.wgd_count_model import (
     root_probabilities,
 )
 from nwkit.wgd_count_score import outside_scores
+from nwkit.wgd_count_selection_score import selection_scores
+from nwkit.wgd_count_workers import relaxed_pool
 
 
 def branch_model(shared):
@@ -38,20 +40,42 @@ def branch_model(shared):
     active = [node for node, length in enumerate(shared.tree.lengths) if length > 0]
     for group, node in enumerate(active):
         groups[node] = group
-    return (
-        CountLikelihood(
-            shared.tree,
-            shared.counts,
-            detection=shared.detection,
-            rate_scales=shared.rate_scales,
-            branch_groups=tuple(groups),
-            ascertainment=shared.ascertainment,
-            fixed_events=shared.fixed_events,
-            copy_number_cap=shared.copy_number_cap,
-            copy_number_cap_mode=shared.copy_number_cap_mode,
-        ),
-        np.array([shared.branch_groups[node] for node in active]),
+    model = shared._independent_transition_cache()
+    model.branch_groups = tuple(groups)
+    model.num_groups = len(active)
+    return model, np.array([shared.branch_groups[node] for node in active])
+
+
+def relaxed_resources(model, max_states, workers, memory_gb, batch_size):
+    """Plan concurrency from kernel, observation and pruning workspace sizes."""
+    nodes = len(model.tree.parents)
+    families = len(model.counts)
+    initial = initial_count_bound(int(np.nanmax(model.counts)))
+    # A typical joint fit doubles once in optimization and once for the check.
+    # The bound can grow further during fitting, so this remains an estimate.
+    states = min(max_states, 4 * initial) + 1
+    categories = len(model.rate_scales)
+    rows_bytes = 8 * nodes * (states * max(4, 3 * categories) + 4 * categories)
+    kernel_bytes = 8 * nodes * states**2 * categories
+    fixed_bytes = (
+        128 * 1024**2 + model.counts.nbytes * 5 + kernel_bytes + 32 * (3 * nodes) ** 2
     )
+    requested = min(batch_size or families, families)
+    if memory_gb == 0:
+        target = 96 * 1024**2
+        # Keep the fast whole-matrix path on compact trees unless requested.
+        if not batch_size and nodes > 128:
+            requested = min(requested, max(1, target // rows_bytes))
+        return workers, requested, 128 * 1024**2
+    total = int(memory_gb * 1024**3)
+    available = total - fixed_bytes
+    minimum_batch = min(64, requested)
+    workers = min(
+        workers, max(1, available // (fixed_bytes + minimum_batch * rows_bytes))
+    )
+    batch = max(1, (available // workers - fixed_bytes) // rows_bytes)
+    kernel_cache = min(kernel_bytes, max(0, available // workers // 2))
+    return workers, min(requested, batch), kernel_cache
 
 
 class RelaxedObjective:
@@ -69,6 +93,7 @@ class RelaxedObjective:
         executor=None,
         *,
         joint_events=(),
+        prepare_profiles=True,
     ):
         self.model = model._independent_transition_cache() if joint_events else model
         self.joint_events = joint_events
@@ -88,7 +113,8 @@ class RelaxedObjective:
         ]
         # Each category owns its transition cache. Observation profiles and
         # observed counts are immutable throughout a fit and can be shared.
-        self.model._observation_profiles()
+        if prepare_profiles:
+            self.model._observation_profiles()
         self.category_models = [
             self.model._independent_transition_cache() for _ in range(self.categories)
         ]
@@ -102,6 +128,7 @@ class RelaxedObjective:
             self.bounds.append((np.log(0.05), np.log(20)))
         self.retention_start = len(self.bounds)
         self.bounds.extend([(0, 1)] * len(self.retention_nodes))
+        self.transition_sets = None
         self.point = None
         self.cached: tuple | None = None
 
@@ -176,12 +203,18 @@ class RelaxedObjective:
         return reference, scores
 
     def _category_score(self, task):
-        category, scale, rates, root, event = task
+        category, scale, rates, root, event, matrices = task
         category.rate_scales = np.array([scale])
         cache: list = []
         category_logs: list = []
         category.family_log_likelihoods(
-            rates, root, self.bound, event, _cache=cache, _category_logs=category_logs
+            rates,
+            root,
+            self.bound,
+            event,
+            _cache=cache,
+            _category_logs=category_logs,
+            _transition_sets=matrices,
         )
         observed, selection, rare = category_logs[0]
         scores = outside_scores(
@@ -274,12 +307,34 @@ class RelaxedObjective:
         )
         return _logsum_probabilities(logs, axis=0) - np.log(self.categories)
 
+    def _analytic_selection(self, rates, root, event, rows, total):
+        selected = [
+            selection_scores(category, rates, scale, root, event, self.retention_nodes)
+            for category, scale in zip(
+                self.category_models, self.model.rate_scales, strict=True
+            )
+        ]
+        if any(score is None for score in selected):
+            return None
+        weights = np.exp(np.stack([row[1] for row in rows]) - total)
+        return [
+            np.einsum("i,ij->ij", weight, score)
+            for weight, score in zip(weights, selected, strict=True)
+        ]
+
     def score(self, point):
         rates, root, event = self.unpack(point)
         tasks = [
-            (category, scale, rates, root, event)
-            for category, scale in zip(
-                self.category_models, self.model.rate_scales, strict=True
+            (
+                category,
+                scale,
+                rates,
+                root,
+                event,
+                self.transition_sets[i] if self.transition_sets is not None else None,
+            )
+            for i, (category, scale) in enumerate(
+                zip(self.category_models, self.model.rate_scales, strict=True)
             )
         ]
         mapper = map if self.executor is None else self.executor.map
@@ -308,10 +363,28 @@ class RelaxedObjective:
                 row[2][:, : self.width].sum(axis=1) * slope * weight
                 for row, slope, weight in zip(rows, shape_slopes, weights, strict=True)
             )
+        selection_pieces = self._analytic_selection(rates, root, event, rows, selection)
+        selection_gradient = (
+            sum(selection_pieces) if selection_pieces is not None else None
+        )
+        if selection_gradient is not None and self.estimate_shape:
+            selection_shape = sum(
+                piece[:, : self.width].sum(axis=1) * slope
+                for piece, slope in zip(selection_pieces, shape_slopes, strict=True)
+            )
         for index, (lower, upper) in enumerate(self.bounds):
             numerical_root = (
                 index == self.width and self.bound + 1 >= _WIDE_PRUNING_MIN_STATES
             )
+            if selection_gradient is not None and not numerical_root:
+                if self.estimate_shape and index == self.width + 1:
+                    scores[:, index] = shape_score - selection_shape[pattern]
+                else:
+                    axis = index - int(self.estimate_shape and index > self.width)
+                    scores[:, index] = (
+                        observed_scores[:, axis] - selection_gradient[pattern, axis]
+                    )
+                continue
             evaluate = self.likelihood if numerical_root else self._selection
             center = reference if numerical_root else reference_selection
             step = 1e-5
@@ -343,11 +416,38 @@ class RelaxedObjective:
             )
         return reference, scores
 
-    def value(self, point):
-        deviations = point[: self.width].reshape(-1, 2) - self.means[self.groups]
-        return -self.likelihood(point).sum() + 0.5 * np.sum(
-            deviations * (deviations @ self.precision)
+    def score_sum(self):
+        assert self.cached is not None
+        return self.cached[2].sum(axis=0)
+
+    def fisher_diagonal(self):
+        assert self.cached is not None
+        scores = self.cached[2]
+        return np.einsum("ij,ij->j", scores, scores)
+
+    def fisher_matrix(self, point, width):
+        assert self.cached is not None
+        scores = self.cached[2][:, :width]
+        return scores.T @ scores
+
+    def confirmation_sum(self, point, step):
+        return self.confirm_score(point, step).sum(axis=0)
+
+    def conditional_and_error(self, point, split_zero):
+        rates, root, event = self.unpack(point)
+        return (
+            self.model.log_likelihood(rates, root, self.bound, event),
+            self.model.convergence(
+                rates, root, self.bound, event, split_zero_events=split_zero
+            ),
         )
+
+    def _penalty(self, point):
+        deviations = point[: self.width].reshape(-1, 2) - self.means[self.groups]
+        return 0.5 * np.sum(deviations * (deviations @ self.precision))
+
+    def value(self, point):
+        return -self.likelihood(point).sum() + self._penalty(point)
 
     def parameter_label(self, axis):
         if axis < self.width:
@@ -379,10 +479,8 @@ class RelaxedObjective:
     def posterior(self, point, moments):
         value, _ = self(point)
         assert self.cached is not None
-        scores = self.cached[2][:, : self.width]
-        curvature = scores.T @ scores + np.kron(
-            np.eye(len(self.groups)), self.precision
-        )
+        curvature = self.fisher_matrix(point, self.width).copy()
+        _add_rate_prior(curvature, self.precision, len(self.groups))
         factor = cho_factor(curvature)
         covariance = cho_solve(factor, np.eye(self.width)) if moments else None
         normalization = len(self.groups) * np.linalg.slogdet(self.precision)[1] / 2
@@ -390,18 +488,172 @@ class RelaxedObjective:
         return float(log_marginal), covariance
 
 
+def relaxed_objective(
+    model, *args, batch_size=0, kernel_cache_bytes=128 * 1024**2, **kwargs
+):
+    if 0 < batch_size < len(model.counts):
+        return BatchedRelaxedObjective(
+            model,
+            *args,
+            batch_size=batch_size,
+            kernel_cache_bytes=kernel_cache_bytes,
+            **kwargs,
+        )
+    return RelaxedObjective(model, *args, **kwargs)
+
+
+def _add_rate_prior(curvature, precision, groups):
+    start = 2 * np.arange(groups)
+    for row, column in np.ndindex((2, 2)):
+        curvature[start + row, start + column] += precision[row, column]
+
+
 _MODE_TOLERANCE = 5e-6
+
+
+class BatchedRelaxedObjective(RelaxedObjective):
+    """Accumulate likelihood, scores and Fisher information over family blocks."""
+
+    def __init__(self, *args, batch_size, kernel_cache_bytes=128 * 1024**2, **kwargs):
+        self.batch_size = batch_size
+        self.kernel_cache_bytes = kernel_cache_bytes
+        super().__init__(*args, **kwargs, prepare_profiles=False)
+        self._diagonal = None
+        self._fisher = None
+        self.tip_maxima = dict(
+            zip(
+                self.model.tree.tip_nodes,
+                np.max(
+                    self.model.counts,
+                    axis=0,
+                    where=np.isfinite(self.model.counts),
+                    initial=0,
+                ).astype(int),
+                strict=True,
+            )
+        )
+
+    def _blocks(self, transition_sets=None):
+        for start in range(0, len(self.model.counts), self.batch_size):
+            model = self.model._subset_rows(slice(start, start + self.batch_size))
+            model._full_tip_maxima = self.tip_maxima
+            block = RelaxedObjective(
+                model,
+                self.groups,
+                self.means,
+                np.linalg.inv(self.precision),
+                self.bound,
+                self.estimate_shape,
+                self.event,
+                joint_events=self.joint_events,
+            )
+            block.bounds = self.bounds
+            block.transition_sets = transition_sets
+            yield block
+
+    def _map_blocks(self, function, *, transition_sets=None):
+        blocks = iter(self._blocks(transition_sets))
+        if self.executor is None:
+            yield from map(function, blocks)
+            return
+        if transition_sets is not None:
+            # Populate shared, read-only edge matrices before dispatching blocks.
+            yield function(next(blocks))
+        while pending := list(islice(blocks, max(2, self.categories))):
+            yield from self.executor.map(function, pending)
+
+    def _summarize(self, point, *, fisher_width=0):
+        total = 0.0
+        summed = np.zeros(len(point))
+        diagonal = np.zeros(len(point))
+        curvature = np.zeros((fisher_width, fisher_width)) if fisher_width else None
+        matrix_bytes = (
+            len(self.model.children) * (self.bound + 1) ** 2 * 8 * self.categories
+        )
+        transition_sets: list[dict] | None = (
+            [{} for _ in range(self.categories)]
+            if matrix_bytes <= self.kernel_cache_bytes
+            else None
+        )
+        for reference, scores in self._map_blocks(
+            lambda block: block.score(point), transition_sets=transition_sets
+        ):
+            total += float(reference.sum())
+            summed += scores.sum(axis=0)
+            diagonal += np.einsum("ij,ij->j", scores, scores)
+            if curvature is not None:
+                view = scores[:, :fisher_width]
+                curvature += view.T @ view
+        return total, summed, diagonal, curvature
+
+    def __call__(self, point):
+        if self.point is None or not np.array_equal(self.point, point):
+            # On compact trees, accumulating Fisher information costs less than
+            # reevaluating the gradient when the optimizer reaches the mode.
+            width = len(point) if len(point) <= 128 else 0
+            total, summed, self._diagonal, self._fisher = self._summarize(
+                point, fisher_width=width
+            )
+            deviations = point[: self.width].reshape(-1, 2) - self.means[self.groups]
+            prior_score = deviations @ self.precision
+            objective = -total + 0.5 * np.sum(deviations * prior_score)
+            gradient = -summed
+            gradient[: self.width] += prior_score.ravel()
+            self.point = point.copy()
+            self.cached = (objective, gradient, summed)
+        assert self.cached is not None
+        return self.cached[:2]
+
+    def score_sum(self):
+        assert self.cached is not None
+        return self.cached[2]
+
+    def fisher_diagonal(self):
+        return self._diagonal
+
+    def fisher_matrix(self, point, width):
+        if self._fisher is not None and np.array_equal(self.point, point):
+            return self._fisher[:width, :width]
+        return self._summarize(point, fisher_width=width)[3]
+
+    def confirmation_sum(self, point, step):
+        result = np.zeros(len(point))
+        for score in self._map_blocks(
+            lambda block: block.confirmation_sum(point, step)
+        ):
+            result += score
+        return result
+
+    def confirm_coordinates(self, point, coordinates):
+        result = np.zeros((2, len(coordinates)))
+        for score in self._map_blocks(
+            lambda block: block.confirm_coordinates(point, coordinates)
+        ):
+            result += score
+        return result
+
+    def value(self, point):
+        return -sum(
+            block.likelihood(point).sum() for block in self._blocks()
+        ) + self._penalty(point)
+
+    def conditional_and_error(self, point, split_zero):
+        total = 0.0
+        error = 0.0
+        for block in self._blocks():
+            value, difference = block.conditional_and_error(point, split_zero)
+            total += value
+            error = max(error, difference)
+        return total, error
 
 
 def _confirm_mode(objective, point, gradient, size):
     # The inexpensive confirmation suffices away from sharp likelihood
     # curvature. Resolve any disagreements with bounded fourth-order stencils
     # at two scales, keeping the original projected score threshold.
-    numerical = objective.confirm_score(point, step=2e-5)
-    assert objective.cached is not None
-    score_sum = objective.cached[2].sum(axis=0) / size
-    prior_gradient = gradient + score_sum
-    confirmed = prior_gradient - numerical.sum(axis=0) / size
+    numerical = objective.confirmation_sum(point, step=2e-5)
+    prior_gradient = gradient + objective.score_sum() / size
+    confirmed = prior_gradient - numerical / size
     lower, upper = np.asarray(objective.bounds).T
     projected = point - np.clip(point - confirmed, lower, upper)
     disputed = np.flatnonzero(
@@ -477,8 +729,7 @@ def _fit_mode(objective, point, limit, progress, report):
                 f"(projected score per family {residual:.3g}, {objective.parameter_label(axis)})."
             )
         assert objective.cached is not None
-        scores = objective.cached[2]
-        diagonal = np.einsum("ij,ij->j", scores, scores) / size
+        diagonal = objective.fisher_diagonal() / size
         diagonal[: objective.width] += (
             np.tile(np.diag(objective.precision), len(objective.groups)) / size
         )
@@ -517,11 +768,8 @@ def _fit_mode(objective, point, limit, progress, report):
         # A full Fisher step retains the duplication/loss and between-branch
         # correlations that a diagonal preconditioner discards.
         assert objective.cached is not None
-        scores = objective.cached[2]
-        curvature = (scores.T @ scores) / size
-        curvature[: objective.width, : objective.width] += (
-            np.kron(np.eye(len(objective.groups)), objective.precision) / size
-        )
+        curvature = objective.fisher_matrix(point, len(point)) / size
+        _add_rate_prior(curvature, objective.precision / size, len(objective.groups))
         free = ~(
             ((point <= lower) & (gradient > 0)) | ((point >= upper) & (gradient < 0))
         )
@@ -583,7 +831,7 @@ def fit_relaxed(
             progress["iterations"],
         )
     while 2 * bound <= options["max_states"]:
-        objective = RelaxedObjective(
+        objective = relaxed_objective(
             model,
             groups,
             means,
@@ -593,6 +841,8 @@ def fit_relaxed(
             event,
             executor,
             joint_events=joint_events,
+            batch_size=options.get("family_batch_size", 0),
+            kernel_cache_bytes=options.get("kernel_cache_bytes", 128 * 1024**2),
         )
         started = monotonic()
 
@@ -644,12 +894,8 @@ def fit_relaxed(
         fitted_pulses = tuple(
             objective.model._fixed_by_node[pulse.node] for pulse in joint_events
         )
-        error = objective.model.convergence(
-            rates,
-            root_mean,
-            bound,
-            fitted_event,
-            split_zero_events=any(pulse.retention == 0 for pulse in fitted_pulses),
+        conditional, error = objective.conditional_and_error(
+            point, any(pulse.retention == 0 for pulse in fitted_pulses)
         )
         if error <= options["state_tolerance"]:
             marginal, posterior_covariance = objective.posterior(
@@ -658,9 +904,6 @@ def fit_relaxed(
             # Conditional likelihood at the mode is retained for tree consumers.
             updated_shape = (
                 float(np.exp(point[objective.width + 1])) if estimate_shape else None
-            )
-            conditional = objective.model.log_likelihood(
-                rates, root_mean, bound, fitted_event
             )
             fit = CountFit(
                 rates,
@@ -695,6 +938,14 @@ def fit_relaxed(
     raise CountConvergenceError("Relaxed WGD state doubling did not converge.")
 
 
+def _shared_start(shared, options, executor):
+    options = options.copy()
+    model = shared._independent_transition_cache()
+    model._family_batch_size = options.pop("family_batch_size", 0)
+    options.pop("kernel_cache_bytes", None)
+    return fit_counts(model, **options, _executor=executor)
+
+
 def fit_relaxed_background(
     shared,
     shape,
@@ -719,7 +970,7 @@ def fit_relaxed_background(
         shared_fit = (
             _restore_fit(saved_start)
             if saved_start is not None
-            else fit_counts(shared, **options, _executor=executor)
+            else _shared_start(shared, options, executor)
         )
         shared_start = _fit_payload(shared_fit)
         print(
@@ -911,11 +1162,8 @@ def scan_relaxed(
                 node, index, lambda node=node, index=index: _fit_position(node, index)
             )
     elif tasks:
-        with ProcessPoolExecutor(
-            max_workers=min(workers, len(tasks)),
-            mp_context=get_context("spawn"),
-            initializer=_init_worker,
-            initargs=arguments,
+        with relaxed_pool(
+            min(workers, len(tasks)), _init_worker, *arguments
         ) as executor:
             pending = {executor.submit(_fit_position, *task): task for task in tasks}
             for future in as_completed(pending):

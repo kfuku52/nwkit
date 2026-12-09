@@ -12,7 +12,7 @@ from scipy.stats import beta
 
 from nwkit import __version__
 from nwkit.clade_index import CladeIndex
-from nwkit.gene_family_input import read_gene_family_rows, read_gene_family_table
+from nwkit.gene_family_input import open_gene_family_rows, read_gene_family_table
 from nwkit.output_transaction import output_transaction, validate_output_targets
 from nwkit.rooting_state import require_rooted
 from nwkit.util import (
@@ -47,41 +47,56 @@ from nwkit.wgd_count_model import (
 
 
 def read_counts(path, names, missing_values):
-    header, rows = read_gene_family_rows(path, ["family_id", *names])
-    if set(header) != {"family_id", *names}:
-        raise ValueError(
-            "Count columns must exactly match the species-tree tips plus family_id."
-        )
-    index_by_name = {name: index for index, name in enumerate(header)}
-    family_column = index_by_name["family_id"]
-    families = [row[family_column] for row in rows]
-    if any(not family for family in families) or len(set(families)) != len(families):
-        raise ValueError("family_id values must be nonempty and unique.")
-    columns = [(name, index_by_name[name]) for name in names]
     markers = (
         missing_values
         if isinstance(missing_values, set)
         else parse_table_missing_values(missing_values)
     )
-    counts = np.empty((len(rows), len(names)))
-    for i, row in enumerate(rows):
-        for j, (name, column) in enumerate(columns):
-            value = row[column]
-            if value.strip() in markers:
-                counts[i, j] = np.nan
-                continue
-            try:
-                number = float(value)
-            except ValueError as exc:
-                raise ValueError(
-                    f"{families[i]}/{name}: count must be a nonnegative integer or missing."
-                ) from exc
-            if not math.isfinite(number) or number < 0 or not number.is_integer():
-                raise ValueError(
-                    f"{families[i]}/{name}: count must be a nonnegative integer or missing."
-                )
-            counts[i, j] = number
-    return families, counts
+    families = []
+    seen: set[str] = set()
+    blocks = []
+
+    def convert(raw, family, name):
+        if raw.strip() in markers:
+            return np.nan
+        try:
+            number = float(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"{family}/{name}: count must be a nonnegative integer or missing."
+            ) from exc
+        if not math.isfinite(number) or number < 0 or not number.is_integer():
+            raise ValueError(
+                f"{family}/{name}: count must be a nonnegative integer or missing."
+            )
+        return number
+
+    with open_gene_family_rows(path, ["family_id", *names]) as (header, rows):
+        if set(header) != {"family_id", *names}:
+            raise ValueError(
+                "Count columns must exactly match the species-tree tips plus family_id."
+            )
+        index_by_name = {name: index for index, name in enumerate(header)}
+        family_column = index_by_name["family_id"]
+        columns = [(name, index_by_name[name]) for name in names]
+        size = max(1, 131072 // len(columns))
+        block = np.empty((size, len(columns)))
+        for i, row in enumerate(rows):
+            family = row[family_column]
+            if not family or family in seen:
+                raise ValueError("family_id values must be nonempty and unique.")
+            seen.add(family)
+            families.append(family)
+            for j, (name, column) in enumerate(columns):
+                block[i % size, j] = convert(row[column], family, name)
+            if i % size == size - 1:
+                blocks.append(block)
+                block = np.empty_like(block)
+    if not families:
+        raise ValueError(f"{path}: TSV needs at least one data row.")
+    if remainder := len(families) % size:
+        blocks.append(block[:remainder])
+    return families, blocks[0] if len(blocks) == 1 else np.concatenate(blocks)
 
 
 def _count_tree(tree):
@@ -337,6 +352,7 @@ def _validate_count_run(args, paths, adequacy_draws):
         raise ValueError(
             "--max-joint-events must be positive and values above 1 require --rate-model relaxed."
         )
+    _validate_relaxed_resources(args, max_joint_events)
     checkpoint_path = getattr(args, "bootstrap_checkpoint", None)
     if checkpoint_path is not None and not args.bootstrap:
         raise ValueError("--bootstrap-checkpoint requires positive --bootstrap.")
@@ -351,18 +367,54 @@ def _validate_count_run(args, paths, adequacy_draws):
     return workers, scan_workers, checkpoint_path, fit_path, background_only
 
 
+def _validate_relaxed_resources(args, max_joint_events):
+    memory = getattr(args, "memory_gb", 0)
+    batch = getattr(args, "family_batch_size", 0)
+    screened = getattr(args, "joint_search", "exhaustive") == "screened"
+    if not np.isfinite(memory) or memory < 0 or batch < 0:
+        raise ValueError(
+            "--memory-gb and --family-batch-size must be finite and nonnegative."
+        )
+    if (memory or batch) and args.rate_model != "relaxed":
+        raise ValueError(
+            "Relaxed fit memory and batching require --rate-model relaxed."
+        )
+    if getattr(args, "joint_screen_branches", 24) < 1 or (
+        screened and max_joint_events <= 1
+    ):
+        raise ValueError(
+            "Screened joint search requires joint fitting and a positive screen size."
+        )
+
+
 def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options):
     from concurrent.futures import ThreadPoolExecutor
 
     from nwkit.wgd_count_relaxed import (
         branch_model,
         fit_relaxed_background,
+        relaxed_resources,
         scan_relaxed,
     )
 
     options = options.copy()
     fractions = options.pop("fractions")
     multiplicity = options.pop("multiplicity")
+    workers, batch, kernel_cache = relaxed_resources(
+        model,
+        options["max_states"],
+        args.scan_workers,
+        getattr(args, "memory_gb", 0),
+        getattr(args, "family_batch_size", 0),
+    )
+    options["family_batch_size"] = batch
+    options["kernel_cache_bytes"] = kernel_cache
+    if workers != args.scan_workers or batch < len(model.counts):
+        print(
+            f"WGM count: {workers} fit workers, up to {batch} families per block",
+            file=sys.stderr,
+            flush=True,
+        )
     branch_rates, _ = branch_model(model)
     context = (
         open_observed_checkpoint(fit_path, args, input_identity)
@@ -385,7 +437,7 @@ def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options
                     observed.save(observed.background, relaxed_progress=progress)
 
             # Two independent starts precede the per-category rate fit.
-            background_workers = min(args.scan_workers, max(2, len(model.rate_scales)))
+            background_workers = min(workers, max(2, len(model.rate_scales)))
             with (
                 ThreadPoolExecutor(max_workers=background_workers)
                 if background_workers > 1
@@ -413,7 +465,7 @@ def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options
                 model,
                 background,
                 selected,
-                args.scan_workers,
+                workers,
                 observed,
                 fractions=fractions,
                 multiplicity=multiplicity,
@@ -431,10 +483,17 @@ def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options
             joint = select_joint(
                 model,
                 result,
-                args.scan_workers,
+                workers,
                 args.max_joint_events,
                 options,
                 checkpoint=observed,
+                screen_branches=(
+                    getattr(args, "joint_screen_branches", 24)
+                    if getattr(args, "joint_search", "exhaustive") == "screened"
+                    else None
+                ),
+                incremental=bool(getattr(args, "memory_gb", 0))
+                or len(model.children) > 128,
                 verify_inputs=lambda: _verify_fit_inputs(args, input_identity),
             )
     shape = background.relaxed["family_gamma_shape"]
@@ -768,6 +827,12 @@ def wgd_count_main(args):
                 for event in joint.events
             ],
         }
+        if getattr(args, "joint_search", "exhaustive") == "screened":
+            metadata["joint_selection"]["search"] = "screened"
+            metadata["joint_selection"]["screen_branches"] = args.joint_screen_branches
+            metadata["limitations"].append(
+                "Screened rounds can accept an addition before refitting all positions."
+            )
         metadata["limitations"][1] = (
             "Joint pulse selection is a stepwise search. Accepted branch positions stay fixed during "
             "subsequent fits. Allopolyploid donor trees and gene-tree-node attribution are not inferred."

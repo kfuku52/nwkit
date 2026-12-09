@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -8,7 +9,11 @@ from nwkit.cli import main
 from nwkit.util import read_tree
 from nwkit.wgd_count import _count_tree
 from nwkit.wgd_count_model import CountLikelihood, MultiplicationEvent
-from nwkit.wgd_count_relaxed import RelaxedObjective, branch_model
+from nwkit.wgd_count_relaxed import (
+    BatchedRelaxedObjective,
+    RelaxedObjective,
+    branch_model,
+)
 
 
 @pytest.mark.parametrize("retentions", [[0.2, 0.35], [0, 1]])
@@ -48,8 +53,47 @@ def test_joint_scores_match_independent_stencils(tmp_path, retentions):
     np.testing.assert_allclose(score, numerical_score, atol=2e-8)
     assert tuple(model._fixed_by_node) == (design.tip_nodes[3],)
 
+    blocked = BatchedRelaxedObjective(
+        model,
+        groups,
+        np.array([[-1.5, -1.8]]),
+        np.eye(2),
+        32,
+        False,
+        None,
+        joint_events=pulses,
+        batch_size=2,
+    )
+    with ThreadPoolExecutor(2) as executor:
+        blocked.executor = executor
+        for batched, full in zip(blocked(point), objective(point), strict=True):
+            np.testing.assert_allclose(batched, full, rtol=0, atol=2e-12)
+        numerical = blocked.confirmation_sum(point, 2e-5)
+    blocked.executor = None
+    np.testing.assert_allclose(
+        blocked.fisher_diagonal(), objective.fisher_diagonal(), atol=1e-12
+    )
+    np.testing.assert_allclose(
+        blocked.fisher_matrix(point, len(point)),
+        objective.fisher_matrix(point, len(point)),
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        numerical,
+        objective.confirmation_sum(point, 2e-5),
+        atol=1e-9,
+    )
+    np.testing.assert_allclose(
+        blocked.conditional_and_error(point, 0 in retentions),
+        objective.conditional_and_error(point, 0 in retentions),
+        atol=1e-12,
+    )
 
-def test_joint_scan_retains_two_distinct_pulses(tmp_path):
+
+def test_joint_scan_retains_two_distinct_pulses(tmp_path, monkeypatch):
+    from nwkit import wgd_count_workers
+
+    monkeypatch.setattr(wgd_count_workers, "_SHARE_THRESHOLD", 1)
     tree = tmp_path / "tree.nwk"
     tree.write_text("(((A:0.1,B:0.1):0.1,E:0.2):0.1,((C:0.1,D:0.1):0.1,F:0.2):0.1);\n")
     counts = tmp_path / "counts.tsv"
@@ -103,7 +147,8 @@ def test_joint_scan_retains_two_distinct_pulses(tmp_path):
     ]
     main(args)
     original = pd.read_csv(table, sep="\t")
-    old = json.loads(checkpoint.read_text())["data"]
+    old_checkpoint = checkpoint.read_bytes()
+    old = json.loads(old_checkpoint)["data"]
     joint_args = [*args, "--max-joint-events", "2", "--scan-workers", "2"]
     main(joint_args)
     saved = json.loads(checkpoint.read_text())["data"]
@@ -121,6 +166,42 @@ def test_joint_scan_retains_two_distinct_pulses(tmp_path):
     assert all(selected.joint_removal_delta_marginal_aic > 0)
     assert joint["fit"]["num_parameters"] == 10
     assert all(0.75 < x < 0.99 for x in selected.joint_retention)
+
+    screen_checkpoint = tmp_path / "screen.json"
+    screen_checkpoint.write_bytes(old_checkpoint)
+    screened = [
+        *joint_args,
+        "--fit-checkpoint",
+        str(screen_checkpoint),
+        "--family-batch-size",
+        "128",
+        "--memory-gb",
+        "4",
+        "--joint-search",
+        "screened",
+        "--joint-screen-branches",
+        "1",
+    ]
+    main(screened)
+    import sqlite3
+    from contextlib import closing
+
+    progress = screen_checkpoint.with_suffix(".json.joint.sqlite3")
+    with closing(sqlite3.connect(progress)) as db:
+        assert db.execute("SELECT COUNT(*) FROM trials").fetchone()[0] > 0
+    fitted = json.loads(model.read_text())["joint_selection"]
+    assert fitted["search"] == "screened"
+    assert [event["branch_id"] for event in fitted["events"]] == [
+        event["branch_id"] for event in joint["events"]
+    ]
+    np.testing.assert_allclose(
+        [event["retention"] for event in fitted["events"]],
+        [event["retention"] for event in joint["events"]],
+        atol=5e-5,
+    )
+    outputs = table.read_bytes(), model.read_bytes()
+    main(screened)
+    assert (table.read_bytes(), model.read_bytes()) == outputs
 
 
 def test_joint_selection_reconsiders_early_pulse(monkeypatch):
