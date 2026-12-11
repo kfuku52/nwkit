@@ -90,6 +90,101 @@ def test_joint_scores_match_independent_stencils(tmp_path, retentions):
     )
 
 
+@pytest.mark.parametrize(
+    "retentions,root,bound",
+    [
+        ([0.2, 0.35], 0.09, 32),
+        ([0, 1], 0.0, 32),
+        ([0.2, 0.35], 0.09, 256),
+        ([0, 1], 0.0, 256),
+    ],
+)
+def test_edge_confirmation_matches_repeated_full_pruning(
+    tmp_path, retentions, root, bound
+):
+    tree = tmp_path / "tree.nwk"
+    tree.write_text("(((A:0.4,B:0.3):0.5,C:0.7):0.8,(D:0.5,E:0.4):0.3);\n")
+    design, _, _ = _count_tree(read_tree(str(tree), "auto", True, rooted="auto"))
+    counts = np.array(
+        [
+            [1, 2, 1, 0, 1],
+            [0, 0, 3, 1, 2],
+            [np.nan, np.nan, 2, 2, 3],
+            [1, 2, 1, 2, 1],
+        ]
+    )
+    model, groups = branch_model(
+        CountLikelihood(
+            design,
+            counts,
+            detection=np.array([1.0, 0.8, 1.0, 0.9, 1.0]),
+            rate_scales=np.array([0.5, 1.5]),
+            copy_number_cap=3,
+            copy_number_cap_mode="censored",
+            ascertainment="root-clades",
+        )
+    )
+    pulses = (
+        MultiplicationEvent(1, 0.2, 0.25),
+        MultiplicationEvent(design.tip_nodes[1], 0.35, 0.75),
+    )
+    objective = RelaxedObjective(
+        model,
+        groups,
+        np.array([[-1.5, -1.8]]),
+        np.eye(2),
+        bound,
+        False,
+        None,
+        joint_events=pulses,
+    )
+    point = np.r_[np.tile([-1.5, -1.8], len(groups)), root, retentions]
+    step = 2e-5
+    expected = objective.numerical_score(point, step)[1]
+    actual = objective.confirm_score(point, step)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(objective.score(point)[1], expected, atol=1e-7)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_joint_doubling_reuses_only_ordinary_lower_bound(tmp_path, monkeypatch, split):
+    path = tmp_path / "tree.nwk"
+    path.write_text("((A:0.4,B:0.3):0.5,C:0.7);\n")
+    design, _, _ = _count_tree(read_tree(str(path), "auto", True, rooted="auto"))
+    model, groups = branch_model(
+        CountLikelihood(design, np.array([[1, 1, 2], [1, 2, 1]]))
+    )
+    pulse = MultiplicationEvent(1, 0.0 if split else 0.2, 0.5)
+    objective = RelaxedObjective(
+        model,
+        groups,
+        np.array([[-1.5, -1.8]]),
+        np.eye(2),
+        16,
+        False,
+        None,
+        joint_events=(pulse,),
+    )
+    point = np.r_[np.tile([-1.5, -1.8], len(groups)), 0.09, pulse.retention]
+    rates, mean, event = objective.unpack(point)
+    expected = (
+        objective.model.log_likelihood(rates, mean, 16, event),
+        objective.model.convergence(rates, mean, 16, event, split_zero_events=split),
+    )
+    evaluate = objective.model.family_log_likelihoods
+    calls = []
+
+    def traced(rates, mean, bound, event, **kwargs):
+        calls.append((bound, kwargs.get("_split_zero_event", False)))
+        return evaluate(rates, mean, bound, event, **kwargs)
+
+    monkeypatch.setattr(objective.model, "family_log_likelihoods", traced)
+    assert objective.conditional_and_error(point, split) == expected
+    assert calls == [(16, False), (32, False)] + (
+        [(16, True), (32, True)] if split else []
+    )
+
+
 def test_joint_scan_retains_two_distinct_pulses(tmp_path, monkeypatch):
     from nwkit import wgd_count_workers
 

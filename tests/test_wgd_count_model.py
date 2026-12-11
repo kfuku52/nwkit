@@ -59,18 +59,32 @@ def test_log_probability_sum_retains_tiny_terms_ties_and_impossible_rows(axis):
     "retention,split_zero,expected_calls",
     [(0.0, False, 0), (0.0, True, 1), (0.4, False, 1), (1.0, False, 1)],
 )
+@pytest.mark.parametrize("full_width", [False, True])
 def test_likelihood_reuses_the_same_event_matrix_across_rate_scales(
-    monkeypatch, retention, split_zero, expected_calls
+    monkeypatch, retention, split_zero, expected_calls, full_width
 ):
     model = CountLikelihood(tree(), [[1, 2], [1, np.nan]], rate_scales=[0.25, 1, 2])
     event = MultiplicationEvent(1, retention, 0.5, 3)
     rates, root, bound = [[0.12, 0.2]], 1.2, 8
     prior = root_probabilities(root, bound)
     emissions = model._emissions(bound)
+    # Test reuse bit-for-bit at each width. Changing the matrix width can
+    # change the summation order of a convolution or matrix multiplication.
+    tip_bounds = {1: 1, 2: 2}
+    if full_width:
+        model._full_tip_maxima = {1: bound, 2: bound}
+        tip_bounds = {}
     observed = [
         model._prune(
             emissions,
-            model.transitions(rates, scale, bound, event, _split_zero_event=split_zero),
+            model.transitions(
+                rates,
+                scale,
+                bound,
+                event,
+                _split_zero_event=split_zero,
+                _tip_bounds=tip_bounds,
+            ),
             prior,
         )
         for scale in model.rate_scales

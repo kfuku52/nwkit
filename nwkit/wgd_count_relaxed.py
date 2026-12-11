@@ -3,6 +3,7 @@
 import sys
 from concurrent.futures import as_completed
 from dataclasses import asdict, replace
+from functools import partial
 from itertools import islice
 from time import monotonic
 from typing import Any
@@ -27,10 +28,11 @@ from nwkit.wgd_count_model import (
     CountLikelihood,
     MultiplicationEvent,
     _logsum_probabilities,
+    _root_support,
     rate_categories,
     root_probabilities,
 )
-from nwkit.wgd_count_score import outside_scores
+from nwkit.wgd_count_score import edge_contexts, outside_scores
 from nwkit.wgd_count_selection_score import selection_scores
 from nwkit.wgd_count_workers import relaxed_pool
 
@@ -174,6 +176,12 @@ class RelaxedObjective:
             _changed_branch=changed_branch,
         )
 
+    def _root_likelihood(self, point, messages):
+        rates, root, event = self.unpack(point)
+        return self.model.family_log_likelihoods(
+            rates, root, self.bound, event, _root_messages=messages
+        )
+
     def numerical_score(self, point, step=1e-5):
         cache: list = []
         reference = self.likelihood(point, cache)
@@ -227,8 +235,13 @@ class RelaxedObjective:
             event,
             self.variable_nodes,
         )
-        scores[rare] = np.nan
-        return observed, selection, scores
+        inside, scales, _ = cache[0][1]
+        root_message = (
+            (inside[0], scales[0])
+            if self.bound + 1 >= _WIDE_PRUNING_MIN_STATES
+            else None
+        )
+        return observed, selection, scores, rare, root_message
 
     def _numerical_for_rows(self, point, rows, step):
         source = self.model
@@ -260,7 +273,120 @@ class RelaxedObjective:
         objective.bounds = self.bounds
         return objective.numerical_score(point, step=step)
 
+    def _edge_confirmation(self, point, step):
+        """Evaluate actual finite differences with one outside pass per category.
+
+        Only a single edge changes for a log rate or a retention. The ratio of
+        its two contractions cancels every normalization above and below it.
+        Only the root prior changes for the root-mean coordinate.
+        """
+        axes: dict[int, list[int]] = {}
+        offsets = []
+        for axis, (lower, upper) in enumerate(self.bounds):
+            node = self._coordinate_branch(axis)
+            if node is not None:
+                axes.setdefault(node, []).append(axis)
+            if lower <= point[axis] - step and point[axis] + step <= upper:
+                offsets.append((-step, step))
+            else:
+                signed = step if point[axis] - lower < upper - point[axis] else -step
+                offsets.append((signed, 2 * signed))
+
+        # Mix category probabilities only after the edge replacement. Accumulate
+        # in log space so that only one category's pruning cache is live.
+        count = len(self.model.counts)
+        observed = np.full((len(point), 2, count), -np.inf)
+        reference = np.full(count, -np.inf)
+        root_messages = []
+        unstable = np.zeros(count, dtype=bool)
+        minimum = np.sqrt(np.finfo(float).tiny)
+        for category, scale in zip(
+            self.category_models, self.model.rate_scales, strict=True
+        ):
+            rates, root, event = self.unpack(point)
+            category.rate_scales = np.array([scale])
+            cache: list = []
+            logs: list = []
+            category.family_log_likelihoods(
+                rates, root, self.bound, event, _cache=cache, _category_logs=logs
+            )
+            center = logs[0][0]
+            reference = np.logaddexp(reference, center)
+            matrices = cache[0][0]
+            prior = root_probabilities(root, self.bound)
+            inside, scales, _ = cache[0][1]
+            root_messages.append((inside[0], scales[0]))
+            del inside, scales
+            for edge in edge_contexts(category, prior, cache[0]):
+                node, missing, denominator = edge.node, edge.missing, edge.denominator
+                if node not in axes:
+                    continue
+                width = matrices[node].shape[1]
+                tips = {node: width - 1} if width <= self.bound else {}
+                for axis in axes[node]:
+                    for side, offset in enumerate(offsets[axis]):
+                        trial = point.copy()
+                        trial[axis] += offset
+                        changed, _, pulse = self.unpack(trial)
+                        kernel = category.transitions(
+                            changed,
+                            scale,
+                            self.bound,
+                            pulse,
+                            _tip_bounds=tips,
+                            _reuse_matrices=matrices,
+                            _changed_branch=node,
+                        )[node]
+                        numerator = edge.contract(kernel)
+                        with np.errstate(divide="ignore", invalid="ignore"):
+                            ratio = numerator / denominator
+                        unsafe = (denominator < minimum) | (numerator < minimum)
+                        if missing is not None:
+                            ratio[missing] = 1.0
+                            unsafe[missing] = False
+                        unstable |= unsafe
+                        with np.errstate(divide="ignore", invalid="ignore"):
+                            values = center + np.log(ratio)
+                            np.logaddexp(
+                                observed[axis, side], values, out=observed[axis, side]
+                            )
+            del cache
+
+        scores = np.empty((count, len(point)))
+        pattern = self.model.pattern_index
+        log_categories = np.log(self.categories)
+        full = reference - log_categories - self._selection(point)[pattern]
+        for axis, (first, second) in enumerate(offsets):
+            for side, offset in enumerate((first, second)):
+                trial = point.copy()
+                trial[axis] += offset
+                if self._coordinate_branch(axis) is None:
+                    observed[axis, side] = self._root_likelihood(
+                        trial, (_root_support(prior), root_messages)
+                    )
+                else:
+                    observed[axis, side] -= (
+                        log_categories + self._selection(trial)[pattern]
+                    )
+            left_log, right_log = observed[axis]
+            if first == -second:
+                scores[:, axis] = (right_log - left_log) / (2 * step)
+            else:
+                scores[:, axis] = (4 * (left_log - full) - (right_log - full)) / (
+                    2 * first
+                )
+        self.unpack(point)
+        # If even the mixture has very small mass, numerical underflow
+        # on either side of an edge could affect the ratio. Recompute those
+        # families with the independent, log-aware path to the root.
+        unstable |= (reference < np.log(minimum)) | ~np.all(np.isfinite(scores), axis=1)
+        if np.any(unstable):
+            scores[unstable] = self._numerical_for_rows(point, unstable, step)[1]
+        return scores
+
     def confirm_score(self, point, step):
+        if self.joint_events and not self.estimate_shape and len(self.active) >= 8:
+            return self._edge_confirmation(point, step)
         if self.executor is None or len(self.model.counts) <= self.categories:
             return self.numerical_score(point, step)[1]
         chunks = np.array_split(np.arange(len(self.model.counts)), self.categories)
@@ -342,6 +468,15 @@ class RelaxedObjective:
         observed = np.stack([row[0] for row in rows])
         mixed = _logsum_probabilities(observed, axis=0)
         weights = np.exp(observed - mixed)
+        # A category can need log-space pruning yet have virtually no mass
+        # in the mixture. Keep its weighted score when finite and smaller
+        # than roundoff even after the outside pass's worst allowed division.
+        # Nonfinite contractions still trigger full numerical differentiation.
+        for weight, (_, _, category_score, rare, _) in zip(weights, rows, strict=True):
+            uncertain = rare[
+                weight[rare] >= np.sqrt(np.finfo(float).tiny) * np.finfo(float).eps
+            ]
+            category_score[uncertain] = np.nan
         selection = _logsum_probabilities(np.stack([row[1] for row in rows]), axis=0)
         pattern = self.model.pattern_index
         reference = mixed - selection[pattern]
@@ -385,7 +520,11 @@ class RelaxedObjective:
                         observed_scores[:, axis] - selection_gradient[pattern, axis]
                     )
                 continue
-            evaluate = self.likelihood if numerical_root else self._selection
+            evaluate = self._selection
+            if numerical_root:
+                support = _root_support(root_probabilities(root, self.bound))
+                messages = (support, [row[4] for row in rows])
+                evaluate = partial(self._root_likelihood, messages=messages)
             center = reference if numerical_root else reference_selection
             step = 1e-5
             left, right = point.copy(), point.copy()
@@ -435,12 +574,11 @@ class RelaxedObjective:
 
     def conditional_and_error(self, point, split_zero):
         rates, root, event = self.unpack(point)
-        return (
-            self.model.log_likelihood(rates, root, self.bound, event),
-            self.model.convergence(
-                rates, root, self.bound, event, split_zero_events=split_zero
-            ),
+        lower = self.model.family_log_likelihoods(rates, root, self.bound, event)
+        error = self.model.convergence(
+            rates, root, self.bound, event, split_zero_events=split_zero, _lower=lower
         )
+        return float(lower.sum()), error
 
     def _penalty(self, point):
         deviations = point[: self.width].reshape(-1, 2) - self.means[self.groups]

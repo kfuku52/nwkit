@@ -1,11 +1,16 @@
 """Edge scores from inside and outside probabilities for the count model."""
 
+from typing import NamedTuple
+
 import numpy as np
 from scipy.signal import lfilter
 
 from nwkit.wgd_count_model import (
+    _PRUNING_DOWNSCALE,
+    _PRUNING_UPSCALE,
     _WIDE_PRUNING_MIN_STATES,
     _birth_death_probabilities,
+    _root_support,
     multiplication_transition,
 )
 
@@ -126,10 +131,117 @@ def _normalize(rows):
     return np.divide(rows, scale, out=rows, where=scale > 0)
 
 
-def outside_scores(model, rates, scale, bound, prior, cache, event, variable_nodes=()):
-    """Return per-family derivatives of the unconditioned category log likelihood."""
+def _message_product(messages, matrix, *, disposable=False):
+    """Use the same binary scaling as pruning for long probability tails."""
+    if messages.shape[1] < _WIDE_PRUNING_MIN_STATES:
+        return messages @ matrix
+    scaled = np.multiply(
+        messages, _PRUNING_UPSCALE, out=messages if disposable else None
+    )
+    result = scaled @ (matrix * _PRUNING_UPSCALE)
+    result *= _PRUNING_DOWNSCALE
+    return result
+
+
+class _EdgeContext(NamedTuple):
+    """Messages and scratch space valid until the next edge is requested."""
+
+    node: int
+    support: slice
+    cavity: np.ndarray
+    descendants: np.ndarray
+    rows: np.ndarray
+    missing: np.ndarray | None
+    denominator: np.ndarray
+    scratch: np.ndarray
+
+    def contract(self, kernel):
+        """Replace this edge, using one product per distinct child profile."""
+        kernel = kernel[self.support]
+        if self.descendants.ndim == 1:
+            values, rows = kernel.T, self.descendants[self.rows]
+        else:
+            values, rows = _message_product(self.descendants, kernel.T), self.rows
+        np.take(values, rows, axis=0, out=self.scratch, mode="clip")
+        return np.einsum("ij,ij->i", self.cavity, self.scratch)
+
+
+def edge_contexts(model, prior, cache):
+    """Yield the two sides of each edge without differentiating its kernel."""
     matrices, (inside, _, edge_parts) = cache[:2]
     _, profiles, root_profiles = model._observation_profiles()
+    # Use the same root support as probability pruning. Very small or
+    # nonfinite contractions require the independent numerical score path.
+    root_states = _root_support(prior)
+    outside = {
+        0: np.broadcast_to(
+            prior[root_states], (len(root_profiles), len(prior[root_states]))
+        )
+    }
+    # All gathers use internal profile indices. Reuse two contiguous buffers
+    # instead of allocating a full family-by-state matrix for every term.
+    # The root may have fewer columns, so reshape a prefix of the storage.
+    storage = np.empty((2, len(root_profiles) * len(prior)))
+    family_profiles = {0: root_profiles}
+    for parent, siblings in enumerate(model.children):
+        if not siblings:
+            continue
+        parent_outside = outside.pop(parent)
+        rows = family_profiles.pop(parent)
+        cavity, scratch = storage[:, : parent_outside.size].reshape(
+            2, *parent_outside.shape
+        )
+        for node in siblings:
+            child_rows = profiles[node][rows]
+            missing = (
+                model.subtree_missing[node]
+                if model._subtree_has_missing[node]
+                else None
+            )
+            # At a binary split the sibling's rows can be gathered straight
+            # into the cavity. Further siblings use a separate workspace.
+            product = parent_outside
+            for sibling in siblings:
+                if sibling == node:
+                    continue
+                target = cavity if product is parent_outside else scratch
+                np.take(edge_parts[sibling], rows, axis=0, out=target, mode="clip")
+                if model._subtree_has_missing[sibling]:
+                    target[model.subtree_missing[sibling]] = 1.0
+                np.multiply(product, target, out=cavity)
+                product = _normalize(cavity)
+            if len(siblings) == 1:
+                np.copyto(cavity, parent_outside)
+            descendants = inside[node]
+            matrix = matrices[node]
+            support = slice(None) if parent else root_states
+            np.take(edge_parts[node], rows, axis=0, out=scratch, mode="clip")
+            denominator = np.einsum("ij,ij->i", cavity, scratch)
+            yield _EdgeContext(
+                node,
+                support,
+                cavity,
+                descendants,
+                child_rows,
+                missing,
+                denominator,
+                scratch,
+            )
+            if model.children[node]:
+                outside[node] = _normalize(
+                    _message_product(
+                        cavity,
+                        matrix if parent else matrix[root_states],
+                        disposable=True,
+                    )
+                )
+                family_profiles[node] = child_rows
+
+
+def outside_scores(model, rates, scale, bound, prior, cache, event, variable_nodes=()):
+    """Return per-family derivatives of the unconditioned category log likelihood."""
+    matrices, (inside, _, _) = cache[:2]
+    _, _, root_profiles = model._observation_profiles()
     retention_start = 2 * model.num_groups + 1
     if event is not None:
         variable_nodes = (event.node,)
@@ -137,18 +249,6 @@ def outside_scores(model, rates, scale, bound, prior, cache, event, variable_nod
         node: retention_start + i for i, node in enumerate(variable_nodes)
     }
     scores = np.zeros((len(root_profiles), retention_start + len(retention_axes)))
-    # Use the same root support as probability pruning. Very small or
-    # nonfinite contractions require the independent numerical score path.
-    if len(prior) >= _WIDE_PRUNING_MIN_STATES:
-        support = np.flatnonzero(prior)
-        root_states = slice(support[0], support[-1] + 1)
-    else:
-        root_states = slice(None)
-    outside = {
-        0: np.broadcast_to(
-            prior[root_states], (len(root_profiles), len(prior[root_states]))
-        )
-    }
     # d p_n / d log(root mean) = -p_n + (n-1) p_(n-1) / root mean.
     # At mean 1, state 2 has zero probability but a nonzero derivative.
     # Wide probability pruning omits zero-mass root states, so the caller
@@ -160,67 +260,32 @@ def outside_scores(model, rates, scale, bound, prior, cache, event, variable_nod
             scores[:, 2 * model.num_groups] = (
                 (inside[0] @ root_derivative) / (inside[0] @ prior)
             )[root_profiles]
-    family_profiles = {0: root_profiles}
     minimum = np.sqrt(np.finfo(float).tiny)
     unstable = np.zeros(len(root_profiles), dtype=bool)
-    for parent, siblings in enumerate(model.children):
-        if not siblings:
+    for edge in edge_contexts(model, prior, cache):
+        node, missing, denominator = edge.node, edge.missing, edge.denominator
+        if not model.tree.lengths[node] and node not in retention_axes:
             continue
-        parent_outside = outside.pop(parent)
-        rows = family_profiles.pop(parent)
-        for node in siblings:
-            child_rows = profiles[node][rows]
-            missing = (
-                model.subtree_missing[node]
-                if model._subtree_has_missing[node]
-                else None
-            )
-            cavity = parent_outside.copy()
-            for sibling in siblings:
-                if sibling != node:
-                    contribution = edge_parts[sibling][rows]
-                    if model._subtree_has_missing[sibling]:
-                        contribution[model.subtree_missing[sibling]] = 1.0
-                    cavity *= contribution
-                    _normalize(cavity)
-            descendants = inside[node]
-            matrix = matrices[node]
-            if model.tree.lengths[node] or node in retention_axes:
-                derivative = _edge_derivatives(
-                    model,
-                    rates,
-                    scale,
-                    bound,
-                    node,
-                    matrix,
-                    event,
-                    node in retention_axes,
-                )
-                if not parent:
-                    derivative = derivative[:, root_states, :]
-                denominator = np.einsum("ij,ij->i", cavity, edge_parts[node][rows])
-                present = (
-                    np.ones(len(rows), dtype=bool) if missing is None else ~missing
-                )
-                unstable |= present & (denominator < minimum)
-                present &= denominator >= minimum
-                columns = [
-                    2 * model.branch_groups[node],
-                    2 * model.branch_groups[node] + 1,
-                ]
-                if node in retention_axes:
-                    columns.append(retention_axes[node])
-                for axis, kernel in zip(columns, derivative, strict=True):
-                    if descendants.ndim == 1:
-                        products = kernel.T[descendants[child_rows]]
-                    else:
-                        products = (descendants @ kernel.T)[child_rows]
-                    numerator = np.einsum("ij,ij->i", cavity, products)
-                    scores[present, axis] += numerator[present] / denominator[present]
-            if model.children[node]:
-                outside[node] = _normalize(
-                    cavity @ (matrix if parent else matrix[root_states])
-                )
-                family_profiles[node] = child_rows
+        derivative = _edge_derivatives(
+            model,
+            rates,
+            scale,
+            bound,
+            node,
+            matrices[node],
+            event,
+            node in retention_axes,
+        )
+        present = (
+            np.ones(len(root_profiles), dtype=bool) if missing is None else ~missing
+        )
+        unstable |= present & (denominator < minimum)
+        present &= denominator >= minimum
+        columns = [2 * model.branch_groups[node], 2 * model.branch_groups[node] + 1]
+        if node in retention_axes:
+            columns.append(retention_axes[node])
+        for axis, kernel in zip(columns, derivative, strict=True):
+            numerator = edge.contract(kernel)
+            scores[present, axis] += numerator[present] / denominator[present]
     scores[unstable] = np.nan
     return scores

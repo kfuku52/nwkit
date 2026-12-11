@@ -4,6 +4,13 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.22] - 2026-12-12
+
+- Speed up relaxed WGD fits by reusing branch messages and work buffers
+  for gradients and independent finite differences in joint pulse searches.
+- Reuse the ordinary likelihood during state doubling and cached subtrees for
+  root-mean perturbations when the represented root states stay the same.
+
 ## [0.47.21] - 2026-12-08
 
 - Batch relaxed WGD likelihood and score calculations, share large count inputs

@@ -519,6 +519,14 @@ def root_probabilities(mean: float, max_count: int) -> np.ndarray:
     return result
 
 
+def _root_support(prior):
+    """Omit exact zeros in wide probability pruning, never in log pruning."""
+    if len(prior) < _WIDE_PRUNING_MIN_STATES:
+        return slice(None)
+    support = np.flatnonzero(prior)
+    return slice(support[0], support[-1] + 1)
+
+
 def _union_survival(probabilities):
     result = np.zeros(probabilities.shape[0])
     for probability in probabilities.T:
@@ -1144,12 +1152,7 @@ class CountLikelihood:
                 child = self.tree.parents[child]
                 path.append(child)
             nodes = path
-        root_states = slice(None)
-        if len(prior) >= _WIDE_PRUNING_MIN_STATES:
-            support = np.flatnonzero(prior)
-            # These states already have exactly zero mass in this arithmetic.
-            # Rare-family log pruning still uses the full positive prior.
-            root_states = slice(support[0], support[-1] + 1)
+        root_states = _root_support(prior)
         root_prior = prior[root_states]
         with np.errstate(divide="ignore"):
             for node in nodes:
@@ -1187,7 +1190,13 @@ class CountLikelihood:
                                 contracted = child_values @ matrix.T
                             contribution = contracted[profiles]
                         if save:
-                            edge_parts[child] = contribution.copy()
+                            # Only the first factor becomes the mutable parent
+                            # product. Other complete messages stay read-only.
+                            edge_parts[child] = (
+                                contribution.copy()
+                                if value is None or self._subtree_has_missing[child]
+                                else contribution
+                            )
                     # An entirely missing subtree integrates to one over the
                     # unbounded process, including states past the bound.
                     missing = None
@@ -1632,6 +1641,24 @@ class CountLikelihood:
             cache.extend((rare, messages, matrices))
         return logs
 
+    def _bounded_emissions(self, max_count):
+        emissions = self._emissions(max_count)
+        # With perfect detection a leaf message selects only the observed
+        # columns. Keep all ancestral and pulse states at the original bound.
+        tip_bounds = {
+            node: count
+            for node, values in emissions.items()
+            if values.ndim == 1 and (count := int(values.max())) < max_count
+        }
+        tip_maxima = getattr(self, "_full_tip_maxima", None)
+        if tip_maxima is not None:
+            tip_bounds = {
+                node: value
+                for node, value in tip_maxima.items()
+                if emissions[node].ndim == 1 and value < max_count
+            }
+        return emissions, tip_bounds
+
     def family_log_likelihoods(
         self,
         rates,
@@ -1644,6 +1671,7 @@ class CountLikelihood:
         _changed_branch=None,
         _category_logs=None,
         _transition_sets=None,
+        _root_messages=None,
     ):
         batch = getattr(self, "_family_batch_size", 0)
         if (
@@ -1651,6 +1679,7 @@ class CountLikelihood:
             and len(self.counts) > batch
             and _cache is None
             and _category_logs is None
+            and _root_messages is None
         ):
             return np.concatenate(
                 [
@@ -1669,31 +1698,27 @@ class CountLikelihood:
         if max_count < np.nanmax(self.counts):
             raise ValueError("Maximum state count is below an observed count.")
         prior = root_probabilities(root_mean, max_count)
-        if _changed_branch is not None:
+        if _root_messages is not None:
+            # A different root mean can change the represented state range.
+            # Only reuse normalized subtrees with the same state support.
+            support, messages = _root_messages
+            if support != _root_support(prior):
+                _root_messages = None
+        if _root_messages is not None:
+            root_prior = prior[support]
+            root_profiles = self._observation_profiles()[2]
+        elif _changed_branch is not None:
             emissions = {}
             width = _cache[0][0][_changed_branch].shape[1]
             tip_bounds = {_changed_branch: width - 1} if width <= max_count else {}
         else:
-            emissions = self._emissions(max_count)
-            # With perfect detection a leaf message selects only the observed
-            # columns. Keep all ancestral and pulse states at the original bound.
-            tip_bounds = {
-                node: count
-                for node, values in emissions.items()
-                if values.ndim == 1 and (count := int(values.max())) < max_count
-            }
-            tip_maxima = getattr(self, "_full_tip_maxima", None)
-            if tip_maxima is not None:
-                tip_bounds = {
-                    node: value
-                    for node, value in tip_maxima.items()
-                    if emissions[node].ndim == 1 and value < max_count
-                }
+            emissions, tip_bounds = self._bounded_emissions(max_count)
         pulse = None
         if (
             event is not None
             and (event.retention != 0 or _split_zero_event)
             and not _transition_sets
+            and _root_messages is None
         ):
             # The event matrix only depends on retention and multiplicity, not
             # on the background branch rates or the family's rate category.
@@ -1703,34 +1728,41 @@ class CountLikelihood:
         observed_logs, selection_logs = [], []
         for category, scale in enumerate(self.rate_scales):
             reuse = _cache[category] if _changed_branch is not None else None
-            if _transition_sets is not None and category in _transition_sets:
-                transitions = _transition_sets[category]
+            if _root_messages is not None:
+                inside, scales = messages[category]
+                with np.errstate(divide="ignore"):
+                    logs = (np.log(inside @ root_prior) + scales)[root_profiles]
             else:
-                transitions = self.transitions(
-                    rates,
-                    scale,
-                    max_count,
-                    event,
-                    _split_zero_event=_split_zero_event,
-                    _kernel=self._cached_transition,
-                    _pulse=pulse,
-                    _tip_bounds=tip_bounds,
-                    _reuse_matrices=reuse[0] if reuse is not None else None,
-                    _changed_branch=_changed_branch,
-                )
-                if _transition_sets is not None:
-                    _transition_sets[category] = transitions
-            if _cache is not None and reuse is None:
-                logs, pruning = self._prune(emissions, transitions, prior, save=True)
-                _cache.append((transitions, pruning, []))
-            else:
-                logs = self._prune(
-                    emissions,
-                    transitions,
-                    prior,
-                    reuse=reuse[1] if reuse is not None else None,
-                    changed=_changed_branch,
-                )
+                if _transition_sets is not None and category in _transition_sets:
+                    transitions = _transition_sets[category]
+                else:
+                    transitions = self.transitions(
+                        rates,
+                        scale,
+                        max_count,
+                        event,
+                        _split_zero_event=_split_zero_event,
+                        _kernel=self._cached_transition,
+                        _pulse=pulse,
+                        _tip_bounds=tip_bounds,
+                        _reuse_matrices=reuse[0] if reuse is not None else None,
+                        _changed_branch=_changed_branch,
+                    )
+                    if _transition_sets is not None:
+                        _transition_sets[category] = transitions
+                if _cache is not None and reuse is None:
+                    logs, pruning = self._prune(
+                        emissions, transitions, prior, save=True
+                    )
+                    _cache.append((transitions, pruning, []))
+                else:
+                    logs = self._prune(
+                        emissions,
+                        transitions,
+                        prior,
+                        reuse=reuse[1] if reuse is not None else None,
+                        changed=_changed_branch,
+                    )
             # Scaling cannot recover a transition or latent-state contribution
             # that underflowed before normalization. Evaluate rare families in
             # the log semiring, with the same state bound and probability law.
@@ -1785,7 +1817,14 @@ class CountLikelihood:
         )
 
     def convergence(
-        self, rates, root_mean, max_count, event=None, *, split_zero_events=False
+        self,
+        rates,
+        root_mean,
+        max_count,
+        event=None,
+        *,
+        split_zero_events=False,
+        _lower=None,
     ):
         """Per-family doubling error, including the q->0+ split-edge boundary."""
         # The positive-q limit has a truncated latent count at the pulse even
@@ -1798,9 +1837,13 @@ class CountLikelihood:
         )
         error = 0.0
         for split_zero in checks:
-            lower = self.family_log_likelihoods(
-                rates, root_mean, max_count, event, _split_zero_event=split_zero
-            )
+            # The ordinary bound was also evaluated for the reported likelihood.
+            # The split-edge limit at zero retention is a separate calculation.
+            lower = _lower
+            if lower is None or split_zero:
+                lower = self.family_log_likelihoods(
+                    rates, root_mean, max_count, event, _split_zero_event=split_zero
+                )
             upper = self.family_log_likelihoods(
                 rates, root_mean, 2 * max_count, event, _split_zero_event=split_zero
             )
