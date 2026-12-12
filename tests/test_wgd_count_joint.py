@@ -49,6 +49,10 @@ def test_joint_scores_match_independent_stencils(tmp_path, retentions):
     point = np.r_[np.tile([-1.5, -1.8], len(groups)), 0.09, retentions]
     reference, score = objective.score(point)
     numerical_reference, numerical_score = objective.numerical_score(point)
+    last = pulses[-1].node
+    assert objective.model._fixed_by_node[last].retention == point[-1]
+    objective.confirm_coordinates(point, [len(point) - 1])
+    assert objective.model._fixed_by_node[last].retention == point[-1]
     np.testing.assert_allclose(reference, numerical_reference, atol=1e-13)
     np.testing.assert_allclose(score, numerical_score, atol=2e-8)
     assert tuple(model._fixed_by_node) == (design.tip_nodes[3],)
@@ -144,6 +148,61 @@ def test_edge_confirmation_matches_repeated_full_pruning(
     actual = objective.confirm_score(point, step)
     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-9)
     np.testing.assert_allclose(objective.score(point)[1], expected, atol=1e-7)
+
+
+@pytest.mark.parametrize("bound", [32, 256])
+def test_repeated_outside_profiles_match_full_pruning(tmp_path, monkeypatch, bound):
+    from nwkit import wgd_count_score
+
+    path = tmp_path / "tree.nwk"
+    path.write_text("(((A:0.4,B:0.3):0.5,C:0.7):0.8,(D:0.5,E:0.4):0.3);\n")
+    design, _, _ = _count_tree(read_tree(str(path), "auto", True, rooted="auto"))
+    # Both the ABC and AB edges have far fewer outside than inside profiles.
+    grid = 1 + np.indices((9, 9, 2)).reshape(3, -1).T
+    counts = np.column_stack((grid, np.ones((len(grid), 2))))
+    counts[::7, 1] = np.nan
+    counts[::5, 4] = np.nan
+    counts[::11, 2] = np.nan
+    counts = np.vstack((counts[::-1], counts[::3]))
+    model, groups = branch_model(
+        CountLikelihood(
+            design,
+            counts,
+            detection=np.array([1.0, 0.8, 1.0, 0.9, 1.0]),
+            copy_number_cap=9,
+            copy_number_cap_mode="censored",
+            ascertainment="root-clades",
+        )
+    )
+    objective = RelaxedObjective(
+        model,
+        groups,
+        np.array([[-1.5, -1.8]]),
+        np.eye(2),
+        bound,
+        False,
+        None,
+        joint_events=(MultiplicationEvent(1, 0.2), MultiplicationEvent(2, 0.35)),
+    )
+    point = np.r_[np.tile([-1.5, -1.8], len(groups)), 0.09, 0.2, 0.35]
+    partition = wgd_count_score._outside_partition
+    compressed = set()
+
+    def trace(model, node, *args):
+        result = partition(model, node, *args)
+        if result is not None:
+            compressed.add(node)
+        return result
+
+    monkeypatch.setattr(wgd_count_score, "_outside_partition", trace)
+    reference, numerical = objective.numerical_score(point, 2e-5)
+    actual, score = objective.score(point)
+    assert compressed == {1, 2}
+    np.testing.assert_allclose(actual, reference, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(score, numerical, atol=1e-7)
+    np.testing.assert_allclose(
+        objective.confirm_score(point, 2e-5), numerical, rtol=0, atol=1e-9
+    )
 
 
 @pytest.mark.parametrize("split", [False, True])

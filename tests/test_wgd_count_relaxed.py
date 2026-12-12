@@ -154,6 +154,63 @@ def test_edge_scores_at_bounds_and_with_rate_mixture(tmp_path, retention):
         )
 
 
+def test_only_state_converged_mode_is_confirmed(tmp_path, monkeypatch):
+    from nwkit import wgd_count_relaxed
+    from nwkit.wgd_count_fit import CountConvergenceError, CountFit
+
+    path = tmp_path / "tree.nwk"
+    path.write_text("((A:0.4,B:0.3):0.5,C:0.7);\n")
+    design, _, _ = _count_tree(read_tree(str(path), "auto", True, rooted="auto"))
+    counts = np.array([[1, 1, 1], [1, 2, 1], [2, 2, 1], [1, 0, 2]])
+    model, groups = branch_model(CountLikelihood(design, counts))
+    start = CountFit(
+        np.full((len(groups), 2), 0.2), 1.2, 0.0, 0, 8, 0.0, True, False, ""
+    )
+    evaluate = RelaxedObjective.conditional_and_error
+    confirm = wgd_count_relaxed._confirm_mode
+    checks = []
+
+    def reject_first(obj, point, split_zero):
+        checks.append(("states", obj.bound))
+        value, error = evaluate(obj, point, split_zero)
+        return value, 1.0 if obj.bound == 8 else error
+
+    def record(obj, *args):
+        checks.append(("confirm", obj.bound))
+        return confirm(obj, *args)
+
+    monkeypatch.setattr(RelaxedObjective, "conditional_and_error", reject_first)
+    monkeypatch.setattr(wgd_count_relaxed, "_confirm_mode", record)
+
+    def run(initial, pulse):
+        return wgd_count_relaxed.fit_relaxed(
+            model,
+            groups,
+            np.array([[-1.5, -1.8]]),
+            np.eye(2),
+            initial,
+            dict(max_iterations=200, state_tolerance=1e-7, max_states=256),
+            joint_events=(pulse,),
+        )[0]
+
+    fit = run(start, MultiplicationEvent(1, 0.2))
+    assert checks[0] == ("states", 8)
+    assert checks[-2:] == [("states", fit.max_count), ("confirm", fit.max_count)]
+    assert [key for key, _ in checks].count("confirm") == 1
+
+    pulse = MultiplicationEvent(**fit.relaxed["joint_events"][0])
+    resumed = run(fit, pulse)
+    assert resumed.relaxed["optimizer_iterations"] == 0
+    assert "converged at the initial point" in resumed.message
+
+    def fail_confirmation(obj, point, gradient, size):
+        return gradient, 2 * wgd_count_relaxed._MODE_TOLERANCE
+
+    monkeypatch.setattr(wgd_count_relaxed, "_confirm_mode", fail_confirmation)
+    with pytest.raises(CountConvergenceError, match="score validation failed"):
+        run(fit, pulse)
+
+
 def test_relaxed_resume_with_raised_iteration_limits(tmp_path, monkeypatch):
     from nwkit import wgd_count_relaxed
     from nwkit.wgd_count_fit import CountConvergenceError

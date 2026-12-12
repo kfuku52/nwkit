@@ -4,6 +4,16 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.23] - 2026-12-12
+
+- Speed up relaxed WGD scores and finite differences by grouping identical
+  family observations on either side of an edge. Defer independent score
+  confirmation until state doubling passes.
+- Keep transition caches and their memory accounting private to each family
+  block. Restore fitted parameters after numerical score checks.
+- Correct optimizer diagnostics for joint candidates and fits that converge
+  at the initial point of a wider state space.
+
 ## [0.47.22] - 2026-12-12
 
 - Speed up relaxed WGD fits by reusing branch messages and work buffers

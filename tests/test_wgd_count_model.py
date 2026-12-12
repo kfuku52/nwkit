@@ -187,6 +187,25 @@ def test_log_pure_birth_and_loss_match_exact_combinatorial_weights():
     assert birth[61, 15] == loss[15, 61] == -np.inf
 
 
+def test_family_blocks_own_cache_and_byte_accounting(monkeypatch):
+    model = CountLikelihood(tree(), np.array([[2.0, 3.0], [1.0, np.nan]]))
+    bound = 8
+    limit = (bound + 1) ** 2 * np.dtype(float).itemsize
+    monkeypatch.setattr(wgd_count_model, "_TRANSITION_CACHE_BYTES", limit)
+    model._cached_transition(0.1, 0.2, 0.4, bound)
+    parent_keys = tuple(model._transition_cache)
+    left = model._subset_rows(slice(0, 1))
+    right = model._subset_rows(slice(1, 2))
+    assert not left._transition_cache and left._transition_cache_bytes == 0
+    left._cached_transition(0.1, 0.2, 0.5, bound)
+    left._cached_transition(0.1, 0.2, 0.6, bound)
+    assert not right._transition_cache and right._transition_cache_bytes == 0
+    assert tuple(model._transition_cache) == parent_keys
+    for block in (model, left):
+        assert block._transition_cache_bytes == limit
+        assert sum(x.nbytes for x in block._transition_cache.values()) == limit
+
+
 def test_likelihood_transition_cache_is_bounded_and_preserves_results(monkeypatch):
     model = CountLikelihood(tree(), np.array([[2.0, 3.0], [1.0, np.nan]]))
     rates = np.array([[0.12, 0.17]])

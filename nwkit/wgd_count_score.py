@@ -133,7 +133,7 @@ def _normalize(rows):
 
 def _message_product(messages, matrix, *, disposable=False):
     """Use the same binary scaling as pruning for long probability tails."""
-    if messages.shape[1] < _WIDE_PRUNING_MIN_STATES:
+    if max(matrix.shape) < _WIDE_PRUNING_MIN_STATES:
         return messages @ matrix
     scaled = np.multiply(
         messages, _PRUNING_UPSCALE, out=messages if disposable else None
@@ -154,43 +154,64 @@ class _EdgeContext(NamedTuple):
     missing: np.ndarray | None
     denominator: np.ndarray
     scratch: np.ndarray
+    families: np.ndarray
+    reverse: bool
 
     def contract(self, kernel):
-        """Replace this edge, using one product per distinct child profile."""
+        """Replace this edge, reusing products on the chosen side of the split."""
         kernel = kernel[self.support]
+        if self.reverse:
+            kernel = kernel.T
         if self.descendants.ndim == 1:
             values, rows = kernel.T, self.descendants[self.rows]
         else:
             values, rows = _message_product(self.descendants, kernel.T), self.rows
         np.take(values, rows, axis=0, out=self.scratch, mode="clip")
-        return np.einsum("ij,ij->i", self.cavity, self.scratch)
+        return np.einsum("ij,ij->i", self.cavity, self.scratch)[self.families]
+
+
+def _outside_partition(model, node, parent_labels, rows, profiles, inside):
+    """Identify repeated observations outside a large subtree at a binary split."""
+    siblings = model.children[model.tree.parents[node]]
+    if (
+        parent_labels is None
+        or len(siblings) != 2
+        or not model.children[node]
+        or len(rows) < 64
+        or len(inside[node]) * 4 < len(rows)
+    ):
+        return None
+    sibling = siblings[0] if siblings[1] == node else siblings[1]
+    # A parent context and a sibling profile together determine the entire
+    # outside message. Descendants can only refine this partition.
+    keys = parent_labels * len(inside[sibling]) + profiles[sibling][rows]
+    _, first, labels = np.unique(keys, return_index=True, return_inverse=True)
+    if 2 * len(first) >= len(inside[node]):
+        return None
+    return first, labels.ravel()
 
 
 def edge_contexts(model, prior, cache):
     """Yield the two sides of each edge without differentiating its kernel."""
     matrices, (inside, _, edge_parts) = cache[:2]
-    _, profiles, root_profiles = model._observation_profiles()
-    # Use the same root support as probability pruning. Very small or
-    # nonfinite contractions require the independent numerical score path.
+    representatives, profiles, families = model._observation_profiles()
+    roots = representatives[0]
+    size = len(roots)
     root_states = _root_support(prior)
     outside = {
-        0: np.broadcast_to(
-            prior[root_states], (len(root_profiles), len(prior[root_states]))
+        0: (
+            np.broadcast_to(prior[root_states], (size, len(prior[root_states]))),
+            np.arange(size),
+            np.zeros(size, dtype=np.intp),
         )
     }
-    # All gathers use internal profile indices. Reuse two contiguous buffers
-    # instead of allocating a full family-by-state matrix for every term.
-    # The root may have fewer columns, so reshape a prefix of the storage.
-    storage = np.empty((2, len(root_profiles) * len(prior)))
-    family_profiles = {0: root_profiles}
+    # Contract each distinct full observation once and expand the scalar
+    # results to input order. Both buffers are private to this traversal.
+    storage = np.empty((2, size * len(prior)))
     for parent, siblings in enumerate(model.children):
         if not siblings:
             continue
-        parent_outside = outside.pop(parent)
-        rows = family_profiles.pop(parent)
-        cavity, scratch = storage[:, : parent_outside.size].reshape(
-            2, *parent_outside.shape
-        )
+        parent_outside, rows, labels = outside.pop(parent)
         for node in siblings:
             child_rows = profiles[node][rows]
             missing = (
@@ -198,8 +219,9 @@ def edge_contexts(model, prior, cache):
                 if model._subtree_has_missing[node]
                 else None
             )
-            # At a binary split the sibling's rows can be gathered straight
-            # into the cavity. Further siblings use a separate workspace.
+            cavity, scratch = storage[:, : parent_outside.size].reshape(
+                2, *parent_outside.shape
+            )
             product = parent_outside
             for sibling in siblings:
                 if sibling == node:
@@ -207,35 +229,47 @@ def edge_contexts(model, prior, cache):
                 target = cavity if product is parent_outside else scratch
                 np.take(edge_parts[sibling], rows, axis=0, out=target, mode="clip")
                 if model._subtree_has_missing[sibling]:
-                    target[model.subtree_missing[sibling]] = 1.0
+                    target[model.subtree_missing[sibling][roots]] = 1.0
                 np.multiply(product, target, out=cavity)
                 product = _normalize(cavity)
             if len(siblings) == 1:
                 np.copyto(cavity, parent_outside)
             descendants = inside[node]
-            matrix = matrices[node]
             support = slice(None) if parent else root_states
             np.take(edge_parts[node], rows, axis=0, out=scratch, mode="clip")
-            denominator = np.einsum("ij,ij->i", cavity, scratch)
+            denominator = np.einsum("ij,ij->i", cavity, scratch)[families]
+            partition = _outside_partition(model, node, labels, rows, profiles, inside)
+            if partition is None:
+                messages = cavity
+                child_labels = None
+                values, index = descendants, child_rows
+            else:
+                # For c K d with few distinct c, multiply c K once per
+                # outside profile rather than K d once per inside profile.
+                first, child_labels = partition
+                messages = cavity[first]
+                cavity, scratch = storage.reshape(2, size, len(prior))
+                np.take(descendants, child_rows, axis=0, out=cavity, mode="clip")
+                values, index = messages, child_labels
             yield _EdgeContext(
                 node,
                 support,
                 cavity,
-                descendants,
-                child_rows,
+                values,
+                index,
                 missing,
                 denominator,
                 scratch,
+                families,
+                partition is not None,
             )
             if model.children[node]:
-                outside[node] = _normalize(
-                    _message_product(
-                        cavity,
-                        matrix if parent else matrix[root_states],
-                        disposable=True,
-                    )
+                child = _normalize(
+                    _message_product(messages, matrices[node][support], disposable=True)
                 )
-                family_profiles[node] = child_rows
+                if child_labels is not None:
+                    child = child[child_labels]
+                outside[node] = child, child_rows, child_labels
 
 
 def outside_scores(model, rates, scale, bound, prior, cache, event, variable_nodes=()):

@@ -928,7 +928,9 @@ class CountLikelihood:
 
     def _subset_rows(self, rows):
         """Create a private view of family data for one bounded evaluation."""
-        subset = copy(self)
+        # A shared OrderedDict with a copied byte counter makes eviction
+        # depend on other blocks and permits concurrent mutation by workers.
+        subset = self._independent_transition_cache()
         subset.counts = self.counts[rows]
         ids, index = np.unique(self.pattern_index[rows], return_inverse=True)
         subset.patterns = self.patterns[ids]

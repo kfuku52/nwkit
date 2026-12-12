@@ -208,6 +208,7 @@ class RelaxedObjective:
                     self.likelihood(left, workspace, changed) - reference
                 ) - (self.likelihood(right, workspace, changed) - reference)
                 scores[:, index] = difference / (2 * increment)
+        self.unpack(point)
         return reference, scores
 
     def _category_score(self, task):
@@ -421,6 +422,7 @@ class RelaxedObjective:
                     [self.bounds[axis]],
                     step_factor=step_factor,
                 )[0]
+        self.unpack(point)
         return estimates
 
     def _selection(self, point):
@@ -833,33 +835,20 @@ def _fit_mode(objective, point, limit, progress, report):
     def callback(x):
         nonlocal iterations
         iterations += 1
+        current = diagnostics(x)
         if iterations % 10 == 0:
-            report(iterations, x, diagnostics(x), None)
-        if diagnostics(x)[-1] <= _MODE_TOLERANCE / 2:
+            report(iterations, x, current, None)
+        if current[-1] <= _MODE_TOLERANCE / 2:
             raise StopIteration
 
     message = "iteration budget reached"
     while True:
         value, gradient, axis, residual = diagnostics(point)
         if residual <= _MODE_TOLERANCE:
-            numerical_gradient, numerical_residual = _confirm_mode(
-                objective, point, gradient, size
-            )
-            residual = max(residual, numerical_residual)
-            check = point - np.clip(point - numerical_gradient, lower, upper)
-            axis = int(np.argmax(abs(check)))
-            if residual <= _MODE_TOLERANCE:
-                report(
-                    iterations,
-                    point,
-                    (value, numerical_gradient, axis, residual),
-                    "converged",
-                )
-                return point, residual, iterations, evaluations, message
-            raise CountConvergenceError(
-                f"Relaxed WGD score validation failed at iteration {iterations} "
-                f"(max projected score per family {residual:.3g}, {objective.parameter_label(axis)})."
-            )
+            message = "Projected score converged"
+            if iterations == progress:
+                message += " at the initial point for this state bound"
+            return point, residual, iterations, evaluations, message
         if iterations >= limit:
             report(iterations, point, (value, gradient, axis, residual), message)
             raise CountConvergenceError(
@@ -936,6 +925,23 @@ def _fit_mode(objective, point, limit, progress, report):
                 )
 
 
+def _validate_mode(objective, point, projected, iterations, report):
+    """Independently confirm the score before accepting a state-converged fit."""
+    size = len(objective.model.counts)
+    value, gradient = objective(point)
+    numerical, residual = _confirm_mode(objective, point, gradient / size, size)
+    lower, upper = np.asarray(objective.bounds).T
+    axis = int(np.argmax(abs(point - np.clip(point - numerical, lower, upper))))
+    if not np.isfinite(residual) or residual > _MODE_TOLERANCE:
+        raise CountConvergenceError(
+            f"Relaxed WGD score validation failed at iteration {iterations} "
+            f"(max projected score per family {residual:.3g}, {objective.parameter_label(axis)})."
+        )
+    projected = max(projected, residual)
+    report(iterations, point, (value / size, numerical, axis, projected), "converged")
+    return projected
+
+
 def fit_relaxed(
     model,
     groups,
@@ -1001,7 +1007,7 @@ def fit_relaxed(
                 return
             value, gradient, axis, residual = diagnostics
             print(
-                f"WGM count: {'background' if event is None else 'candidate'} mode states 0..{bound}, "
+                f"WGM count: {'background' if event is None and not joint_events else 'candidate'} mode states 0..{bound}, "
                 f"iteration {number}, negative log posterior per family {value:.10g}, "
                 f"projected score {residual:.3g} ({objective.parameter_label(axis)}), "
                 f"elapsed {monotonic() - started:.0f}s"
@@ -1035,7 +1041,10 @@ def fit_relaxed(
         conditional, error = objective.conditional_and_error(
             point, any(pulse.retention == 0 for pulse in fitted_pulses)
         )
+        # A fit that already fails state doubling can only seed a wider
+        # state space. Reserve the independent stencils for a usable mode.
         if error <= options["state_tolerance"]:
+            projected = _validate_mode(objective, point, projected, iterations, report)
             marginal, posterior_covariance = objective.posterior(
                 point, event is None and not joint_events
             )
