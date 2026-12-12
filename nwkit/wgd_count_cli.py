@@ -212,3 +212,58 @@ def _command_wgd_count(args):
     from nwkit.wgd_count import wgd_count_main
 
     wgd_count_main(args)
+
+
+def register_wgd_detection(subparsers, audit, table_output):
+    parser = subparsers.add_parser(
+        "wgd-detection",
+        parents=[audit, table_output],
+        help="Estimate relative tip detection from held-out conserved orthogroups.",
+    )
+    parser.add_argument(
+        "-i",
+        "--infile",
+        default="-",
+        help="Unfiltered OrthoFinder GeneCount or family_id count TSV (default stdin).",
+    )
+    parser.add_argument(
+        "--counts",
+        help="Optional matching subset of eligible WGD families before holding out calibration rows.",
+    )
+    parser.add_argument(
+        "--counts-out",
+        "--counts_out",
+        required=True,
+        help="Remaining family_id count TSV for both fits.",
+    )
+    parser.add_argument(
+        "--report-out",
+        "--report_out",
+        required=True,
+        help="Per-tip panel sizes, coverage and relative detection TSV.",
+    )
+    parser.add_argument(
+        "--panel-out",
+        "--panel_out",
+        help="Optional count TSV of all held-out calibration rows.",
+    )
+    parser.add_argument(
+        "--panel-fraction",
+        "--panel_fraction",
+        type=float,
+        default=0.2,
+        help="Fraction reserved before filtering (default 0.2).",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=1,
+        help="Nonnegative calibration split seed (default 1).",
+    )
+    parser.set_defaults(handler=_command_wgd_detection)
+
+
+def _command_wgd_detection(args):
+    from nwkit.wgd_detection import wgd_detection_main
+
+    wgd_detection_main(args)

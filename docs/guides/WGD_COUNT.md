@@ -56,6 +56,47 @@ misspecified local-SSD pilot, the branch-burst AIC gate still admitted condition
 WGD support in 1/12 datasets. This is not calibrated protection against SSD, and
 the pilot does not establish population error rates.
 
+## Relative detection from conserved orthogroups
+
+For a sensitivity analysis, reserve a random panel from the **unfiltered**
+OrthoFinder table before root-clade filtering or subsampling. Use the same
+remaining families for both fits. The estimator requires no target species list.
+
+```sh
+nwkit wgd-detection -i Orthogroups.GeneCount.tsv --seed 71 --panel-fraction 0.2 \
+  --panel-out calibration.tsv --counts-out fit.tsv --report-out coverage.tsv -o detection.tsv
+nwkit wgd-count -i species.nwk --counts fit.tsv -o reference.tsv
+nwkit wgd-count -i species.nwk --counts fit.tsv --detection-tsv detection.tsv -o sensitivity.tsv
+```
+
+Input starts with `Orthogroup` (optional trailing `Total` must match) or
+`family_id`, then at least three unique species columns of complete,
+nonnegative integer counts. Use exact tip names. Supply an optional
+`--counts eligible.tsv` to restrict the fit to an existing subset, for
+example one satisfying `--ascertainment root-clades` in both subsequent
+commands. Species and per-family counts must agree before capping.
+Without this option all remaining rows enter the fit. At least two must
+remain and each needs an observed copy.
+
+The split reserves the floor of the fraction times the number of raw
+families (default fraction 0.2, seed 1), permuting sorted IDs with PCG64.
+It excludes **all** reserved IDs from the fit, even those that fail the
+conservation criteria. Each focal tip uses families present in at least
+90% of the other tips and single-copy in at least 80% of those other tips.
+Inspect `panel_size` and `coverage` (fraction present) for each tip.
+Small panels can be unstable. Repeat with other seeds to check sensitivity.
+
+If every marker was truly present and copies are independently detected
+with probability p, the observed count generating function H satisfies
+H(1 − 1/p) = 0. The estimator searches for the first sign crossing from
+p = 1 down to 0.55, reports the root as `uncalibrated`, then divides by
+the median across tips and caps at one. Empty panels or unresolved roots
+stop estimation. The median assumes a relatively complete reference
+cohort. Common deficits are invisible, and true lineage losses, isoforms,
+correlated expression and grouping errors can distort the proxy. This is
+an exploratory relative estimate. The count likelihood and bootstrap treat
+it as fixed. Keep checkpoints separate for each dataset, split and condition.
+
 ## Inputs
 
 The rooted species tree needs unique named tips and all non-root lengths,

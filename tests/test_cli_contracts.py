@@ -22,6 +22,14 @@ CASES = {
         "--species-parser",
         "taxonomic",
     ],
+    "wgd-detection": [
+        "--counts-out",
+        "{fit_counts}",
+        "--report-out",
+        "{detection_report}",
+        "--panel-fraction",
+        "0.5",
+    ],
     "wgd-count": [
         "--counts",
         "{counts}",
@@ -164,6 +172,7 @@ TABLE_COLUMNS = {
     "gene-tree-search": "candidate_id",
     "mul-reconcile": "score",
     "ksrate": "corrected_ks",
+    "wgd-detection": "detection_probability",
     "wgd-count": "count_support",
     "wgd-tree": "conditional_wgd_probability",
     "dtt": "relative_disparity",
@@ -251,6 +260,8 @@ def test_command_parser_reaches_its_real_handler(
     paths = {
         "tree": tree,
         "counts": counts,
+        "fit_counts": tmp_path / "fit.tsv",
+        "detection_report": tmp_path / "detection.tsv",
         "count_model": count_model,
         "ks": ks,
         "folds": folds,
@@ -309,6 +320,8 @@ def test_command_parser_reaches_its_real_handler(
         table = tmp_path / "tree.tsv"
         main(["nwk2table", "-i", str(tree), "-o", str(table)])
         arguments += ["-i", str(table)]
+    elif command == "wgd-detection":
+        arguments += ["-i", str(counts)]
     elif command != "regress":
         arguments += ["-i", str(tree)]
     arguments += ["-o", str(output)]

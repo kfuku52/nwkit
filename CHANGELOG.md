@@ -4,6 +4,12 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.47.24] - 2026-12-12
+
+- Add experimental `wgd-detection` to estimate relative per-copy detection
+  from held-out conserved orthogroups and prepare matched count inputs
+  for sensitivity analyses with `wgd-count`.
+
 ## [0.47.23] - 2026-12-12
 
 - Speed up relaxed WGD scores and finite differences by grouping identical

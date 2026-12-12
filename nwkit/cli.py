@@ -6083,7 +6083,10 @@ def _add_input_rooting_options():
     from nwkit.rooting_state import ROOTING_INPUT_OPTIONS
 
     for command, command_parser in subparsers.choices.items():
-        if command in {"table2nwk", "help"} or command in DEPRECATED_COMMAND_ALIASES:
+        if (
+            command in {"table2nwk", "wgd-detection", "help"}
+            or command in DEPRECATED_COMMAND_ALIASES
+        ):
             continue
         input_names = {action.dest for action in command_parser._actions}
         if command == "regress":
@@ -6163,7 +6166,9 @@ register_pca(subparsers, p_tree_input, p_table_output, p_tip_table_policy)
 from nwkit.dtt_cli import register_dtt  # noqa: E402
 
 register_dtt(subparsers, p_tree_input, p_table_output, p_tip_table_policy)
-from nwkit.wgd_count_cli import register_wgd_count  # noqa: E402
+from nwkit.wgd_count_cli import register_wgd_count, register_wgd_detection  # noqa: E402
+
+register_wgd_detection(subparsers, p_audit, p_table_output)
 
 register_wgd_count(subparsers, p_tree_input, p_table_output, p_tip_table_policy)
 from nwkit.ksrate_cli import register_ksrate  # noqa: E402
