@@ -9,7 +9,9 @@ not for these TSV/Newick outputs.
 
 If installation succeeds but a command reports a native-library import error,
 check `python -m pip check` and
-`python -c 'import scipy.linalg, scipy.sparse.linalg'` in the same environment.
+`python -c 'import nwkit._kernels, scipy.linalg, scipy.sparse.linalg'` in the
+same environment. If running from a source checkout, first build the extension
+with `python -m pip install -e .`.
 Metadata checks and `--help` alone do not establish that compiled dependencies
 can load. Keep the traceback and use the
 [isolated environment troubleshooting guidance](../../DEVELOPMENT.md) before

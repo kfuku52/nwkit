@@ -2,6 +2,9 @@ include DEVELOPMENT.md
 include CHANGELOG.md
 include RELEASING.md
 include constraints-dev.txt
+include nwkit/_kernels.pyx
+include packaging/bioconda/meta.yaml.in
+prune build
 include scripts/make_draw_layout_gallery.py
 graft docs
 

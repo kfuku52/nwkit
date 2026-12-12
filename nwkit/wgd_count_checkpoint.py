@@ -124,6 +124,7 @@ def _observed_identities(args, inputs, include_legacy=False):
         identity["relaxed_fit_sha256"] = {
             name: implementation["sources"][name]
             for name in (
+                "_kernels",
                 "wgd_count_relaxed.py",
                 "wgd_count_score.py",
                 "wgd_count_model.py",

@@ -20,10 +20,10 @@ enable bootstrap and add
 `--bootstrap-checkpoint`, reusing the completed observed fits. The fit
 checkpoint binds the tree, counts, fitting settings, and numerical runtime.
 Both checkpoint types also bind NWKIT's Python sources except the standalone
-tree drawing modules and the version-only package declaration. A drawing-only
-release permits reuse. Changes to shared helpers or fitting code require a
-fresh checkpoint. Checkpoints from the
-earlier whole-package fingerprint can be resumed with their original installation.
+tree drawing modules and the version-only package declaration. From 0.48.0,
+they also bind the SHA-256 of the compiled `nwkit._kernels` extension.
+Changes to shared helpers, fitting code or the extension binary require a
+fresh checkpoint. Resume earlier runs in their original installation.
 
 With `--bootstrap-checkpoint`, successful background and position fits in
 unfinished draws are also saved in a sibling `*.partial.sqlite3` file.
@@ -343,9 +343,8 @@ hyperparameters converge. A separate background job can run with
 Checkpoint matching allows different compute nodes with the same numerical
 build, Python and package versions, processor architecture, and explicit
 numerical environment settings. NWKIT lists mismatched fields on rejection.
-Relaxed checkpoints from 0.47.16 are reusable after verification of their
-original source and runtime signature. If the source or runtime has changed,
-keep the original checkpoint and start a separate scan.
+Relaxed checkpoints also check the compiled extension. Keep the original
+checkpoint and start a separate scan if the build or runtime has changed.
 `--scan-workers` limits parallel WGD positions, gamma categories in background
 fitting, and the two independent starts of the initial shared-rate fit.
 The starts are considered in the same order as in a serial fit and use the

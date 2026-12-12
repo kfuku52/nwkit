@@ -33,7 +33,9 @@ trait processing in your environment.
 
 #### (For advanced users) Install the development version from GitHub
 
-Use a fresh environment with Python 3.10 or newer and Git on `PATH`:
+Use a fresh environment with Python 3.10 or newer, Git and a C compiler.
+Starting with 0.48.0, pip installs Cython in the isolated build environment.
+Prebuilt wheels and conda packages include the compiled extension.
 
 ```sh
 python -m venv nwkit-env
@@ -44,7 +46,11 @@ nwkit --version
 
 This installs the current default branch, which can differ from a tagged or
 Bioconda release. To install the checkout whose documentation you are reading,
-run `python -m pip install .` from its repository root instead.
+run `python -m pip install -e .` from its repository root.
+
+Large Brownian covariance matrices use up to four threads by default.
+Set `NWKIT_COVARIANCE_THREADS=1` to use one thread for this step. See the
+[measurements and workload limits](docs/validation/CYTHON_KERNELS.md).
 
 On Windows, activate with `nwkit-env\Scripts\Activate.ps1` in PowerShell.
 If pip builds ETE4 4.4.0 from source on Windows, it needs the

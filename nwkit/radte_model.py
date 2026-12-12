@@ -165,19 +165,24 @@ class DatingProblem:
             else self.age_gradient_design
         )
 
-        # Calibration-only gaps can vanish within SLSQP's linear constraint
-        # tolerance without a corresponding short branch in the likelihood.
-        # Encode those constraints as box bounds when one event age is fixed.
+        # The joint sequence likelihood can have its optimum at zero duration.
+        # A fixed endpoint lets us enforce the gap as a box bound, even when
+        # SLSQP's linear constraint tolerance is as large as the gap itself.
         parent, child = chronology.constraint_parent, chronology.constraint_child
         parent_free, child_free = is_free[parent], is_free[child]
-        gene_edges = set(zip(chronology.parent, chronology.child, strict=True))
-        calibration_only = np.array(
-            [pair not in gene_edges for pair in zip(parent, child, strict=True)],
-            dtype=bool,
-        )
+        tighten_lower = parent_free & ~child_free
+        tighten_upper = child_free & ~parent_free
+        if likelihood is None or getattr(self, "marginal", False):
+            # Keep the original gene-edge constraints for log-duration fits.
+            # Only calibration gaps lack a corresponding likelihood term.
+            gene_edges = set(zip(chronology.parent, chronology.child, strict=True))
+            calibration_only = np.array(
+                [pair not in gene_edges for pair in zip(parent, child, strict=True)],
+                dtype=bool,
+            )
+            tighten_lower &= calibration_only
+            tighten_upper &= calibration_only
         lower, upper = chronology.lower.copy(), chronology.upper.copy()
-        tighten_lower = calibration_only & parent_free & ~child_free
-        tighten_upper = calibration_only & child_free & ~parent_free
         np.maximum.at(
             lower,
             parent[tighten_lower],
@@ -190,6 +195,9 @@ class DatingProblem:
         )
         self.age_lower, self.age_upper = lower[self.free], upper[self.free]
         active = (parent_free | child_free) & ~(tighten_lower | tighten_upper)
+        # Redundant rows can stall SLSQP near a calibration boundary. Keep
+        # the full graph in self.constraints for independent final checks.
+        active &= lower[parent] - upper[child] < chronology.min_duration
         fixed_ages = self.fixed.copy()
         fixed_ages[self.free] = 0
         self.free_constraints = self.constraints[active][:, self.free]

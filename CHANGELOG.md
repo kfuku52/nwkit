@@ -4,6 +4,22 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-12
+
+- Compile shared tree and numerical routines with Cython. These cover clade
+  names, path distances, Gaussian covariance, multivariate ASR geometry,
+  tree whitening, DTT simulations and large WGD count transitions.
+  [Benchmarks](docs/validation/CYTHON_KERNELS.md) include a fitted κ regression.
+- Compute independent rows of large unit-loading covariance matrices with
+  up to four threads by default. Set `NWKIT_COVARIANCE_THREADS=1` for serial use.
+- Require a C compiler for source installs. Pip installs Cython at build time.
+  Build platform wheels and generate a Bioconda recipe for the release sdist.
+- Include the compiled extension in native SHIFT replay and WGD checkpoint
+  fingerprints. Keep the original installation to resume older analyses.
+- Recognize version-only declarations with Windows line endings during replay
+  checks. In RADTE joint sequence fits, enforce the existing minimum duration
+  directly in the optimizer bounds when one endpoint has a fixed age.
+
 ## [0.47.24] - 2026-12-12
 
 - Add experimental `wgd-detection` to estimate relative per-copy detection

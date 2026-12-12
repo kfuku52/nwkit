@@ -228,6 +228,9 @@ def test_parallel_sequence_bootstrap_matches_serial():
         chronology, None, model="hky", matrix=(1 << matrix).astype(np.uint32)
     )
     fit, problem = fit_dates(chronology, likelihood=likelihood, rate_sd=0.4, starts=1)
+    bounds, _ = problem.bounds_and_constraint()
+    assert bounds.lb[0] == chronology.lower[problem.free[0]] + chronology.min_duration
+    assert np.min(chronology.durations(fit.ages)) >= chronology.min_duration
     options = dict(replicates=40, rate_sd=0.4, starts=2, seed=33)
     bootstrap_intervals(fit, problem, **options)
     samples = fit.samples.copy()
@@ -513,6 +516,10 @@ def test_duplication_fit_respects_duration_at_fixed_species_boundary():
     fit, problem = fit_dates(chronology, starts=1)
     durations = problem.constraints @ fit.ages
     assert durations.min() >= chronology.min_duration
+    # The bounds already order the two free events on the same lineage.
+    # Final validation still checks every parent-child pair.
+    assert np.all(problem.free_constraints.getnnz(axis=1) <= 1)
+    assert len(durations) == len(chronology.constraint_parent)
     ages = result_tables(chronology, fit)["nodes"].set_index("gene_name").estimated_age
     assert ages["dupB"] == pytest.approx(2 - chronology.scale * chronology.min_duration)
     assert fit.objective == pytest.approx(79.11029667)

@@ -14,6 +14,8 @@ import numpy as np
 from scipy.special import gammaln, logsumexp
 from scipy.stats import binom, gamma
 
+from nwkit._kernels import geometric_transition as _geometric_transition
+
 _LOG_PRUNING_WORKSPACE_BYTES = 1024**2
 _PULSE_BATCH_ENTRIES = 4096
 _TRANSITION_CACHE_BYTES = 8 * 1024**2
@@ -165,27 +167,6 @@ def _offspring_transition(a, b, coefficient, max_count, max_tip_count):
     result[0, 0] = 1.0
     for count in range(1, max_count + 1):
         result[count] = np.convolve(result[count - 1], one)[: max_tip_count + 1]
-    return result
-
-
-def _geometric_transition(
-    extinction, geometric_ratio, coefficient, max_count, max_tip_count
-):
-    from scipy.signal import lfilter
-
-    # Convolution with the geometric tail obeys g[j] = c*p[j-1] + b*g[j-1].
-    # Evaluate it in C for each ancestral count, without subtractive cancellation.
-    if max_tip_count == 0:
-        first_column = np.full(max_count + 1, extinction)
-        first_column[0] = 1.0
-        return np.cumprod(first_column)[:, None]
-    result = np.zeros((max_count + 1, max_tip_count + 1))
-    result[0, 0] = 1.0
-    numerator, denominator = (coefficient,), (1.0, -geometric_ratio)
-    for count in range(1, max_count + 1):
-        previous = result[count - 1]
-        result[count] = extinction * previous
-        result[count, 1:] += lfilter(numerator, denominator, previous[:-1])
     return result
 
 

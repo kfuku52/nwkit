@@ -523,6 +523,12 @@ is `tests/test_radte_iqtree.py::test_official_cli_tiny_codon_branches_match_matr
 
 ### Sequence initialization at a chronology boundary
 
+In joint sequence fits, when one endpoint of a branch has a fixed age, the
+optimizer applies the minimum duration as a bound on the other age. This
+prevents a short branch from collapsing within the solver's tolerance for
+linear constraints. The optimizer omits a linear constraint if the age
+bounds already guarantee the required gap. The final check uses every edge.
+
 A branch-only warm start can collapse a duration to the minimum allowed value,
 creating an ill-conditioned sequence start even for feasible ages. When this
 happens in the joint sequence path, NWKIT uses the existing interior chronology

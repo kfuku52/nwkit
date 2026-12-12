@@ -11,6 +11,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from nwkit._kernels import rotate
 from nwkit.compiled_tree import CompiledTree
 
 
@@ -62,7 +63,7 @@ def _whitening_structure(children, postorder, parents, observed):
     batches = []
     for _, records in sorted(levels.items()):
         columns = tuple(
-            np.array(column, dtype=int) for column in zip(*records, strict=True)
+            np.array(column, dtype=np.intp) for column in zip(*records, strict=True)
         )
         for column in columns:
             column.flags.writeable = False
@@ -229,24 +230,16 @@ class TreeWhitening:
         state[list(self.observed_indices)] = matrix * self.leaf_scales[:, None]
         result = np.empty_like(matrix)
         for batch in self.batches:
-            if len(batch.destinations) == 1:
-                left, right = state[batch.first[0]], state[batch.second[0]]
-                cosine, sine = batch.cosine[0], batch.sine[0]
-                state[batch.destinations[0]] = (
-                    cosine * left + sine * right
-                ) * batch.scales[0]
-                row = batch.residual_rows[0]
-                if row >= 0:
-                    result[row] = sine * left - cosine * right
-                continue
-            left, right = state[batch.first], state[batch.second]
-            state[batch.destinations] = (
-                batch.cosine[:, None] * left + batch.sine[:, None] * right
-            ) * batch.scales[:, None]
-            paired = batch.residual_rows >= 0
-            result[batch.residual_rows[paired]] = (
-                batch.sine[paired, None] * left[paired]
-                - batch.cosine[paired, None] * right[paired]
+            rotate(
+                state,
+                result,
+                batch.destinations,
+                batch.first,
+                batch.second,
+                batch.residual_rows,
+                batch.cosine,
+                batch.sine,
+                batch.scales,
             )
         result[-1] = state[0]
         if not np.isfinite(result).all():

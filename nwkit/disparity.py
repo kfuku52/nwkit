@@ -10,6 +10,8 @@ from scipy.integrate import trapezoid
 from scipy.linalg import cho_solve, solve_triangular
 from scipy.sparse import csr_matrix
 
+from nwkit._kernels import propagate, scalar_moments
+
 
 @dataclass(frozen=True)
 class DTTDesign:
@@ -33,7 +35,9 @@ def make_design(tree, names, depths):
     events = sorted({depths[node] for node in nodes if len(node.children) >= 2})
     # First root value is before its split. Simultaneous splits form one cohort.
     times = np.asarray([0.0, *events, 1.0])
-    parents = np.asarray([-1 if node.is_root else index[node.up] for node in nodes])
+    parents = np.asarray(
+        [-1 if node.is_root else index[node.up] for node in nodes], dtype=np.intp
+    )
     starts = np.asarray([0.0 if node.is_root else depths[node.up] for node in nodes])
     ends = np.asarray([depths[node] for node in nodes])
     # An eligible branch covers one contiguous, half-open range of split rows.
@@ -256,10 +260,7 @@ def _simulate_one(design, factor, seed):
     values = np.empty((len(design.parents), factor.shape[0]))
     values[0] = 0.0
     values[1:] = rng.standard_normal((len(values) - 1, factor.shape[0])) @ factor.T
-    for node in range(1, len(values)):
-        values[node] = (
-            values[design.parents[node]] + np.sqrt(design.lengths[node]) * values[node]
-        )
+    propagate(design.parents, np.sqrt(design.lengths), values)
     return design.weights @ _relative_simulated_disparity(
         design, _tip_states(design, values)
     )
@@ -291,10 +292,6 @@ _SIMULATION_WORKSPACE_BYTES = 4 * 1024**2
 
 
 def _row_squared_norms(delta):
-    if delta.shape[1] == 1:
-        # A one-component dot product has no reduction order to preserve.
-        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-            return np.square(delta[:, 0])
     # Fresh vectors retain the original dot reduction, including on backends
     # whose reduction differs for offset rows of a batched buffer.
     output = []
@@ -322,6 +319,19 @@ def _batched_relative_disparities(design, means, counts):
 
 def _batched_clade_moments(design, means, counts):
     sums = np.zeros(means.shape[:2])
+    if means.shape[2] == 1:
+        scalar_moments(design.parents, counts, means[:, :, 0], sums)
+    else:
+        _merge_vector_moments(design, means, counts, sums)
+    return np.divide(
+        2 * sums,
+        (counts - 1)[:, None],
+        out=np.zeros_like(sums),
+        where=counts[:, None] > 1,
+    )
+
+
+def _merge_vector_moments(design, means, counts, sums):
     for node in range(len(counts) - 1, -1, -1):
         if design.tip_rows[node] >= 0:
             continue
@@ -338,12 +348,6 @@ def _batched_clade_moments(design, means, counts):
             sums[node] += sums[child] + squared * merged * counts[child] / total
             means[node] += delta * (counts[child] / total)
             merged = total
-    return np.divide(
-        2 * sums,
-        (counts - 1)[:, None],
-        out=np.zeros_like(sums),
-        where=counts[:, None] > 1,
-    )
 
 
 def _simulate_chunk(payload):
@@ -361,7 +365,7 @@ def _simulate_chunk(payload):
         for index, seed in enumerate(seeds):
             curves[index] = _simulate_one(design, factor, seed)
         return curves
-    counts = np.zeros(nodes, dtype=int)
+    counts = np.zeros(nodes, dtype=np.intp)
     for node in range(nodes - 1, -1, -1):
         counts[node] = (
             1
@@ -377,10 +381,7 @@ def _simulate_chunk(payload):
         for column, seed in enumerate(selected):
             rng = np.random.default_rng(seed)
             values[1:, column, :] = rng.standard_normal((nodes - 1, traits)) @ factor.T
-        for node in range(1, nodes):
-            values[node] = (
-                values[design.parents[node]] + square_roots[node] * values[node]
-            )
+        propagate(design.parents, square_roots, values.reshape(nodes, -1))
         disparities = _batched_relative_disparities(design, values, counts)
         del values
         curves[start : start + replicas] = (design.weights @ disparities).T

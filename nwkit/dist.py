@@ -340,16 +340,17 @@ def _ancestor_rows(tip_depths, adjacent_lca_depths, order):
     """Find the shallowest adjacent ancestor between requested DFS tips."""
     import numpy as np
 
+    from nwkit._kernels import ancestor_row
+
+    tip_depths = np.asarray(tip_depths, dtype=np.intp)
     ancestors = np.empty_like(tip_depths)
     for row, left in enumerate(order[:-1]):
-        # The shallowest adjacent-tip ancestor between two DFS tips is their LCA.
-        np.minimum.accumulate(
-            adjacent_lca_depths[:left][::-1], out=ancestors[:left][::-1]
-        )
-        np.minimum.accumulate(adjacent_lca_depths[left:], out=ancestors[left + 1 :])
-        ancestors[left] = tip_depths[left]
         right = order[row + 1 :]
-        yield left, right, ancestors[right]
+        yield (
+            left,
+            right,
+            ancestor_row(tip_depths, adjacent_lca_depths, left, right, ancestors),
+        )
 
 
 def _topological_path_rows(tree, leaf_names):
@@ -375,7 +376,7 @@ def _topological_path_rows(tree, leaf_names):
             shallowest = depth - 1
 
     tip_depths = np.asarray(depths, dtype=np.int64)
-    gaps = np.asarray(adjacent_lca_depths, dtype=np.int64)
+    gaps = np.asarray(adjacent_lca_depths, dtype=np.intp)
     order = np.asarray([tip_positions[name] for name in leaf_names], dtype=np.intp)
     suppress_binary_root = len(tree.children) == 2
     for left, right, lca_depths in _ancestor_rows(tip_depths, gaps, order):

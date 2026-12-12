@@ -8,6 +8,10 @@ transitions and innovation variances.
 """
 
 import math
+import multiprocessing
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from sys import float_info
@@ -16,6 +20,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 from scipy import sparse
 
+from nwkit._kernels import shared_variance
 from nwkit.clade_index import LcaIndex
 from nwkit.sparse_laplace import SparseCovarianceModel
 
@@ -371,6 +376,48 @@ def _sparse_covariance_model(state, leaves, precision, innovations, normalizatio
     )
 
 
+def _covariance_workers(count):
+    # Avoid nested pools in bootstrap workers and small, startup-bound blocks.
+    if (
+        count < 512
+        or multiprocessing.parent_process() is not None
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        return 1
+    available = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    try:
+        limit = int(os.environ.get("NWKIT_COVARIANCE_THREADS", "4"))
+        if limit < 1:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            "NWKIT_COVARIANCE_THREADS must be a positive integer."
+        ) from None
+    return min(available, limit, count // 128)
+
+
+def _fill_shared_covariance(covariance, requested, lca, variances):
+    depths = np.asarray(lca.depth, dtype=np.intp)
+    ancestors = np.asarray(lca.ancestors, dtype=np.intp)
+    count = len(requested)
+    workers = _covariance_workers(count)
+
+    def fill(rows):
+        shared_variance(
+            depths, ancestors, requested[rows], requested, variances, covariance[rows]
+        )
+
+    if workers == 1:
+        fill(slice(None))
+    else:
+        blocks = (
+            slice(i * count // workers, (i + 1) * count // workers)
+            for i in range(workers)
+        )
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(fill, blocks))
+
+
 def _fill_direct_covariance(
     covariance, requested, lca, ancestor_factors, loadings, variances
 ):
@@ -382,17 +429,14 @@ def _fill_direct_covariance(
             stop = min(count, start + batch_size)
             first = requested[start:stop, None]
             ancestors = ancestor_at(first, requested[None, :])
-            values = ancestor_factors[ancestors]
-            if loadings is not None:
-                values = loadings[first] * loadings[requested[None, :]] * values
-                same_node = first == requested[None, :]
-                values = np.where(same_node, variances[ancestors], values)
-                if not np.isfinite(values).all():
-                    return False
-                if np.any(
-                    (values == 0.0) & (ancestor_factors[ancestors] > 0.0) & ~same_node
-                ):
-                    return False
+            factors = ancestor_factors[ancestors]
+            values = loadings[first] * loadings[requested[None, :]] * factors
+            same_node = first == requested[None, :]
+            values = np.where(same_node, variances[ancestors], values)
+            if not np.isfinite(values).all():
+                return False
+            if np.any((values == 0.0) & (factors > 0.0) & ~same_node):
+                return False
             covariance[start:stop, :] = values
     return True
 
@@ -588,8 +632,8 @@ class GaussianTreeProcess:
         covariance = np.empty((len(nodes), len(nodes)), dtype=float)
         common_ancestor = lca.common_ancestor_indices
         if len(requested) >= 32 and unit_loadings:
-            _fill_direct_covariance(
-                covariance, np.asarray(requested), lca, variances, None, variances
+            _fill_shared_covariance(
+                covariance, np.asarray(requested, dtype=np.intp), lca, variances
             )
             return covariance
         if unit_loadings:

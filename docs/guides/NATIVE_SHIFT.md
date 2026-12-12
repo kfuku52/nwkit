@@ -194,7 +194,9 @@ and does not transmit alpha limits or selection uncertainty.
 
 `--resume-model previous.json` regenerates requested artifacts only when input,
 complete configuration and implementation fingerprints match. The implementation
-fingerprint includes Python sources and numerical dependency versions. Edits
+fingerprint includes Python sources, numerical dependency versions and, from
+0.48.0, the SHA-256 of the compiled `nwkit._kernels` extension. Keep the
+original installation for replay across an upgrade or a different build. Edits
 confined to the standalone tree drawing modules and the version-only package
 declaration permit reuse. Shared utilities, fitting code and new modules remain
 part of the fingerprint. A model saved with

@@ -12,7 +12,8 @@
 
    The release runner derives `SOURCE_DATE_EPOCH` from the current commit when
    it is not already set, runs all quality and security gates, builds both
-   wheel paths, and compares their bytes and contents.
+   wheel paths, and compares their bytes and contents. The wheel targets the
+   build interpreter and platform. The sdist contains the Cython source.
    Replicated scientific studies are separate from this regression gate. For
    changes to their models or uncertainty methods, run the affected studies
    with `python tools/check.py test -- --run-studies -m study -s -rs`, following
@@ -28,9 +29,16 @@
 5. The tag starts the `Release` workflow, which verifies the source and tests,
    builds byte-for-byte reproducible distributions, and creates the GitHub
    Release.
-6. Bioconda discovers tagged upstream releases, so its `nwkit` recipe is
-   updated for major and minor releases only. Patch-only versions are
-   intentionally not autobumped.
+6. For a major or minor release, check the [Bioconda recipe](https://github.com/bioconda/bioconda-recipes/blob/master/recipes/nwkit/meta.yaml).
+   The distribution check renders `packaging/bioconda/meta.yaml.in` as
+   `dist/nwkit-bioconda.yaml`, using the SHA-256 of the normalized sdist.
+   Use the recipe attached to the GitHub release and verify its checksum
+   against that release's `nwkit-<version>.tar.gz` before submitting the
+   recipe as `recipes/nwkit/meta.yaml` to bioconda-recipes. The checksum
+   of a local test build may differ from the release checksum.
+   The first release with Cython requires platform builds in place of
+   `noarch: python`. Keep the C compiler in `build` and Cython in `host`.
+   Review dependency changes even if an automatic version bump is open.
 
 Do not create release tags manually unless recovering the automated workflow.
 If recovery is necessary, point the annotated tag at the commit that passed

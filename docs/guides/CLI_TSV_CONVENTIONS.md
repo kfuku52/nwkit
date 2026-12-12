@@ -52,6 +52,14 @@ their parser defaults unless supplied explicitly; model/configuration input
 files are read only by the options that name them. The optional IQ-TREE worker
 has its own [CLI/environment/PATH precedence](IQTREE_LIBRARY.md#runtime-selection).
 
+`NWKIT_COVARIANCE_THREADS` sets a positive integer thread limit for Gaussian
+covariance matrices with unit branch loadings, including Brownian motion.
+The default limit is four. Set it to one for serial calculation. Parallel
+execution requires at least 512 requested nodes on the main thread outside
+a Python multiprocessing worker. The pool is also limited by the available
+CPU count and one thread per 128 rows. This setting leaves BLAS and command
+worker options unchanged.
+
 `image` also reads `NWKIT_IMAGE_LOOKUP_WORKERS` and
 `NWKIT_IMAGE_DOWNLOAD_WORKERS` as positive integer worker counts, capped at the
 number of species. Download workers default to four; lookup workers default to

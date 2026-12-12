@@ -3,6 +3,7 @@
 
 # Source hashes in calibration evidence refer to repository LF bytes.
 *.py text eol=lf
+*.pyx text eol=lf
 
 # Bundled AngioCal records are verified against their canonical LF checksum.
 nwkit/data_angiocal/*.tsv text eol=lf

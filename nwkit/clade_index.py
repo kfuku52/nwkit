@@ -4,23 +4,17 @@ from io import StringIO
 
 import numpy as np
 
+from nwkit._kernels import ancestors as _ancestors
+from nwkit._kernels import dense_names
+
 CLADE_ID_PREFIX = "clade-sha256:"
-_POSITIONS_BY_BYTE = tuple(
-    tuple(bit for bit in range(8) if value & (1 << bit)) for value in range(256)
-)
 
 
 def names_from_mask(mask, leaf_names):
     remaining = int(mask)
     length = remaining.bit_length()
     if remaining >= 0 and length >= 64 and 32 * remaining.bit_count() >= length:
-        # Dense masks need only one byte conversion and small table lookups.
-        packed = remaining.to_bytes((length + 7) // 8, "little")
-        return [
-            leaf_names[byte * 8 + bit]
-            for byte, value in enumerate(packed)
-            for bit in _POSITIONS_BY_BYTE[value]
-        ]
+        return dense_names(remaining.to_bytes((length + 7) // 8, "little"), leaf_names)
     names = []
     offset = 0
     while remaining:
@@ -133,21 +127,22 @@ class LcaIndex:
         ancestors = np.asarray(self.ancestors, dtype=np.intp)
 
         def lookup(first, second):
-            swap = depths[first] < depths[second]
-            deeper = np.where(swap, second, first)
-            shallower = np.where(swap, first, second)
-            difference = depths[deeper] - depths[shallower]
-            for level, level_ancestors in enumerate(ancestors):
-                deeper = np.where(
-                    difference & (1 << level), level_ancestors[deeper], deeper
-                )
-            equal = deeper == shallower
-            for level_ancestors in ancestors[::-1]:
-                higher_deep = level_ancestors[deeper]
-                higher_shallow = level_ancestors[shallower]
-                lift = higher_deep != higher_shallow
-                deeper = np.where(lift, higher_deep, deeper)
-                shallower = np.where(lift, higher_shallow, shallower)
-            return np.where(equal, deeper, ancestors[0, deeper])
+            left, right, output = _pair_buffers(first, second, np.intp)
+            _ancestors(depths, ancestors, left, right, output.reshape(left.shape))
+            return output
 
         return lookup
+
+
+def _pair_buffers(first, second, dtype):
+    """Expose broadcast node pairs as strided matrices without expanding grids."""
+    left, right = np.broadcast_arrays(first, second)
+    if left.dtype.kind not in "iu" or right.dtype.kind not in "iu":
+        raise IndexError("Node indices must be integers.")
+    output = np.empty(left.shape, dtype=dtype)
+    shape = left.shape if left.ndim == 2 else (left.size, 1)
+    return (
+        np.asarray(left, dtype=np.intp).reshape(shape),
+        np.asarray(right, dtype=np.intp).reshape(shape),
+        output,
+    )

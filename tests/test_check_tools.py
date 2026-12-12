@@ -430,3 +430,34 @@ def test_verified_ete_patch_produces_importable_module_names(path):
 def test_ete_patch_refuses_an_unreviewed_source_change():
     with pytest.raises(ValueError, match="revalidate or remove"):
         ete_build.patch_setup("new upstream implementation")
+
+
+def test_distribution_checker_requires_one_platform_wheel(tmp_path):
+    checker = load_tool("check_dist")
+    prefix = f"nwkit-{checker.__version__}-"
+    pure = tmp_path / (prefix + "py3-none-any.whl")
+    pure.touch()
+    with pytest.raises(RuntimeError, match="platform wheel"):
+        checker._wheel(tmp_path)
+    native = tmp_path / (prefix + "cp314-cp314-linux_x86_64.whl")
+    native.touch()
+    with pytest.raises(RuntimeError, match="platform wheel"):
+        checker._wheel(tmp_path)
+    pure.unlink()
+    assert checker._wheel(tmp_path) == native
+
+
+def test_bioconda_recipe_tracks_native_sdist_and_dependencies(tmp_path):
+    import hashlib
+
+    checker = load_tool("check_dist")
+    source = tmp_path / f"nwkit-{checker.__version__}.tar.gz"
+    source.write_bytes(b"release bytes")
+    text = checker._bioconda_recipe(source)
+    assert f'set version = "{checker.__version__}"' in text
+    assert hashlib.sha256(source.read_bytes()).hexdigest() in text
+    assert "noarch:" not in text
+    assert "compiler('c')" in text
+    assert "cython >=3.1" in text.split("  host:")[1].split("  run:")[0]
+    assert "cython" not in text.split("  run:")[1]
+    assert "nwkit._kernels" in text

@@ -1,7 +1,9 @@
 """Validate reproducibility and contents of built NWKIT distributions."""
 
+import hashlib
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import zipfile
 from pathlib import Path
@@ -10,7 +12,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 from nwkit import __version__  # noqa: E402
 
-WHEEL_NAME = f"nwkit-{__version__}-py3-none-any.whl"
+
+def _wheel(directory: Path) -> Path:
+    wheels = list(directory.glob(f"nwkit-{__version__}-*.whl"))
+    if len(wheels) != 1 or wheels[0].name.endswith("-any.whl"):
+        raise RuntimeError(f"Expected one platform wheel in {directory}, got {wheels}")
+    return wheels[0]
 
 
 def _same_contents(first: Path, second: Path) -> bool:
@@ -21,9 +28,25 @@ def _same_contents(first: Path, second: Path) -> bool:
         return not right.read(1)
 
 
+def _bioconda_recipe(sdist: Path) -> str:
+    """Bind the recipe to the exact normalized release asset."""
+    template = PROJECT_ROOT / "packaging" / "bioconda" / "meta.yaml.in"
+    digest = hashlib.sha256()
+    with sdist.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return (
+        template.read_text(encoding="utf-8")
+        .replace("@VERSION@", __version__)
+        .replace("@SHA256@", digest.hexdigest())
+    )
+
+
 def main() -> int:
-    direct_wheel = PROJECT_ROOT / "direct-dist" / WHEEL_NAME
-    wheel = PROJECT_ROOT / "dist" / WHEEL_NAME
+    direct_wheel = _wheel(PROJECT_ROOT / "direct-dist")
+    wheel = _wheel(PROJECT_ROOT / "dist")
+    if direct_wheel.name != wheel.name:
+        raise RuntimeError("Direct and sdist-built wheel tags differ.")
     direct_sdist = PROJECT_ROOT / "direct-dist" / f"nwkit-{__version__}.tar.gz"
     sdist = PROJECT_ROOT / "dist" / f"nwkit-{__version__}.tar.gz"
     for artifact in (direct_wheel, wheel, direct_sdist, sdist):
@@ -78,7 +101,8 @@ def main() -> int:
     }
     with zipfile.ZipFile(wheel) as archive:
         members = set(archive.namelist())
-    missing = required_wheel - members
+    extension = "nwkit/_kernels" + sysconfig.get_config_var("EXT_SUFFIX")
+    missing = (required_wheel | {extension}) - members
     if missing:
         raise RuntimeError(f"Wheel is missing required members: {sorted(missing)}")
     if any(
@@ -97,6 +121,10 @@ def main() -> int:
 
     with tarfile.open(sdist, "r:gz") as archive:
         sdist_members = set(archive.getnames())
+    if any(name.endswith((".so", ".pyd", "/_kernels.c")) for name in sdist_members):
+        raise RuntimeError(
+            "Source distribution contains a compiled or generated extension."
+        )
     if any(
         "__pycache__" in member.split("/") or member.endswith((".pyc", ".pyo"))
         for member in sdist_members
@@ -117,6 +145,8 @@ def main() -> int:
     )
     required_sdist.update(
         {
+            "/nwkit/_kernels.pyx",
+            "/packaging/bioconda/meta.yaml.in",
             "/docs/guides/BRANCH_GAUSSIAN.md",
             "/examples/reconciliation/toy.json",
             "/examples/reconciliation/toy.recphyloxml",
@@ -331,6 +361,9 @@ def main() -> int:
         check=True,
     )
     subprocess.run(["check-wheel-contents", str(wheel)], check=True)
+    sdist.with_name("nwkit-bioconda.yaml").write_text(
+        _bioconda_recipe(sdist), encoding="utf-8"
+    )
     print("Distribution reproducibility and contents are valid.")
     return 0
 

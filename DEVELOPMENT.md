@@ -11,6 +11,13 @@ python -m pip install -U pip
 python -m pip install -c constraints-dev.txt -e '.[dev,image]'
 ```
 
+Install a C compiler and Python development headers before the editable build.
+Pip installs Cython >=3.1 in its isolated build environment. Rerun
+`python -m pip install --no-deps -e .` after editing `nwkit/_kernels.pyx`,
+changing compiler options or switching Python versions. The extension must
+match the interpreter running the checkout. A regular wheel installation can
+be tested from outside the checkout to avoid importing the source directory.
+
 The image extra needs a native Cairo installation; see the installation notes
 in the [README](README.md). Runtime dependency ranges are intentionally separate
 from `constraints-dev.txt`; do not add upper bounds without a demonstrated
@@ -22,6 +29,7 @@ Before reusing an environment, run its Python and check imports, not just
 ```sh
 python -c 'import sys; assert sys.version_info >= (3, 10); print(sys.version)'
 python -m pip check
+python -c 'import nwkit._kernels; print(nwkit._kernels.__file__)'
 python -c 'from ete4 import Tree; import numpy, scipy.linalg, scipy.sparse.linalg, pandas, matplotlib, PIL; assert len(list(Tree("(A:1,B:1);", parser=1).leaves())) == 2'
 python -m nwkit --version
 ```
@@ -335,6 +343,11 @@ entrypoint and orchestration. Preserve artist order, coordinates, and existing
 option meanings when changing these boundaries.
 
 ## Measure actual behavior before and after
+
+For the Cython paths, follow the [kernel and PGLS comparison](docs/validation/CYTHON_KERNELS.md).
+It includes serial and threaded runs and checks the returned arrays byte for
+byte. For any benchmark that imports a checkout at 0.48.0 or later, build its
+extension in place first using the editable installation above.
 
 The benchmark runner imports the selected checkout in a fresh process for each
 repetition and uses one BLAS/OpenMP thread. `--baseline` can point at an archived
