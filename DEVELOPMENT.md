@@ -18,8 +18,11 @@ changing compiler options or switching Python versions. The extension must
 match the interpreter running the checkout. A regular wheel installation can
 be tested from outside the checkout to avoid importing the source directory.
 
-The image extra needs a native Cairo installation; see the installation notes
-in the [README](README.md). Runtime dependency ranges are intentionally separate
+The `test` and `dev` extras include Matplotlib and Pillow. The `image` extra
+adds CairoSVG and needs native Cairo. See the [installation notes](README.md#optional-graphics).
+To check the base install, install the wheel in a fresh environment and run
+the [quick start](docs/guides/QUICK_START.md) outside the checkout before
+installing any extras. Runtime dependency ranges are intentionally separate
 from `constraints-dev.txt`; do not add upper bounds without a demonstrated
 incompatibility.
 

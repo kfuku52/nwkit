@@ -2201,6 +2201,7 @@ def command_draw(args):
 pdraw = subparsers.add_parser(
     "draw",
     help="Draw a phylogenetic tree with tip images, support, categorical properties, and node-probability annotations",
+    description="Drawing requires Matplotlib and Pillow (nwkit[plot]). SVG tip images also require CairoSVG and native Cairo.",
     parents=[p_tree_input, p_species, p_tip_table_policy],
 )
 pdraw.add_argument(
@@ -3251,7 +3252,7 @@ pimage.add_argument(
     default="original",
     type=str,
     choices=["original", "png", "jpg"],
-    help="default=%(default)s: Optional normalized output format. "
+    help="default=%(default)s: Optional normalized output format. Raster validation and image processing require Pillow. "
     'SVG rasterization requires the optional "nwkit[image]" dependency set.',
 )
 pimage.add_argument(
@@ -6296,6 +6297,30 @@ def _preload_tree_backend():
         sys.meta_path.remove(finder)
 
 
+def _check_plot_dependencies(args):
+    """Fail before reading inputs or running inference for a requested figure."""
+    if not (
+        args.command in {"draw", "radte-compare"}
+        or getattr(args, "figure_out", None)
+        or getattr(args, "map_figure_out", None)
+    ):
+        return
+
+    from importlib import import_module
+
+    try:
+        import_module("PIL.Image")
+        import_module("matplotlib")
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"PIL", "PIL.Image", "matplotlib"}:
+            raise
+        raise RuntimeError(
+            "Figure output requires Matplotlib and Pillow (nwkit[plot]). "
+            "Run 'python -m pip install matplotlib Pillow' or "
+            "'conda install -c conda-forge matplotlib-base pillow'."
+        ) from exc
+
+
 def main(argv=None):
     is_console_invocation = argv is None
     raw_argv = list(sys.argv[1:] if argv is None else argv)
@@ -6330,6 +6355,7 @@ def main(argv=None):
             from nwkit.provenance import validate_command_path_roles
 
             _validate_stdin_ownership(args)
+            _check_plot_dependencies(args)
             validate_command_path_roles(args)
 
             def invoke_handler(parsed_args):

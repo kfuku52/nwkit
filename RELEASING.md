@@ -33,12 +33,17 @@
    The distribution check renders `packaging/bioconda/meta.yaml.in` as
    `dist/nwkit-bioconda.yaml`, using the SHA-256 of the normalized sdist.
    Use the recipe attached to the GitHub release and verify its checksum
-   against that release's `nwkit-<version>.tar.gz` before submitting the
-   recipe as `recipes/nwkit/meta.yaml` to bioconda-recipes. The checksum
-   of a local test build may differ from the release checksum.
-   The first release with Cython requires platform builds in place of
-   `noarch: python`. Keep the C compiler in `build` and Cython in `host`.
-   Review dependency changes even if an automatic version bump is open.
+   against that release's `nwkit-<version>.tar.gz`. The checksum of a local
+   test build may differ from the release checksum.
+   For the first split release, move `recipes/nwkit/meta.yaml` to
+   `recipes/nwkit-split/meta.yaml` in bioconda-recipes and submit the
+   generated recipe there. Review the output and dependency changes even
+   if an automatic version bump is open.
+   Lint the new recipe and test both outputs. Only `nwkit-core` owns files
+   and builds the platform extension (C compiler in `build`, Cython in `host`).
+   Verify that it runs the quick start without graphics. The `nwkit`
+   metapackage must install the same core version for the selected Python
+   and render a PDF.
 
 Do not create release tags manually unless recovering the automated workflow.
 If recovery is necessary, point the annotated tag at the commit that passed

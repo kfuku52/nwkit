@@ -456,9 +456,31 @@ def test_bioconda_recipe_tracks_native_sdist_and_dependencies(tmp_path):
     text = checker._bioconda_recipe(source)
     assert f'set version = "{checker.__version__}"' in text
     assert hashlib.sha256(source.read_bytes()).hexdigest() in text
-    assert "noarch:" not in text
-    assert "compiler('c')" in text
-    assert "stdlib('c')" in text.split("  build:")[1].split("  host:")[0]
-    assert "cython >=3.1" in text.split("  host:")[1].split("  run:")[0]
-    assert "cython" not in text.split("  run:")[1]
-    assert "nwkit._kernels" in text
+    core, full = text.split("  - name: nwkit-core\n")[1].split("  - name: nwkit\n")
+    build, host_run = core.split("      host:")
+    host, run = host_run.split("      run:")
+    assert "noarch:" not in core
+    assert "compiler('c')" in build and "stdlib('c')" in build
+    assert "cython >=3.1" in host and "cython" not in run
+    assert "nwkit._kernels" in core
+    assert "noarch: generic" in full and "nwkit-core =={{ version }}" in full
+    for package in ("matplotlib-base", "pillow"):
+        assert package not in core and package in full
+    assert "nwkit draw" in full
+
+
+def test_graphics_extras_keep_the_base_install_lightweight():
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    config = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    project = tomllib.loads(config.read_text(encoding="utf-8"))["project"]
+    extras = project["optional-dependencies"]
+    base = " ".join(project["dependencies"]).lower()
+    for package in ("matplotlib", "Pillow", "CairoSVG"):
+        assert package.lower() not in base
+    for extra in ("plot", "image", "test", "dev"):
+        assert {"matplotlib", "Pillow"} <= set(extras[extra])
+    assert "CairoSVG" in extras["image"] and "CairoSVG" not in extras["plot"]

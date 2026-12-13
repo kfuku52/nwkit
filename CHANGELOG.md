@@ -4,6 +4,13 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-13
+
+- Move Matplotlib and Pillow out of the base pip installation. Install the
+  `plot` extra for figures or `image` for figures and SVG rasterization.
+  The Bioconda recipe adds a lightweight `nwkit-core` package and keeps
+  drawing support in `nwkit`.
+
 ## [0.48.1] - 2026-12-13
 
 - Reduce startup time for tree commands, accelerate MAD rooting and clade

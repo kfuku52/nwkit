@@ -5,14 +5,10 @@ import io
 import json
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.backends.backend_pdf import PdfPages
 
 from nwkit.output_transaction import output_transaction, validate_output_targets
-from nwkit.radte_compare_plot import comparison_figure as _comparison_figure
-from nwkit.radte_compare_plot import components_figure as _components_figure
 from nwkit.result_plot_data import load_dating_plot_data, radte_plot_protected_paths
 from nwkit.util import validate_outputs_do_not_replace_inputs
 
@@ -186,16 +182,21 @@ def _input_hashes(inputs):
 
 
 def _write_comparison_pdf(path, runs, components, level):
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    from nwkit.radte_compare_plot import comparison_figure, components_figure
+
     existing = set(plt.get_fignums())
     try:
         with (
             plt.rc_context({"font.family": "DejaVu Sans", "font.size": 9}),
             PdfPages(path) as pdf,
         ):
-            fig = _comparison_figure(runs, level)
+            fig = comparison_figure(runs, level)
             pdf.savefig(fig)
             plt.close(fig)
-            fig = _components_figure(components, runs["fixed"])
+            fig = components_figure(components, runs["fixed"])
             pdf.savefig(fig)
             plt.close(fig)
     finally:

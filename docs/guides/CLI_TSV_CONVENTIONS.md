@@ -537,9 +537,8 @@ The nearest annotated ancestor supplies the colour until a nested annotation
 overrides it. A root annotation can colour all descendants. The default scope
 `branch` applies a colour only to an annotated incoming branch. Branch widths
 are controlled separately by `--branch-width` and `--branch-width-property`.
-SVG uses the
-standard installation. Panel PDF and 300-dpi PNG export use the existing
-`nwkit[image]` extra and native Cairo.
+Panel SVG output requires [`nwkit[plot]`](../../README.md#optional-graphics).
+Panel PDF and 300-dpi PNG export require the `nwkit[image]` extra and native Cairo.
 
 `draw --node-label-property branch_id --node-label-target all` computes the same
 input-tree IDs as `nwk2table` and `asr`. Labels are integers and are assigned before

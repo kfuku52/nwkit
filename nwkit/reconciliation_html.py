@@ -14,7 +14,6 @@ import zipfile
 from pathlib import Path
 
 from nwkit.reconciliation_bounds import fitted_scene
-from nwkit.reconciliation_render import write_scene
 
 
 def _json(value):
@@ -177,6 +176,8 @@ def write_html(
     transparent=False,
     pdf_scene=None,
 ):
+    from nwkit.reconciliation_render import write_scene
+
     with tempfile.TemporaryDirectory(prefix="nwkit-offline-pdf-") as folder:
         pdf = Path(folder) / "document.pdf"
         write_scene(
