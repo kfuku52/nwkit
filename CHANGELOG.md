@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.49.1] - 2026-12-13
+
+- Skip the Bioconda Python 3.10 build on Linux aarch64 where a compatible
+  ETE4 package is unavailable. Other platforms and pip retain Python 3.10 support.
+
 ## [0.49.0] - 2026-12-13
 
 - Move Matplotlib and Pillow out of the base pip installation. Install the

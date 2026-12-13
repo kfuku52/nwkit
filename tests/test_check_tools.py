@@ -456,10 +456,12 @@ def test_bioconda_recipe_tracks_native_sdist_and_dependencies(tmp_path):
     text = checker._bioconda_recipe(source)
     assert f'set version = "{checker.__version__}"' in text
     assert hashlib.sha256(source.read_bytes()).hexdigest() in text
+    assert "additional-platforms:\n    - linux-aarch64\n    - osx-arm64" in text
     core, full = text.split("  - name: nwkit-core\n")[1].split("  - name: nwkit\n")
     build, host_run = core.split("      host:")
     host, run = host_run.split("      run:")
     assert "noarch:" not in core
+    assert "skip: true  # [linux and aarch64 and py==310]" in build
     assert "compiler('c')" in build and "stdlib('c')" in build
     assert "cython >=3.1" in host and "cython" not in run
     assert "nwkit._kernels" in core
