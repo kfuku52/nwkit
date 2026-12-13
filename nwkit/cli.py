@@ -6263,6 +6263,39 @@ def _warn_deprecated_option_aliases(argv, command):
         )
 
 
+def _preload_tree_backend():
+    """Avoid ETE's optional EvolTree statistics import in tree-only CLI jobs."""
+    if "ete4" in sys.modules or "scipy.stats" in sys.modules:
+        return
+
+    from importlib import import_module
+    from importlib.abc import MetaPathFinder
+    from threading import get_ident
+
+    # ETE 4.4 eagerly imports scipy.stats for an optional chi-square test.
+    # None of these commands use EvolTree. Select ETE's built-in implementation
+    # only during that import, leaving other threads and NWKIT imports alone.
+    # Remove this hook once ETE defers the test dependency itself.
+    owner = get_ident()
+
+    class SkipEvolStats(MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if (
+                fullname == "scipy.stats"
+                and "ete4.evol.evoltree" in sys.modules
+                and get_ident() == owner
+            ):
+                raise ModuleNotFoundError(fullname, name=fullname)
+            return None
+
+    finder = SkipEvolStats()
+    sys.meta_path.insert(0, finder)
+    try:
+        import_module("ete4")
+    finally:
+        sys.meta_path.remove(finder)
+
+
 def main(argv=None):
     is_console_invocation = argv is None
     raw_argv = list(sys.argv[1:] if argv is None else argv)
@@ -6277,6 +6310,23 @@ def main(argv=None):
         try:
             if getattr(args, "audit", None) == "-":
                 raise ValueError("'--audit' requires a file path, not '-'.")
+            if is_console_invocation and args.command in {
+                "convert",
+                "drop",
+                "info",
+                "intersection",
+                "label",
+                "nhx2nwk",
+                "printlabel",
+                "prune",
+                "reconcile",
+                "root",
+                "sample",
+                "sanitize",
+                "subtree",
+                "validate",
+            }:
+                _preload_tree_backend()
             from nwkit.provenance import validate_command_path_roles
 
             _validate_stdin_ownership(args)

@@ -7,6 +7,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import SuperLU, splu
 
+from nwkit._kernels import propagate_affine
 from nwkit.gaussian import (
     _factor_sparse_lu_with_pivots,
     _sparse_lu_logdet,
@@ -184,15 +185,13 @@ class GmrfPredictorUncertainty:
 
 
 def _propagate_sparse_tree_draw(parents, slopes, innovations):
-    # Branch arithmetic is sequential. Unbox the buffers once so each step
-    # uses native float arithmetic without creating NumPy scalars.
-    parents = parents.tolist()
-    slopes = slopes.tolist()
-    states = innovations.tolist()
-    for index, parent in enumerate(parents):
-        parent_value = 0.0 if parent < 0 else states[parent]
-        states[index] = slopes[index] * parent_value + states[index]
-    return np.asarray(states)
+    state = np.array(innovations, dtype=float, copy=True)
+    propagate_affine(
+        np.asarray(parents, dtype=np.intp),
+        np.asarray(slopes, dtype=float),
+        state,
+    )
+    return state
 
 
 def factor_sparse_positive_definite(

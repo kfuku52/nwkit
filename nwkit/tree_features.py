@@ -1,4 +1,3 @@
-from collections import defaultdict
 from itertools import chain
 from typing import Any
 
@@ -204,40 +203,43 @@ def foreground_components(tree, foreground):
 
 def patristic_distances(tree):
     """All tip distances in O(N^2), without repeated whole-tree LCA scans."""
-    graph = defaultdict(list)
-    root = tree.root if hasattr(tree, "root") else tree
-    order, pending = [], [root]
-    while pending:
-        parent = pending.pop()
-        order.append(parent)
-        pending.extend(reversed(tree_children(parent)))
-        for child in tree_children(parent):
+    import numpy as np
+
+    from nwkit._kernels import patristic_rows
+
+    _, order = _tree_order(tree)
+    names = _validated_tip_names(order)
+    index = {node: i for i, node in enumerate(order)}
+    # The parent precedes the children in each adjacency list. Preserve DFS
+    # insertion order and accumulate each direction from its own starting tip.
+    offsets = [0]
+    tips = []
+    for i, node in enumerate(order):
+        children = tree_children(node)
+        if not children:
+            tips.append(i)
+        offsets.append(offsets[-1] + len(children) + int(i != 0))
+    neighbours = np.empty(offsets[-1], dtype=np.intp)
+    lengths = np.empty(offsets[-1])
+    for i, node in enumerate(order):
+        start = offsets[i] + int(i != 0)
+        for edge, child in enumerate(tree_children(node), start):
             length = (
                 getattr(child, "branch_length", None)
                 if hasattr(child, "clades")
                 else child.dist
             ) or 0.0
-            graph[parent].append((child, length))
-            graph[child].append((parent, length))
-    _validated_tip_names(order)
-    leaves = {
-        tip: tip.name for tip in (node for node in order if not tree_children(node))
-    }
-    result = {}
-    for tip, name in leaves.items():
-        row, stack = {}, [(tip, None, 0.0)]
-        while stack:
-            node, previous, distance = stack.pop()
-            leaf_name = leaves.get(node)
-            if leaf_name is not None:
-                row[leaf_name] = distance
-                if previous is not None:
-                    continue  # A reached tip has no onward edges.
-            for child, length in graph[node]:
-                if child is not previous:
-                    stack.append((child, node, distance + length))
-        result[name] = row
-    return result
+            j = index[child]
+            neighbours[edge] = j
+            neighbours[offsets[j]] = i
+            lengths[edge] = lengths[offsets[j]] = length
+    return patristic_rows(
+        names,
+        np.asarray(tips, dtype=np.intp),
+        np.asarray(offsets, dtype=np.intp),
+        neighbours,
+        lengths,
+    )
 
 
 def projected_clade_candidates(wanted, records, shared_taxa, original_taxa):

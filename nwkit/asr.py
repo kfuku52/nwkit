@@ -15,6 +15,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.special import gammainc, gammaincinv, gammaln, logsumexp
 from scipy.stats import poisson
 
+from nwkit._kernels import mk_parent
 from nwkit.asr_input import (
     AsrSettings,
     asr_standard_error_columns,
@@ -681,12 +682,32 @@ def _compute_log_inside_likelihoods(
                 tree, rate_matrix, prepared_branches=prepared_branches
             )
     num_states = sample_matrix.shape[0]
-    inside = dict()
+    inside: dict[Any, np.ndarray] = {}
     log_scales = dict()
     child_terms: dict[Any, Any] = {}
     transition_matrices = dict()
     prepared_generators: dict[int, tuple[Callable, dict]] = {}
     er_descriptions = {}
+    # During fitting the child messages can be consumed immediately. Keep
+    # just the last log matrix for consecutive branches of equal length.
+    native_score = not retain_messages and num_states <= _MAX_DIRECT_LOG_SUM_STATES
+    previous_matrix = previous_log = None
+
+    def score_terms(children):
+        nonlocal previous_matrix, previous_log
+        for child in children:
+            if fixed_transition_matrices is None:
+                _, log_matrix = _mk_regime_edge_transition(
+                    rate_matrix[child], child.dist, prepared_generators
+                )
+            else:
+                matrix = fixed_transition_matrices[child]
+                if matrix is not previous_matrix:
+                    previous_log = np.asarray(_log_probabilities(matrix), dtype=float)
+                    previous_matrix = matrix
+                log_matrix = previous_log
+            yield log_matrix, inside.pop(child)[None, :]
+
     structured = _structured_er and num_states >= 32
     for node in tree.traverse(strategy="postorder"):
         if node.is_leaf:
@@ -698,11 +719,20 @@ def _compute_log_inside_likelihoods(
             log_scales[node] = 0.0
             continue
 
-        likelihood = np.zeros(num_states, dtype=float)
+        children = node.get_children()
         log_scale = 0.0
+        if native_score:
+            for child in children:
+                log_scale += log_scales.pop(child)
+            normalized, scales = mk_parent(score_terms(children), 1, num_states)
+            inside[node] = normalized[0]
+            log_scales[node] = log_scale + float(scales[0])
+            continue
+
+        likelihood = np.zeros(num_states, dtype=float)
         if retain_messages:
             child_terms[node] = dict()
-        for child in node.get_children():
+        for child in children:
             if fixed_transition_matrices is not None:
                 matrix = fixed_transition_matrices[child]
                 if not structured:
@@ -1739,6 +1769,11 @@ def _mixture_log_likelihoods(compiled, tips, log_prior, log_transitions):
     for index in compiled.postorder:
         children = compiled.children[index]
         if not children:
+            continue
+        if len(log_prior) <= _MAX_DIRECT_LOG_SUM_STATES:
+            terms = ((log_transitions[child], inside.pop(child)) for child in children)
+            inside[index], scale = mk_parent(terms, len(log_scales), len(log_prior))
+            log_scales += scale
             continue
         likelihood = np.zeros((len(log_scales), len(log_prior)))
         for child in children:

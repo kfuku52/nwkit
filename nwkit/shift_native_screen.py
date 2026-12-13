@@ -7,17 +7,20 @@ Every bootstrap search must regenerate this data-dependent candidate set.
 
 import numpy as np
 
+from nwkit._kernels import shift_tip_times
 from nwkit.gaussian_whitening import TreeWhitening
 from nwkit.shift_native_model import _normalized_ou_duration, covariance_geometry
 
 # Bound temporary whitening storage independently of the number of branches.
 _SCREEN_BLOCK_COLUMNS = 512
+# Keep the vectors used by expm1 small even on a ladder with nested intervals.
+_DURATION_BLOCK_ENTRIES = 65536
 
 
 def _screen_block_width(factor):
-    # Deep trees have many small rotation batches: amortize their traversal over
-    # more columns. Round up to a power of two, with bounded temporary storage.
-    traversal_width = 1 << (2 * len(factor.batches) - 1).bit_length()
+    # Keep the depth-based block boundaries and the resulting reduction order
+    # independent of how the whitening rotations are batched internally.
+    traversal_width = 1 << (2 * factor.num_levels - 1).bit_length()
     return min(4096, max(_SCREEN_BLOCK_COLUMNS, traversal_width))
 
 
@@ -54,19 +57,31 @@ def _effect_design(tree, design, alpha, branches=None):
             [tree.remaining_times[parents[tree.indices_by_branch[b]]] for b in branches]
         )
         return design * _normalized_ou_duration(alpha, ages)
-    leaves = tree.compiled.leaf_indices
     effects = np.zeros_like(design, dtype=float)
-    ages = np.empty(len(tree.times))
-    for column, branch in enumerate(branches):
-        node = tree.indices_by_branch[branch]
-        first, last = tree.tip_intervals[node]
-        ages[node] = tree.times[node]
-        for child in range(node + 1, leaves[last - 1] + 1):
-            ages[child] = ages[parents[child]] + tree.times[child]
-        rows = slice(first, last)
-        effects[rows, column] = design[rows, column] * _normalized_ou_duration(
-            alpha, ages[list(leaves[rows])]
+    nodes = np.asarray([tree.indices_by_branch[b] for b in branches], dtype=np.intp)
+    parents = np.asarray(parents, dtype=np.intp)
+    leaves = np.asarray(tree.compiled.leaf_indices, dtype=np.intp)
+    width = max(1, _DURATION_BLOCK_ENTRIES // len(leaves))
+    for offset in range(0, len(nodes), width):
+        block = nodes[offset : offset + width]
+        spans = [tree.tip_intervals[node] for node in block]
+        durations = np.empty(sum(last - first for first, last in spans))
+        shift_tip_times(
+            parents,
+            leaves,
+            tree.times,
+            block,
+            np.asarray(spans, dtype=np.intp),
+            durations,
         )
+        weights = _normalized_ou_duration(alpha, durations)
+        start = 0
+        for column, (first, last) in enumerate(spans, offset):
+            stop = start + last - first
+            effects[first:last, column] = (
+                design[first:last, column] * weights[start:stop]
+            )
+            start = stop
     return effects
 
 

@@ -14,6 +14,7 @@ import numpy as np
 from scipy.special import gammaln, logsumexp
 from scipy.stats import binom, gamma
 
+from nwkit._kernels import censored_columns, log_geometric_transition
 from nwkit._kernels import geometric_transition as _geometric_transition
 
 _LOG_PRUNING_WORKSPACE_BYTES = 1024**2
@@ -197,43 +198,14 @@ def _birth_death_log_transition(duplication, loss, time, max_count, max_tip_coun
 def _log_geometric_transition(
     log_a, log_b, log_survival, log_success, max_count, max_tip_count
 ):
-    result = np.full((max_count + 1, max_tip_count + 1), -np.inf)
-    result[0, 0] = 0.0
-    result[1:, 0] = np.arange(1, max_count + 1) * log_a
-    log_one = log_survival + log_success
-    positive = np.full(max_count, -np.inf)
-    block_size = _LOG_BRANCH_BLOCK_SIZE
-    blocked = max_count >= 8 * block_size and -log_a * (block_size - 1) <= 1024
-    if blocked:
-        terms = np.full(
-            ((max_count + block_size - 1) // block_size, block_size), -np.inf
-        )
-        offsets = log_a * np.arange(block_size)
-        carry_distances = log_a + offsets
-    for descendants in range(1, max_tip_count + 1):
-        # For n ancestors and k descendants, the last ancestor produces
-        # exactly one copy with probability d, or a positive geometric tail
-        # with continuation b. Its positive contribution obeys
-        # d*P[n-1,k-1] + b*positive[n,k-1]. Its extinction adds a*P[n-1,k].
-        positive = np.logaddexp(
-            log_one + result[:-1, descendants - 1], log_b + positive
-        )
-        if blocked:
-            # Remove the geometric weight only within short blocks, keeping
-            # the shift bounded. Combine completed blocks without subtraction.
-            terms.ravel()[:max_count] = positive
-            column_blocks = np.logaddexp.accumulate(terms - offsets, axis=1) + offsets
-            carry = column_blocks[:-1, -1].copy()
-            _weighted_log_prefix(carry, log_a * block_size)
-            column_blocks[1:] = np.logaddexp(
-                column_blocks[1:], carry[:, None] + carry_distances
-            )
-            column = column_blocks.ravel()[:max_count]
-        else:
-            column = positive.copy()
-            _weighted_log_prefix(column, log_a)
-        result[1:, descendants] = column
-    return result
+    return log_geometric_transition(
+        log_a,
+        log_b,
+        log_survival + log_success,
+        max_count,
+        max_tip_count,
+        _LOG_BRANCH_BLOCK_SIZE,
+    )
 
 
 def _censored_transition(duplication, loss, time, bound, cap, detection, *, log):
@@ -277,36 +249,14 @@ def _censored_transition(duplication, loss, time, bound, cap, detection, *, log)
 
 
 def _censored_recurrence(extinction, continuation, coefficient, bound, cap, weights):
-    from scipy.signal import lfilter
-
-    # Loop over detected counts, evaluating all ancestral counts at once.
-    # The geometric contribution advances in the detected-count dimension.
-    # Extinction of the last ancestor is a second geometric recurrence along
-    # the ancestral-count dimension, evaluated by the filter.
     by_count = np.zeros((cap + 1, bound + 1))
     if extinction == continuation == 0.0 and coefficient == 1.0:
         np.fill_diagonal(by_count[:cap], 1.0)
         by_count[cap, cap:] = 1.0
         return by_count.T.copy()
-    by_count[0, 0] = 1.0
-    by_count[0, 1:] = extinction
-    np.cumprod(by_count[0], out=by_count[0])
-    positive = np.zeros(bound)
-    numerator, denominator = (1.0,), (1.0, -extinction)
-    for observed in range(1, cap):
-        positive *= continuation
-        positive += coefficient * by_count[observed - 1, :-1]
-        by_count[observed, 1:] = lfilter(numerator, denominator, positive)
+    censored_columns(extinction, continuation, coefficient, by_count[:cap])
     by_count[cap, 1:] = np.cumsum(weights @ by_count[:cap, :-1])
     return by_count.T.copy()
-
-
-def _weighted_log_prefix(terms, log_weight):
-    # Double the accumulated span at each step without exponentiating.
-    shift = 1
-    while shift < len(terms):
-        terms[shift:] = np.logaddexp(terms[shift:], shift * log_weight + terms[:-shift])
-        shift *= 2
 
 
 def _one_way_log_transition(

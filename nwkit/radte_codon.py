@@ -6,6 +6,8 @@ from itertools import product
 
 import numpy as np
 
+from nwkit._kernels import encode_codon_row, singleton_counts
+
 # NCBI translation table 1, enumerated in T,C,A,G order.
 _CODE = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
 TRANSLATION = dict(zip(map("".join, product("TCAG", repeat=3)), _CODE, strict=True))
@@ -22,27 +24,25 @@ def encode_codons(seqs, names, codes):
         raise ValueError("Codon alignment length must be divisible by three.")
     matrix = np.empty((len(names), length // 3), dtype=np.uint64)
     ids = {c: i for i, c in enumerate(CODONS)}
-    masks: dict[str, int] = {}
+
+    def decode(token, name, j):
+        if "-" in token and token != "---":
+            raise ValueError(f"Partial codon gap in {name} at codon {j + 1}: {token}")
+        if any(c not in codes for c in token):
+            raise ValueError(f"Unsupported codon in {name} at codon {j + 1}: {token}")
+        possible = map("".join, product(*(codes[c] for c in token)))
+        mask = sum(1 << ids[c] for c in possible if c in ids)
+        if not mask:
+            raise ValueError(f"Stop codon in {name} at codon {j + 1}: {token}")
+        return mask
+
+    symbols = bytearray(128)
+    alphabet = [code for code in codes if code.isascii()]
+    for i, code in enumerate(alphabet, 1):
+        symbols[ord(code)] = i
+    cache = np.zeros((len(alphabet) + 1,) * 3, dtype=np.uint64)
     for i, name in enumerate(names):
-        sequence = seqs[name]
-        for j in range(length // 3):
-            token = sequence[3 * j : 3 * j + 3]
-            mask = masks.get(token)
-            if mask is None:
-                if "-" in token and token != "---":
-                    raise ValueError(
-                        f"Partial codon gap in {name} at codon {j + 1}: {token}"
-                    )
-                if any(c not in codes for c in token):
-                    raise ValueError(
-                        f"Unsupported codon in {name} at codon {j + 1}: {token}"
-                    )
-                possible = map("".join, product(*(codes[c] for c in token)))
-                mask = sum(1 << ids[c] for c in possible if c in ids)
-                if not mask:
-                    raise ValueError(f"Stop codon in {name} at codon {j + 1}: {token}")
-                masks[token] = mask
-            matrix[i, j] = mask
+        encode_codon_row(seqs[name], name, symbols, cache, matrix[i], decode)
     return matrix, CODONS
 
 
@@ -66,16 +66,37 @@ def empirical_matrix(model):
     return exchange[np.ix_(indices, indices)], frequencies[indices] / frequencies.sum()
 
 
-def codon_matrix(model, patterns, weights, kappa, omega, frequency):
-    counts = np.array(
-        [
-            np.sum(weights * np.sum(patterns == np.uint64(1 << i), axis=0))
-            for i in range(len(CODONS))
-        ],
+def state_counts(patterns, weights, states):
+    # Site multiplicities from np.unique are integers. Preserve the original
+    # reduction for callers supplying fractional weights or custom arrays.
+    if (
+        patterns.dtype in (np.uint32, np.uint64)
+        and isinstance(weights, np.ndarray)
+        and weights.dtype == np.intp
+        and weights.shape == (patterns.shape[1],)
+    ):
+        return singleton_counts(patterns, weights, states).astype(float)
+    return np.array(
+        [np.sum(weights * np.sum(patterns == (1 << i), axis=0)) for i in range(states)],
         dtype=float,
     )
+
+
+@lru_cache(maxsize=1)
+def _gy94_edges():
+    source, target = np.nonzero(DISTANCES == 1)
+    transitions, nonsynonymous = [], []
+    for i, j in zip(source, target, strict=True):
+        a, b = CODONS[i], CODONS[j]
+        x, y = next((x, y) for x, y in zip(a, b, strict=True) if x != y)
+        transitions.append({x, y} in ({"A", "G"}, {"C", "T"}))
+        nonsynonymous.append(TRANSLATION[a] != TRANSLATION[b])
+    return source, target, np.asarray(transitions), np.asarray(nonsynonymous)
+
+
+def codon_matrix(model, patterns, weights, kappa, omega, frequency):
     if frequency == "f":
-        pi = counts + 0.5
+        pi = state_counts(patterns, weights, len(CODONS)) + 0.5
     elif frequency in {"f1x4", "f3x4"}:
         # Count known bases even when another position in the codon is ambiguous.
         nt = np.full((3, 4), 0.5)
@@ -105,15 +126,10 @@ def codon_matrix(model, patterns, weights, kappa, omega, frequency):
         if not np.isfinite([kappa, omega]).all() or min(kappa, omega) <= 0:
             raise ValueError("GY94 kappa and omega must be finite and positive.")
         exchange = np.zeros((len(CODONS), len(CODONS)))
-        for i, a in enumerate(CODONS):
-            for j, b in enumerate(CODONS):
-                if DISTANCES[i, j] != 1:
-                    continue
-                x, y = next((x, y) for x, y in zip(a, b, strict=True) if x != y)
-                transition = {x, y} in ({"A", "G"}, {"C", "T"})
-                exchange[i, j] = (kappa if transition else 1) * (
-                    omega if TRANSLATION[a] != TRANSLATION[b] else 1
-                )
+        source, target, transition, nonsynonymous = _gy94_edges()
+        exchange[source, target] = np.where(transition, kappa, 1.0) * np.where(
+            nonsynonymous, omega, 1.0
+        )
     else:
         exchange = empirical_matrix(model)[0]
     q = exchange * pi[None, :]

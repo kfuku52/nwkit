@@ -69,3 +69,31 @@ def test_lca_depth_lifting_bit_boundaries(difference):
                 ]
                 is expected
             )
+
+
+@pytest.mark.parametrize("extra", ["α_species", "a,b", 'q"uote', "", "one\ntwo"])
+def test_clade_csv_and_ids_match_ordered_tip_records(extra):
+    import csv
+    import hashlib
+    from io import StringIO
+
+    tree = Tree()
+    tree.add_child(name=extra)
+    for i in reversed(range(72)):
+        tree.add_child(name=f"種_{i}")
+    index = CladeIndex(tree)
+    for node in tree.traverse():
+        names = sorted(node.leaf_names())
+        stream = StringIO()
+        csv.writer(stream, lineterminator="").writerow(names)
+        assert index.csv_for_node(node) == stream.getvalue()
+        assert (
+            index.csv_for_mask(index.mask_by_node[node] | (1 << 99))
+            == stream.getvalue()
+        )
+        digest = hashlib.sha256(b"nwkit-clade-v1\0")
+        for name in names:
+            encoded = name.encode("utf-8")
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+        assert index.clade_id_for_node(node) == "clade-sha256:" + digest.hexdigest()

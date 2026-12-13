@@ -458,6 +458,7 @@ def test_bioconda_recipe_tracks_native_sdist_and_dependencies(tmp_path):
     assert hashlib.sha256(source.read_bytes()).hexdigest() in text
     assert "noarch:" not in text
     assert "compiler('c')" in text
+    assert "stdlib('c')" in text.split("  build:")[1].split("  host:")[0]
     assert "cython >=3.1" in text.split("  host:")[1].split("  run:")[0]
     assert "cython" not in text.split("  run:")[1]
     assert "nwkit._kernels" in text

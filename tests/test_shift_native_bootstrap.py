@@ -9,7 +9,7 @@ from nwkit.shift_native_bootstrap import (
     simulate_native_data,
 )
 from nwkit.shift_native_fit import NativeFitOptions, fit_native_layout
-from nwkit.shift_native_model import ShiftData, ShiftLayout
+from nwkit.shift_native_model import ShiftData, ShiftLayout, covariance_geometry
 from nwkit.shift_native_search import exhaustive_native_search
 from tests.test_shift_native_model import dense_reference
 from tests.test_shift_native_search import sample_data
@@ -61,6 +61,39 @@ def test_simulator_matches_independent_dense_covariance_and_original_units(root,
         np.testing.assert_allclose(
             np.cov(samples[:, :, j], rowvar=False), expected, atol=0.17
         )
+
+
+def test_seeded_simulation_replays_preorder_states_and_next_draw():
+    data = sample_data()
+    tree = data.tree
+    fit = fit_native_layout(
+        data,
+        ShiftLayout.build(tree),
+        alpha_height=0.7,
+        process_variance=1,
+        options=NativeFitOptions(root_model="OUrandomRoot"),
+    )
+    rng = np.random.default_rng(65)
+    actual = simulate_native_data(data, fit, rng)
+    reference = np.random.default_rng(65)
+    values = np.empty_like(data.values)
+    for j, model in enumerate(fit["fits"]):
+        slopes, variances, root = covariance_geometry(
+            tree, model.alpha_height, model.process_variance, model.root_model
+        )
+        state = [reference.normal() * np.sqrt(root)]
+        increments = np.sqrt(variances) * reference.normal(size=len(slopes))
+        for i, parent in enumerate(tree.compiled.parents[1:], 1):
+            state.append(slopes[i] * state[parent] + increments[i])
+        tips = np.asarray(state)[list(tree.compiled.leaf_indices)]
+        noise = reference.normal(size=len(tips)) * np.sqrt(model.measurement_variance)
+        values[:, j] = data.centers[j] + data.scales[j] * (
+            model.predicted + tips + noise
+        )
+    expected = ShiftData.build(tree, values, data.trait_names)
+    for key in ("centers", "scales", "values"):
+        np.testing.assert_array_equal(getattr(actual, key), getattr(expected, key))
+    assert rng.normal() == reference.normal()
 
 
 def test_simulation_preserves_missingness_and_known_error_units():

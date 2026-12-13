@@ -362,3 +362,50 @@ print(json.dumps(sorted(set(sys.modules) & {'numpy', 'pandas', 'scipy', 'ete4', 
         capture_output=True,
     )
     assert json.loads(result.stdout.splitlines()[-1]) == []
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["root", "--method", "mad", "--infile", "(A:1,B:1,C:1);"],
+        ["reconcile", "--infile", "(A_a_1,B_b_1);", "--species-tree", "(A_a,B_b);"],
+        ["info", "--infile", "(A,B);"],
+    ],
+)
+def test_tree_console_skips_unused_statistics_and_restores_imports(arguments):
+    import subprocess
+    import sys
+
+    code = """import sys
+from nwkit.cli import main
+assert main() is None
+assert 'scipy.stats' not in sys.modules
+assert 'pandas' not in sys.modules
+from scipy.stats import chi2
+assert 0 < chi2.cdf(1, 2) < 1
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, *arguments], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_tree_backend_import_failure_removes_temporary_finder(monkeypatch):
+    import importlib
+    import sys
+
+    from nwkit.cli import _preload_tree_backend
+
+    before = list(sys.meta_path)
+
+    def fail(name):
+        assert name == "ete4"
+        raise ImportError("broken ete4 installation")
+
+    with monkeypatch.context() as patch:
+        patch.delitem(sys.modules, "ete4", raising=False)
+        patch.delitem(sys.modules, "scipy.stats", raising=False)
+        patch.setattr(importlib, "import_module", fail)
+        with pytest.raises(ImportError, match="broken ete4 installation"):
+            _preload_tree_backend()
+    assert sys.meta_path == before

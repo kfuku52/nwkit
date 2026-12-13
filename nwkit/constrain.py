@@ -7,7 +7,6 @@ from typing import Any
 
 import ete4
 import numpy as np
-import pandas as pd
 
 from nwkit.file_paths import (
     validate_distinct_output_paths,
@@ -47,6 +46,8 @@ def _read_apg_backbone(backbone):
 
 
 def read_taxid_tsv(taxid_tsv):
+    import pandas as pd
+
     taxid_df, _, _ = read_tip_table(
         taxid_tsv,
         option_name="--taxid-tsv",
@@ -208,6 +209,8 @@ def get_lineage_from_taxid(taxid, ncbi, rank):
 
 
 def get_lineages_from_taxid(taxid_df, rank, args=None, ncbi=None, audit=None):
+    import pandas as pd
+
     owns_ncbi = ncbi is None
     if ncbi is None:
         ncbi = get_ete_ncbitaxa(args=args)
@@ -629,6 +632,8 @@ def _vertlife_constraint_output(tree, args, dated, report):
 
 
 def _constrain_vertlife(args, labels, dated):
+    import pandas as pd
+
     from nwkit.vertlife import load_vertlife, match_species, subset_reference
 
     report_path = getattr(args, "report", None)
@@ -684,6 +689,8 @@ def _constrain_vertlife(args, labels, dated):
 
 
 def _report(args, rows):
+    import pandas as pd
+
     parser = get_species_parser(args=args)
     for row in rows:
         override = parser.map_overrides.get(row["leaf_name"])

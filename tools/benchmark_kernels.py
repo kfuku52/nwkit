@@ -3,13 +3,14 @@
 import argparse
 import hashlib
 import json
+import pickle
 import statistics
 import sys
 import time
 from pathlib import Path
 
 import numpy as np
-from benchmark_core import ladder
+from benchmark_core import ladder, peak_allocation
 from ete4 import Tree
 
 
@@ -147,8 +148,128 @@ def workloads():
     yield "pgls_kappa_512", kappa_fit(512)
 
 
+def model_workloads():
+    """Exercise pruning, covariance, simulation, model setup and screening."""
+    from benchmark_native_shift import pectinate_tree
+
+    from nwkit import asr
+    from nwkit import gaussian_tree as gt
+    from nwkit.compiled_tree import CompiledTree
+    from nwkit.gaussian_whitening import TreeWhitening
+    from nwkit.radte_codon import CODONS, codon_matrix, encode_codons
+    from nwkit.radte_sequence import DNA_CODES, DNA_STATES, substitution_matrix
+    from nwkit.shift_joint_dense import design_derivative
+    from nwkit.shift_native_bootstrap import simulate_native_data
+    from nwkit.shift_native_fit import fit_native_layout
+    from nwkit.shift_native_model import ShiftData, ShiftLayout, ShiftTree
+    from nwkit.shift_native_screen import _effect_design, descendant_design
+    from nwkit.sparse_laplace import _propagate_sparse_tree_draw
+    from nwkit.tree_features import patristic_distances
+    from nwkit.util import read_tree
+    from nwkit.wgd_count_model import _birth_death_log_transition, _censored_transition
+
+    rng = np.random.default_rng(537)
+    tree = ladder(1024)
+    topology = CompiledTree.from_tree(tree)
+    slopes = rng.uniform(0.98, 1, len(topology.nodes))
+    innovations = rng.uniform(0.01, 0.15, len(topology.nodes))
+    transitions = {
+        node: gt.GaussianTransition(slopes[i], 0.0, innovations[i])
+        for i, node in enumerate(topology.nodes)
+        if i
+    }
+    process = gt.GaussianTreeProcess(
+        tree, transitions, gt.GaussianRootPrior("fixed", 0.0, 0.0), "OU"
+    )
+    tips = list(tree.leaves())
+    yield "ou_ladder_1024", lambda: process.covariance(tips)
+    observed = tuple(i for i in topology.leaf_indices if i % 11)
+    matrix = rng.normal(size=(len(observed), 5))
+
+    def whiten():
+        factor = TreeWhitening.build(
+            topology, observed, slopes, innovations, root_variance=0.04
+        )
+        return factor.log_determinant, factor.apply(matrix)
+
+    yield "factor_apply_1024", whiten
+    parents = np.arange(-1, 99999, dtype=np.intp) // 2
+    coefficients = rng.uniform(0.9, 1, len(parents))
+    noise = rng.normal(size=len(parents))
+    yield (
+        "propagate_100000",
+        lambda: _propagate_sparse_tree_draw(parents, coefficients, noise),
+    )
+    yield "wgd_log_512", lambda: _birth_death_log_transition(0.21, 0.32, 1.7, 512)
+    yield (
+        "wgd_censored_128",
+        lambda: _censored_transition(0.21, 0.32, 1.7, 128, 125, 0.51, log=False),
+    )
+
+    source = balanced(512)
+    for node in source.traverse():
+        node.dist = float(rng.random())
+    yield "distances_512", lambda: patristic_distances(source)
+    states = list("ACGT")
+    mk_tree = balanced(512)
+    observations = {name: rng.choice(states) for name in mk_tree.leaf_names()}
+    evidence = {name: np.eye(4)[states.index(x)] for name, x in observations.items()}
+    nodes = list(mk_tree.traverse())
+
+    def fit_mk():
+        post, fit = asr.compute_mk_marginals(mk_tree, states, observations, evidence)
+        return (
+            fit["log_likelihood"],
+            fit["rates"],
+            np.stack([post[node] for node in nodes]),
+        )
+
+    yield "mk_fit_512", fit_mk
+    newick = pectinate_tree(512).replace("t0:1", "t0:1.000000002")
+    rounded = ShiftTree.build(read_tree(newick, "auto", True, quiet=True))
+    layout = ShiftLayout.build(rounded, [13, 45, 259])
+    design, branches = descendant_design(rounded)
+    yield "shift_layout_512", lambda: layout.design(rounded, 0.75)
+    yield "shift_screen_512", lambda: _effect_design(rounded, design, 0.75, branches)
+    values = np.random.default_rng(173).normal(size=(512, 3))
+    values[::9, 0] = np.nan
+    data = ShiftData.build(rounded, values, ("x", "y", "z"))
+    fit = fit_native_layout(
+        data, ShiftLayout.build(rounded), alpha_height=0.75, process_variance=1
+    )
+
+    def simulate():
+        stream = np.random.default_rng(645)
+        draw = simulate_native_data(data, fit, stream)
+        return draw.values, draw.centers, draw.scales, stream.normal(size=3)
+
+    yield "shift_simulate_512", simulate
+    small = pectinate_tree(128).replace("t0:1", "t0:1.000000002")
+    joint = ShiftTree.build(read_tree(small, "auto", True, quiet=True))
+    regimes = ShiftLayout.build(joint, [13, 45, 129])
+    yield "shift_gradient_128", lambda: design_derivative(joint, regimes, 0.75)
+
+    alphabet = (*CODONS, "---", "NNN", "TGY", "AAN")
+    seqs = {str(i): "".join(rng.choice(alphabet, 1024)) for i in range(128)}
+    names = list(seqs)
+    yield "encode_128x1024", lambda: encode_codons(seqs, names, DNA_CODES)[0]
+    patterns = encode_codons(seqs, names, DNA_CODES)[0]
+    counts = rng.integers(1, 4, size=patterns.shape[1], dtype=np.intp)
+    for freq in ("f", "f3x4", "fq"):
+        yield (
+            f"gy94_{freq}",
+            lambda freq=freq: codon_matrix("gy94", patterns, counts, 2.5, 0.67, freq),
+        )
+    dna = (1 << rng.integers(0, 4, (128, 2048), dtype=np.uint32)).copy(order="F")
+    weights = rng.integers(1, 5, 2048, dtype=np.intp)
+    yield "hky_128x2048", lambda: substitution_matrix("hky", dna, weights, DNA_STATES)
+
+
 def digest(value):
     result = hashlib.sha256()
+    if isinstance(value, dict):
+        # Preserve insertion order and every distance bit in nested mappings.
+        return hashlib.sha256(pickle.dumps(value, protocol=5)).hexdigest()
     for item in value if isinstance(value, tuple) else (value,):
         array = np.asarray(item)
         result.update(str((array.shape, array.dtype)).encode())
@@ -162,6 +283,14 @@ def main():
         "--checkout", type=Path, default=Path(__file__).resolve().parents[1]
     )
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument(
+        "--models", action="store_true", help="Run the model and tree traversal suite"
+    )
+    parser.add_argument(
+        "--peak",
+        action="store_true",
+        help="Measure tracemalloc peaks outside timed runs",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     sys.path.insert(0, str(args.checkout.resolve()))
@@ -171,7 +300,7 @@ def main():
         raise RuntimeError("Imported a different NWKIT checkout.")
     reference = json.loads(args.baseline.read_text()) if args.baseline else None
     results = {}
-    for name, run in workloads():
+    for name, run in model_workloads() if args.models else workloads():
         expected = digest(run())
         if reference and reference[name]["sha256"] != expected:
             raise ValueError(f"{name} differs from baseline")
@@ -186,7 +315,12 @@ def main():
         median = statistics.median(times)
         results[name] = {"sha256": expected, "ms": times, "median_ms": median}
         ratio = reference[name]["median_ms"] / median if reference else 1.0
-        print(f"{name:24s} {median:9.3f} ms  {ratio:5.2f}x", flush=True)
+        memory = ""
+        if args.peak:
+            peak = statistics.median(peak_allocation(run) for _ in range(3))
+            results[name]["peak_mib"] = peak
+            memory = f"  {peak:8.3f} MiB"
+        print(f"{name:24s} {median:9.3f} ms  {ratio:5.2f}x{memory}", flush=True)
     args.output.write_text(json.dumps(results, indent=2) + "\n")
 
 

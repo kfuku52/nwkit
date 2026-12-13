@@ -13,7 +13,54 @@ from nwkit.clade_index import LcaIndex
 from nwkit.disparity import _simulate_chunk, _simulate_one, make_design
 from nwkit.evolution import build_evolutionary_process
 from nwkit.shift_native_provenance import native_implementation
+from nwkit.sparse_laplace import _propagate_sparse_tree_draw
+from nwkit.tree_features import patristic_distances
 from nwkit.wgd_count_model import birth_death_transition
+
+
+def test_patristic_traversal_keeps_each_direction_and_row_order():
+    tree = Tree("((A:1e16):1,B:1,C:0);", parser=1)
+    distances = patristic_distances(tree)
+    assert list(distances) == ["A", "B", "C"]
+    assert list(distances["A"]) == ["A", "C", "B"]
+    assert list(distances["B"]) == ["B", "C", "A"]
+    # Rounding each addition from the source tip gives different final bits.
+    assert distances["A"]["B"] == 1e16
+    assert distances["B"]["A"] == 1e16 + 2
+    assert patristic_distances(Tree("A;", parser=1)) == {"A": {"A": 0.0}}
+
+
+def test_sparse_draw_preserves_strided_innovations_and_multiple_roots():
+    parents = np.repeat([-1, 0, 1, -1, 3, 1], 2)[::2]
+    slopes = np.linspace(-1, 1, 12)[::-2]
+    values = np.random.default_rng(66).normal(size=(6, 2))
+    before = values.copy()
+    expected = []
+    for parent, slope, noise in zip(parents, slopes, values[:, 1], strict=True):
+        expected.append(slope * (0.0 if parent < 0 else expected[parent]) + noise)
+    actual = _propagate_sparse_tree_draw(parents, slopes, values[:, 1])
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(values, before)
+
+
+@pytest.mark.parametrize("states", [2, 4, 16])
+def test_batched_mk_parent_keeps_impossible_rows_and_child_order(states):
+    rng = np.random.default_rng(83)
+    expected = np.zeros((5, states))
+    terms = []
+    for _ in range(4):
+        matrix = -rng.random((states, states)).T
+        inside = -rng.random((5, states))[:, ::-1]
+        inside[0] = -np.inf
+        inside[1, 1:] = -np.inf
+        matrix[0, 0] = -np.inf
+        terms.append((matrix, inside))
+        expected += np.logaddexp.reduce(matrix + inside[:, None, :], axis=-1)
+    scales = expected.max(axis=1)
+    expected[1:] -= scales[1:, None]
+    actual, actual_scales = _kernels.mk_parent(iter(terms), 5, states)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(actual_scales, scales)
 
 
 def test_broadcast_ancestors_include_internal_repeated_and_strided_nodes():
@@ -87,3 +134,55 @@ def test_wide_transitions_preserve_parallel_category_results():
 def test_fit_replay_fingerprints_compiled_extension():
     expected = hashlib.sha256(Path(_kernels.__file__).read_bytes()).hexdigest()
     assert native_implementation()["sources"]["_kernels"] == expected
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_mad_pair_sums_match_explicit_ancestors_and_binary_ratios(exact):
+    from itertools import combinations
+
+    from nwkit.root import _mad_tree_index
+
+    tree = Tree("((Z:0.25,B:0.1):0.7,A:0.4,((W:1,X:0.2):0.9,C:0.3):0.5);", parser=1)
+    if exact:
+        tree["Z"].dist = 5e-324
+        tree["B"].dist = 1e-323
+    nodes = list(tree.traverse("preorder"))
+    index = {id(node): i for i, node in enumerate(nodes)}
+    tree_index = _mad_tree_index(nodes, index, not exact)
+    tips = sorted(tree.leaves(), key=lambda node: node.name)
+    indices = np.array([index[id(tip)] for tip in tips], dtype=np.intp)
+    levels = bytes(max(0, i.bit_length() - 1) for i in range(len(nodes)))
+    args = indices, tree_index["parent_minima"], levels
+    depths = tree_index["root_distances"]
+    unit = tree_index["depth_denominator"]
+    scale = 1e-161 if exact else 0.37
+    if exact:
+        shift = 1200
+        actual = _kernels.mad_exact_pair_sums(*args, depths, scale, unit, shift)
+    else:
+        actual = _kernels.mad_pair_sums(*args, np.asarray(depths), scale)
+
+    weights = [0] * len(nodes)
+    constants = [0] * len(nodes)
+    objective = 0
+    for first, second in combinations(tips, 2):
+        a, b = index[id(first)], index[id(second)]
+        lca = index[id(tree.common_ancestor([first, second]))]
+        distance = depths[a] + depths[b] - 2 * depths[lca]
+        ratio = scale / (distance / unit)
+        if exact:
+            num, den = ratio.as_integer_ratio()
+            weight = (num**2 << shift) // den**2
+        else:
+            weight = ratio * ratio
+        ca = weight * (distance - 2 * depths[a])
+        cb = weight * (distance - 2 * depths[b])
+        weights[a] += weight
+        weights[b] += weight
+        weights[lca] -= 2 * weight
+        constants[a] += ca
+        constants[b] += cb
+        constants[lca] -= ca + cb
+        delta = depths[a] - depths[b]
+        objective += weight * delta * delta
+    assert actual == (weights, constants, objective)

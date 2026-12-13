@@ -247,3 +247,71 @@ def test_optimal_root_scores_match_independent_lca_counts(weights):
             candidate.metrics["duplications"],
             candidate.metrics["losses"],
         ) == scored[candidate.split]
+
+
+@pytest.mark.parametrize("source", ["lca", "species-overlap", "nhx"])
+def test_plain_tsv_matches_dataframe_including_nulls_and_quoting(
+    source, tmp_path, capsys
+):
+    from nwkit.cli import main
+
+    tree_id = 'OG\t"α"'
+    gene_path, species_path = tmp_path / "genes.nwk", tmp_path / "species.nwk"
+    gene_path.write_text("((('A_a_g,1',C_c_g2),A_a_g3),X_x_missing);")
+    species_path.write_text("((A_a,B_b),C_c);")
+    gene = read_tree(str(gene_path), "auto", True)
+    species = read_tree(str(species_path), "auto", True)
+    mapping = {name: "_".join(name.split("_")[:2]) for name in gene.leaf_names()}
+    expected = build_reconciliation_table(
+        gene, species, mapping, event_source=source, tree_id=tree_id
+    ).to_csv(sep="\t", index=False)
+    args = [
+        "reconcile",
+        "--infile",
+        str(gene_path),
+        "--species-tree",
+        str(species_path),
+        "--tree-id",
+        tree_id,
+        "--event-source",
+        source,
+        "--unmatched",
+        "ignore",
+    ]
+    path = tmp_path / "events.tsv"
+    main([*args, "--outfile", str(path)])
+    assert path.read_bytes() == expected.encode()
+    main(args)
+    assert capsys.readouterr().out == expected
+
+
+@pytest.mark.parametrize("stdout", [False, True])
+def test_late_reconciliation_error_publishes_no_partial_table(
+    stdout, tmp_path, monkeypatch, capsys
+):
+    from nwkit import reconcile
+    from nwkit.cli import main
+
+    original = reconcile._iter_reconciliation_rows
+
+    def fail_after_one_row(*args, **kwargs):
+        yield next(original(*args, **kwargs))
+        raise ValueError("invalid late event")
+
+    monkeypatch.setattr(reconcile, "_iter_reconciliation_rows", fail_after_one_row)
+    target = tmp_path / "reconciliation.tsv"
+    target.write_text("previous output")
+    with pytest.raises(ValueError, match="invalid late event"):
+        main(
+            [
+                "reconcile",
+                "--infile",
+                "(A_a_1,B_b_1);",
+                "--species-tree",
+                "(A_a,B_b);",
+                "--outfile",
+                "-" if stdout else str(target),
+            ]
+        )
+    assert capsys.readouterr().out == ""
+    assert target.read_text() == "previous output"

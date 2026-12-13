@@ -4,6 +4,17 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.48.1] - 2026-12-13
+
+- Reduce startup time for tree commands, accelerate MAD rooting and clade
+  identification, and stream reconciliation tables to TSV.
+- Speed up tip distances, Gaussian covariance and whitening, sparse draws,
+  Mk likelihoods, native SHIFT screening and simulations, WGD count
+  transitions and RADTE sequence processing. Keep the original installation
+  for replaying earlier SHIFT models and resuming WGD checkpoints.
+- Add model benchmarks with output checks and optional peak allocation
+  measurements. Include the C standard library in generated Bioconda recipes.
+
 ## [0.48.0] - 2026-12-12
 
 - Compile shared tree and numerical routines with Cython. These cover clade

@@ -1,5 +1,6 @@
 import csv
 import hashlib
+from functools import cached_property
 from io import StringIO
 
 import numpy as np
@@ -44,13 +45,28 @@ class CladeIndex:
         self._clade_id_by_node = dict()
 
     def names_for_mask(self, mask):
-        remaining = int(mask) & ((1 << len(self.names)) - 1)
+        remaining = int(mask) & self._all_names_mask
         return tuple(names_from_mask(remaining, self.names))
 
     def names_for_node(self, node):
         return self.names_for_mask(self.mask_by_node[node])
 
+    @cached_property
+    def _plain_csv_names(self):
+        return all(
+            name
+            and "," not in name
+            and '"' not in name
+            and "\n" not in name
+            and "\r" not in name
+            for name in self.names
+        )
+
     def csv_for_mask(self, mask):
+        if self._plain_csv_names:
+            return ",".join(
+                names_from_mask(int(mask) & self._all_names_mask, self.names)
+            )
         output = StringIO()
         csv.writer(output, lineterminator="").writerow(self.names_for_mask(mask))
         return output.getvalue()
@@ -64,13 +80,21 @@ class CladeIndex:
     def count_for_node(self, node):
         return self.count_for_mask(self.mask_by_node[node])
 
+    @cached_property
+    def _hash_records(self):
+        # Every ancestor hashes the same length-prefixed UTF-8 tip records.
+        records = []
+        for name in self.names:
+            encoded = name.encode("utf-8")
+            records.append(len(encoded).to_bytes(8, byteorder="big") + encoded)
+        return tuple(records)
+
     def clade_id_for_node(self, node):
         if node not in self._clade_id_by_node:
             digest = hashlib.sha256(b"nwkit-clade-v1\0")
-            for name in self.names_for_node(node):
-                encoded = name.encode("utf-8")
-                digest.update(len(encoded).to_bytes(8, byteorder="big"))
-                digest.update(encoded)
+            mask = self.mask_by_node[node]
+            for record in names_from_mask(mask, self._hash_records):
+                digest.update(record)
             self._clade_id_by_node[node] = CLADE_ID_PREFIX + digest.hexdigest()
         return self._clade_id_by_node[node]
 

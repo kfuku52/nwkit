@@ -321,6 +321,32 @@ def test_structured_er_is_limited_to_large_fixed_rate_posterior(
         np.testing.assert_allclose(actual[node], expected[node], rtol=0, atol=1e-13)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_mk_score_matches_retained_messages_on_polytomy(dtype):
+    tree = Tree("((A:0,B:0,C:1):1,D:2,E:2);", parser=1)
+    matrix = asr._build_rate_matrix("ER", list("ABCD"), [0.17])
+    fixed = {
+        node: transition.astype(dtype)
+        for node, transition in asr._transition_matrices_for_tree(tree, matrix).items()
+    }
+    evidence = dict(
+        zip("ABCDE", [np.eye(4)[0], np.ones(4), *np.eye(4)[1:]], strict=True)
+    )
+    for missing in (True, False):
+        if not missing:
+            evidence["B"] = np.eye(4)[1]  # impossible on the two zero edges
+        args = (tree, evidence, matrix)
+        expected = asr._compute_log_inside_likelihoods(
+            *args, fixed_transition_matrices=fixed
+        )
+        actual = asr._compute_log_inside_likelihoods(
+            *args, fixed_transition_matrices=fixed, retain_messages=False
+        )
+        np.testing.assert_array_equal(actual[0][tree], expected[0][tree])
+        assert actual[1][tree] == expected[1][tree]
+        assert actual[2:] == ({}, {})
+
+
 def test_structured_er_checks_supplied_transition_exactly_and_per_call():
     tree = Tree("(A:1,B:1);", parser=1)
     matrix = asr._build_rate_matrix("ER", list(map(str, range(32))), [0.01])

@@ -17,7 +17,13 @@ from scipy.special import logsumexp
 from scipy.stats import gamma
 
 from nwkit.fasta import iter_fasta
-from nwkit.radte_codon import CODON_MODELS, CODONS, codon_matrix, encode_codons
+from nwkit.radte_codon import (
+    CODON_MODELS,
+    CODONS,
+    codon_matrix,
+    encode_codons,
+    state_counts,
+)
 
 DNA_STATES = "ACGT"
 DNA_CODES = dict(zip(DNA_STATES, DNA_STATES, strict=True))
@@ -113,12 +119,11 @@ def substitution_matrix(
     model, patterns, weights, states, kappa=2.0, exchangeabilities=None
 ):
     count = len(states)
-    frequencies = np.full(count, 0.5)
-    for i in range(count):
-        frequencies[i] += np.sum(weights * np.sum(patterns == (1 << i), axis=0))
-    frequencies /= frequencies.sum()
     if model in {"jc69", "poisson"}:
-        frequencies[:] = 1 / count
+        frequencies = np.full(count, 1 / count)
+    elif model != "lg":
+        frequencies = state_counts(patterns, weights, count) + 0.5
+        frequencies /= frequencies.sum()
     exchange = np.ones((count, count))
     if model == "hky":
         if not np.isfinite(kappa) or kappa <= 0:

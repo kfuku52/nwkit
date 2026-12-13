@@ -20,7 +20,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 from scipy import sparse
 
-from nwkit._kernels import shared_variance
+from nwkit._kernels import affine_covariance, shared_variance
 from nwkit.clade_index import LcaIndex
 from nwkit.sparse_laplace import SparseCovarianceModel
 
@@ -418,29 +418,6 @@ def _fill_shared_covariance(covariance, requested, lca, variances):
             list(pool.map(fill, blocks))
 
 
-def _fill_direct_covariance(
-    covariance, requested, lca, ancestor_factors, loadings, variances
-):
-    ancestor_at = lca.indexed_ancestors()
-    count = len(requested)
-    batch_size = max(1, 16_384 // count)
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        for start in range(0, count, batch_size):
-            stop = min(count, start + batch_size)
-            first = requested[start:stop, None]
-            ancestors = ancestor_at(first, requested[None, :])
-            factors = ancestor_factors[ancestors]
-            values = loadings[first] * loadings[requested[None, :]] * factors
-            same_node = first == requested[None, :]
-            values = np.where(same_node, variances[ancestors], values)
-            if not np.isfinite(values).all():
-                return False
-            if np.any((values == 0.0) & (factors > 0.0) & ~same_node):
-                return False
-            covariance[start:stop, :] = values
-    return True
-
-
 def _finite_loading_factors(squares, factors, variances):
     # Squared loadings and their reciprocally scaled variances are only
     # intermediates. Subnormal intermediates can corrupt normal covariances.
@@ -492,24 +469,15 @@ def _log_covariance_paths(lca, transitions):
 
 
 def _fill_affine_covariance(covariance, requested, lca, factors, loadings, variances):
-    if len(requested) >= 8:
-        return _fill_direct_covariance(
-            covariance, np.asarray(requested), lca, factors, loadings, variances
-        )
-    for row, first in enumerate(requested):
-        covariance[row, row] = variances[first]
-        for column in range(row + 1, len(requested)):
-            second = requested[column]
-            if first == second:
-                covariance[row, column] = covariance[column, row] = variances[first]
-                continue
-            ancestor = lca.common_ancestor_indices(first, second)
-            factor = float(factors[ancestor])
-            value = float(loadings[first]) * float(loadings[second]) * factor
-            if not math.isfinite(value) or (value == 0.0 and factor > 0.0):
-                return False
-            covariance[row, column] = covariance[column, row] = value
-    return True
+    return affine_covariance(
+        np.asarray(lca.depth, dtype=np.intp),
+        np.asarray(lca.ancestors, dtype=np.intp),
+        np.asarray(requested, dtype=np.intp),
+        factors,
+        loadings,
+        variances,
+        covariance,
+    )
 
 
 def _fill_log_covariance(
