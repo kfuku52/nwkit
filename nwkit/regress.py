@@ -1651,6 +1651,29 @@ def _structured_profile_covariance(diagonal, updates, required):
     return DiagonalLowRankCovariance(diagonal, loading)
 
 
+def _profile_response(working_response, design, sampling_diagonal, *, structured_model):
+    """Precenter and set identical variance bounds for dense and tree GLS."""
+    centered_response, beta_offset = center_response(working_response, design)
+    ordinary_beta = np.linalg.lstsq(design, centered_response, rcond=None)[0]
+    initial_residual = centered_response - design @ ordinary_beta
+    # For nearly collinear columns, reconstructing the ordinary fitted values
+    # injects rounding errors along the same weakly identified direction.
+    ordinary_beta = _regression_precentering(design, ordinary_beta, structured_model)
+    ordinary_residual = centered_response - design @ ordinary_beta
+    response_scale = residual_variance_scale(
+        centered_response, initial_residual, sampling_diagonal
+    )
+    lower_variance = max(response_scale * 1e-12, np.finfo(float).tiny)
+    upper_variance = max(response_scale * 1e6, lower_variance * 1e6)
+    return (
+        ordinary_residual,
+        ordinary_beta,
+        beta_offset,
+        response_scale,
+        (lower_variance, upper_variance),
+    )
+
+
 def _profile_covariance_fit(
     y,
     design,
@@ -1710,22 +1733,19 @@ def _profile_covariance_fit(
             if isinstance(fixed_covariance, DiagonalLowRankCovariance)
             else []
         )
-    centered_response, beta_offset = center_response(working_response, design)
-    ordinary_beta = np.linalg.lstsq(design, centered_response, rcond=None)[0]
-    initial_residual = centered_response - design @ ordinary_beta
-    # For nearly collinear columns, reconstructing the ordinary fitted values
-    # injects rounding errors along the same weakly identified direction.
-    ordinary_beta = _regression_precentering(design, ordinary_beta, structured_model)
-    ordinary_residual = centered_response - design @ ordinary_beta
+    ordinary_residual, ordinary_beta, beta_offset, response_scale, variance_bounds = (
+        _profile_response(
+            working_response,
+            design,
+            sampling_diagonal,
+            structured_model=structured_model,
+        )
+    )
+    lower_variance, upper_variance = variance_bounds
     dense_rhs = (
         None if structured_model else np.column_stack((design, ordinary_residual))
     )
     need_grouped_covariance = likelihood_groups is not None
-    response_scale = residual_variance_scale(
-        centered_response, initial_residual, sampling_diagonal
-    )
-    lower_variance = max(response_scale * 1e-12, np.finfo(float).tiny)
-    upper_variance = max(response_scale * 1e6, lower_variance * 1e6)
     bounds = [(math.log(lower_variance), math.log(upper_variance))] * len(
         normalized_components
     )

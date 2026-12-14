@@ -3,6 +3,7 @@
 import numpy as np
 from scipy.linalg import helmert, solve_triangular
 
+from nwkit._kernels import update_profile_maxima
 from nwkit.shift_candidates import enumerate_candidates
 from nwkit.util import assign_branch_ids
 
@@ -204,8 +205,9 @@ class CalibratedSearch:
         _, _, L, W, solver, logdet = item
         w = solve_triangular(L, Z, lower=True)
         beta = np.einsum("mid,db->mib", solver, w)
-        # Explicit residuals avoid subtraction of nearly equal quadratic forms.
-        residual = w[None, :, :] - np.einsum("mdi,mib->mdb", W, beta)
+        # Keep NumPy's reduction order and reuse the fitted values for residuals.
+        residual = np.einsum("mdi,mib->mdb", W, beta)
+        np.subtract(w[None, :, :], residual, out=residual)
         rss = np.einsum("mdb,mdb->mb", residual, residual)
         threshold = 100 * np.finfo(float).eps ** 2 * np.sum(w * w, axis=0)
         if not self.known_error and np.any(rss <= threshold[None, :]):
@@ -229,12 +231,10 @@ class CalibratedSearch:
         if Z.ndim == 1:
             Z = Z[:, None]
         best = np.full((len(self.models), Z.shape[1]), -np.inf)
-        at = np.zeros(best.shape, dtype=int)
+        at = np.zeros(best.shape, dtype=np.intp)
         for index, item in enumerate(self.cache):
             score, _, _ = self._at(Z, item)
-            improved = score > best + 1e-10
-            at[improved] = index
-            best[improved] = score[improved]
+            update_profile_maxima(score, best, at, index, 1e-10)
         if self.known_error:
             selected_variances = np.array([item[1] for item in self.cache])[at]
             if np.any(selected_variances == self.variance_grid[-1]):

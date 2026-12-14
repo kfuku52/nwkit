@@ -381,6 +381,20 @@ def propagate_affine(
             state[i] = slopes[i] * value + state[i]
 
 
+def update_profile_maxima(
+    const double[:, :] scores, double[:, ::1] best, Py_ssize_t[:, ::1] at,
+    Py_ssize_t index, double tolerance,
+):
+    """Keep the earliest tied grid point, without allocating masks or gathers."""
+    cdef Py_ssize_t i, j
+    with nogil:
+        for i in range(scores.shape[0]):
+            for j in range(scores.shape[1]):
+                if scores[i, j] > best[i, j] + tolerance:
+                    best[i, j] = scores[i, j]
+                    at[i, j] = index
+
+
 def whitening_coefficients(
     const Py_ssize_t[::1] destinations, const Py_ssize_t[::1] first,
     const Py_ssize_t[::1] second, const Py_ssize_t[::1] rows,
@@ -540,6 +554,19 @@ def geometric_transition(double extinction, double ratio, double coefficient,
                 tail = fma(coefficient, result[i - 1, j - 1], ratio * tail)
                 result[i, j] = extinction * result[i - 1, j] + tail
     return matrix
+
+
+def scale_observed_rows(
+    const Py_ssize_t[::1] nodes, const double[::1] scales,
+    const double[:, :] values, double[:, ::1] state,
+):
+    """Initialize all GLS right-hand sides without an observed-by-column copy."""
+    cdef Py_ssize_t i, j, node
+    with nogil:
+        for i in range(nodes.shape[0]):
+            node = nodes[i]
+            for j in range(values.shape[1]):
+                state[node, j] = values[i, j] * scales[i]
 
 
 def rotate(

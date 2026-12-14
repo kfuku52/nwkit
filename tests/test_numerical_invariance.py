@@ -395,6 +395,96 @@ def test_reused_lambda_covariances_match_tree_transforms(monkeypatch, branch_len
     assert builds == [1.0]
 
 
+@pytest.mark.parametrize(
+    "model,parameter", [("kappa", 0.4), ("delta", 1.7), ("eb", -0.5), ("acdc", 0.3)]
+)
+def test_repeated_transformed_covariance_matches_full_process(model, parameter):
+    tree = Tree("(((A:1,B:1):1,C:2):1,(D:1,E:1,F:1):2);", parser=1)
+    names = list("FBCDA")
+    build = ordinary_regression._ordinary_covariance_builder(
+        tree,
+        names,
+        evolution_model=model,
+        evolution_parameter=None,
+        branch_length="original",
+        custom_covariance=None,
+    )
+    for value in (parameter, parameter / 2, parameter):
+        expected = build_evolutionary_covariance(
+            tree, names, model=model, parameter=value
+        )
+        actual = build(value)
+        np.testing.assert_array_equal(actual, expected)
+        actual.fill(-1)
+
+
+@pytest.mark.parametrize("reml", [False, True])
+@pytest.mark.parametrize("branch_length", ["unit", "original"])
+@pytest.mark.parametrize("exponent", [0, -340, 340])
+def test_lambda_tree_profile_matches_dense_trials(reml, branch_length, exponent):
+    tree = Tree("(((A:1,B:2):0.5,C:1):2,((D:3,E:1):1,F:2):4);", parser=1)
+    names = list("FBCDA")
+    design = np.column_stack((np.ones(5), [-2.0, 3.0, 1.0, -1.0, 0.0]))
+    y = np.ldexp([1.2, 0.4, 2.1, -0.3, 4.0], exponent)
+    profile = ordinary_regression._lambda_tree_objective(
+        tree, names, branch_length, y, design, reml
+    )
+    for parameter in (0.0, 0.1, 0.8, 1.0):
+        covariance = build_evolutionary_covariance(
+            tree,
+            names,
+            model="lambda",
+            parameter=parameter,
+            branch_length=branch_length,
+        )
+        expected = regress._profile_covariance_fit(
+            y, design, np.zeros(5), [("rate", covariance)], reml=reml
+        )
+        assert profile(parameter) == pytest.approx(expected["objective"], abs=2e-12)
+
+
+def test_lambda_search_refits_the_winner_and_endpoints_with_dense_gls(monkeypatch):
+    from tests.helpers import make_deep_ladder_tree
+
+    tree = make_deep_ladder_tree(64)
+    names = list(tree.leaf_names())[::-1]
+    rng = np.random.default_rng(2026)
+    x = np.column_stack([np.ones(64), rng.normal(size=64)])
+    y = x[:, 1] + rng.normal(size=64)
+    options = dict(
+        tree=tree,
+        leaf_names=names,
+        evolution_model="lambda",
+        evolution_parameter=None,
+        branch_length="original",
+        custom_covariance=None,
+        reml=True,
+    )
+    calls = []
+    dense_fit = ordinary_regression._profile_covariance_fit
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return dense_fit(*args, **kwargs)
+
+    monkeypatch.setattr(ordinary_regression, "_profile_covariance_fit", counted)
+    fit = ordinary_regression._fit_ordinary_gaussian(y, x, np.zeros(64), **options)
+    assert 2 <= len(calls) <= 3
+    monkeypatch.setattr(ordinary_regression, "_can_profile_lambda", lambda *args: False)
+    reference = ordinary_regression._fit_ordinary_gaussian(
+        y, x, np.zeros(64), **options
+    )
+    assert len(calls) > 20
+    assert fit["objective"] == pytest.approx(reference["objective"], abs=1e-10)
+    assert fit["evolution_parameter"] == pytest.approx(
+        reference["evolution_parameter"], abs=1e-7
+    )
+    np.testing.assert_allclose(fit["beta"], reference["beta"], atol=1e-7)
+    np.testing.assert_allclose(
+        fit["cholesky"] @ fit["cholesky"].T, fit["covariance"], atol=1e-12
+    )
+
+
 @pytest.mark.parametrize("kind", ["dense", "sparse", "factor"])
 def test_latent_predictor_is_invariant_to_an_intercept_shift(kind):
     design, response = _data()

@@ -396,8 +396,8 @@ def _covariance_workers(count):
     return min(available, limit, count // 128)
 
 
-def _fill_shared_covariance(covariance, requested, lca, variances):
-    minima, levels = preorder_lca_table(lca.parent)
+def _fill_shared_covariance(covariance, requested, table, variances):
+    minima, levels = table
     count = len(requested)
     workers = _covariance_workers(count)
 
@@ -599,7 +599,10 @@ class GaussianTreeProcess:
         common_ancestor = lca.common_ancestor_indices
         if len(requested) >= 32 and unit_loadings:
             _fill_shared_covariance(
-                covariance, np.asarray(requested, dtype=np.intp), lca, variances
+                covariance,
+                np.asarray(requested, dtype=np.intp),
+                preorder_lca_table(lca.parent),
+                variances,
             )
             return covariance
         if unit_loadings:

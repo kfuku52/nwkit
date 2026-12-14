@@ -11,7 +11,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from nwkit._kernels import rotate, whitening_coefficients
+from nwkit._kernels import rotate, scale_observed_rows, whitening_coefficients
 from nwkit.compiled_tree import CompiledTree
 
 
@@ -71,27 +71,17 @@ def _whitening_structure(children, postorder, parents, observed):
 
 
 @dataclass(frozen=True)
-class TreeWhitening:
-    """A covariance factor with O(nodes) storage and O(nodes * columns) apply."""
+class WhiteningPlan:
+    """Validated elimination order shared across covariance trials of one fit."""
 
     num_nodes: int
     observed_indices: tuple[int, ...]
-    leaf_scales: np.ndarray
-    batches: tuple[_WhiteningBatch, ...]
-    log_determinant: float
-    num_levels: int = 1
+    observed_nodes: np.ndarray
+    structure: tuple[np.ndarray, ...]
+    num_levels: int
 
     @classmethod
-    def build(
-        cls,
-        compiled: CompiledTree,
-        observed_indices,
-        slopes,
-        innovations,
-        errors=None,
-        *,
-        root_variance=0.0,
-    ):
+    def prepare(cls, compiled: CompiledTree, observed_indices):
         n = len(compiled.nodes)
         if any(len(children) > 2 for children in compiled.children):
             raise ValueError(
@@ -103,6 +93,17 @@ class TreeWhitening:
         leaf_indices = set(compiled.leaf_indices)
         if any(index not in leaf_indices or index == 0 for index in indices):
             raise ValueError("Whitening observations must be non-root tip indices.")
+        structure, num_levels, rows = _whitening_structure(
+            compiled.children, compiled.postorder, compiled.parents, indices
+        )
+        if rows != len(indices) - 1:
+            raise ValueError("Invalid Gaussian elimination order.")
+        observed_nodes = np.asarray(indices, dtype=np.intp)
+        observed_nodes.flags.writeable = False
+        return cls(n, indices, observed_nodes, structure, num_levels)
+
+    def factor(self, slopes, innovations, errors=None, *, root_variance=0.0):
+        n, indices = self.num_nodes, self.observed_indices
         slopes = _vector(slopes, n, "Transition slopes")
         innovations = _vector(innovations, n, "Innovation variances", nonnegative=True)
         errors = _vector(
@@ -114,7 +115,7 @@ class TreeWhitening:
         root_variance = float(root_variance)
         if not math.isfinite(root_variance) or root_variance < 0:
             raise ValueError("Root variance must be finite and nonnegative.")
-        observed_nodes = list(indices)
+        observed_nodes = self.observed_nodes
         terminal = innovations[observed_nodes]
         with np.errstate(over="ignore"):
             variances = terminal + errors
@@ -133,10 +134,7 @@ class TreeWhitening:
         leaf_scales = 1 / deviations
         precision_roots = np.zeros(n)
         precision_roots[observed_nodes] = slopes[observed_nodes] * leaf_scales
-        structure, num_levels, rows = _whitening_structure(
-            compiled.children, compiled.postorder, compiled.parents, indices
-        )
-        destinations, first, second, residual_rows = structure
+        destinations, first, second, residual_rows = self.structure
         cosines, sines, scales, logdet = whitening_coefficients(
             destinations,
             first,
@@ -148,12 +146,41 @@ class TreeWhitening:
             root_variance,
             float(log_variances.sum()),
         )
-        if rows != len(indices) - 1 or not math.isfinite(logdet):
+        if not math.isfinite(logdet):
             raise ValueError("Invalid or unrepresentable Gaussian elimination.")
         batch = _WhiteningBatch(
             destinations, first, second, cosines, sines, residual_rows, scales
         )
-        return cls(n, indices, leaf_scales, (batch,), logdet, num_levels)
+        return TreeWhitening(
+            n, indices, leaf_scales, (batch,), logdet, self.num_levels, observed_nodes
+        )
+
+
+@dataclass(frozen=True)
+class TreeWhitening:
+    """A covariance factor with O(nodes) storage and O(nodes * columns) apply."""
+
+    num_nodes: int
+    observed_indices: tuple[int, ...]
+    leaf_scales: np.ndarray
+    batches: tuple[_WhiteningBatch, ...]
+    log_determinant: float
+    num_levels: int = 1
+    _observed_nodes: np.ndarray | None = None
+
+    @classmethod
+    def build(
+        cls,
+        compiled: CompiledTree,
+        observed_indices,
+        slopes,
+        innovations,
+        errors=None,
+        *,
+        root_variance=0.0,
+    ):
+        plan = WhiteningPlan.prepare(compiled, observed_indices)
+        return plan.factor(slopes, innovations, errors, root_variance=root_variance)
 
     def apply(self, values):
         matrix = np.asarray(values, dtype=float)
@@ -165,7 +192,10 @@ class TreeWhitening:
         if not np.isfinite(matrix).all():
             raise ValueError("Whitening requires finite values.")
         state = np.zeros((self.num_nodes, matrix.shape[1]))
-        state[list(self.observed_indices)] = matrix * self.leaf_scales[:, None]
+        rows = self._observed_nodes
+        if rows is None:
+            rows = np.asarray(self.observed_indices, dtype=np.intp)
+        scale_observed_rows(rows, self.leaf_scales, matrix, state)
         result = np.empty_like(matrix)
         for batch in self.batches:
             rotate(
@@ -197,8 +227,8 @@ def _normalize_mean_design(design):
     return design / norms, norms
 
 
-def tree_gls(factor: TreeWhitening, values, design):
-    """Profile ordinary ML mean coefficients with rank-checked QR."""
+def _tree_mean_fit(factor, values, design):
+    """Rank-checked mean fit shared by OU shifts and PGLS parameter search."""
     y, x = np.asarray(values, dtype=float), np.asarray(design, dtype=float)
     if x.ndim != 2 or y.shape != (len(x),) or not 0 < x.shape[1] < len(y):
         raise ValueError(
@@ -213,8 +243,32 @@ def tree_gls(factor: TreeWhitening, values, design):
     coefficients = np.linalg.solve(r, q.T @ response) / norms
     residual = response - predictors @ coefficients
     quadratic = float(residual @ residual)
+    return coefficients, quadratic, r, norms
+
+
+def tree_scale_objective(factor, values, design, variance_bounds, *, reml):
+    """Profile a single Gaussian variance on a unit-scale tree covariance."""
+    _, quadratic, r, norms = _tree_mean_fit(factor, values, design)
+    count = len(values) - (len(r) if reml else 0)
+    lower, upper = variance_bounds
+    variance = min(max(quadratic / count, lower), upper)
+    determinant = factor.log_determinant
+    if reml:
+        # Restore column norms before taking log|X' V^-1 X|. Scaling V by
+        # the fitted variance contributes n-p log terms instead of n.
+        determinant += 2 * (np.log(np.abs(np.diag(r))).sum() + np.log(norms).sum())
+    return 0.5 * (
+        count * (math.log(2 * math.pi) + math.log(variance))
+        + determinant
+        + quadratic / variance
+    )
+
+
+def tree_gls(factor: TreeWhitening, values, design):
+    """Profile ordinary ML mean coefficients with rank-checked QR."""
+    coefficients, quadratic, r, norms = _tree_mean_fit(factor, values, design)
     log_likelihood = -0.5 * (
-        len(y) * math.log(2 * math.pi) + factor.log_determinant + quadratic
+        len(values) * math.log(2 * math.pi) + factor.log_determinant + quadratic
     )
     inverse = np.linalg.solve(r, np.eye(len(r))) / norms[:, None]
     return coefficients, log_likelihood, quadratic, inverse @ inverse.T

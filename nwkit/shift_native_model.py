@@ -14,7 +14,7 @@ import numpy as np
 from nwkit._kernels import shift_regimes
 from nwkit.compiled_tree import CompiledTree
 from nwkit.gaussian_tree import _product_ratio
-from nwkit.gaussian_whitening import TreeWhitening, tree_gls
+from nwkit.gaussian_whitening import WhiteningPlan, tree_gls
 from nwkit.util import assign_branch_ids
 
 
@@ -356,6 +356,30 @@ class NativeTraitFit:
     root_model: str
 
 
+@dataclass(frozen=True)
+class TraitObservations:
+    """Observed rows of one normalized trait during a layout fit."""
+
+    mask: np.ndarray
+    values: np.ndarray
+    variances: np.ndarray
+    plan: WhiteningPlan
+
+    @classmethod
+    def prepare(cls, data, trait):
+        mask = np.isfinite(data.values[:, trait])
+        compiled = data.tree.compiled
+        observed = (
+            i for i, keep in zip(compiled.leaf_indices, mask, strict=True) if keep
+        )
+        return cls(
+            mask,
+            data.values[mask, trait],
+            data.variances[mask, trait],
+            WhiteningPlan.prepare(compiled, observed),
+        )
+
+
 def evaluate_trait(
     data,
     layout,
@@ -366,6 +390,7 @@ def evaluate_trait(
     *,
     root_model="OUfixedRoot",
     _node_groups=None,
+    _observations=None,
 ):
     """Fit the mean at supplied *normalized* covariance parameters.
 
@@ -376,24 +401,19 @@ def evaluate_trait(
         raise ValueError(
             "Additional measurement variance must be finite and nonnegative."
         )
-    mask = np.isfinite(data.values[:, trait])
-    observed = tuple(
-        i for i, keep in zip(data.tree.compiled.leaf_indices, mask, strict=True) if keep
-    )
+    observed = _observations or TraitObservations.prepare(data, trait)
     design = layout.design(data.tree, alpha_height, node_groups=_node_groups)
     slopes, innovations, root_variance = covariance_geometry(
         data.tree, alpha_height, process_variance, root_model
     )
-    factor = TreeWhitening.build(
-        data.tree.compiled,
-        observed,
+    factor = observed.plan.factor(
         slopes,
         innovations,
-        data.variances[mask, trait] + measurement_variance,
+        observed.variances + measurement_variance,
         root_variance=root_variance,
     )
     coefficients, likelihood, quadratic, covariance = tree_gls(
-        factor, data.values[mask, trait], design[mask]
+        factor, observed.values, design[observed.mask]
     )
     return NativeTraitFit(
         float(alpha_height),
@@ -404,7 +424,7 @@ def evaluate_trait(
         design @ coefficients,
         likelihood,
         quadratic,
-        len(observed),
+        len(observed.values),
         design.shape[1],
         root_model,
     )

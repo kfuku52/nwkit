@@ -14,6 +14,7 @@ from scipy.stats import chi2, norm
 from scipy.stats import t as student_t
 
 from nwkit.bootstrap_workers import bootstrap_map, validate_bootstrap_workers
+from nwkit.compiled_tree import CompiledTree
 from nwkit.contrast import (
     _read_mixed_replicate_traits,
     _validate_replicate_options,
@@ -21,6 +22,9 @@ from nwkit.contrast import (
 from nwkit.conventions import DEFAULT_TABLE_MISSING_VALUES_CSV
 from nwkit.evolution import (
     EVOLUTION_MODELS,
+    _base_edge_lengths,
+    _depths_from_edges,
+    _transformed_covariance_builder,
     build_evolutionary_covariance,
     build_sparse_evolutionary_model,
     encoded_evolution_parameter,
@@ -35,10 +39,12 @@ from nwkit.gaussian import (
     DiagonalLowRankCovariance,
     DiagonalSparsePrecisionCovariance,
     finite_mean,
+    gaussian_response_units,
     is_diagonal,
     regression_total_quadratic,
     sample_standard_errors,
 )
+from nwkit.gaussian_whitening import WhiteningPlan, tree_scale_objective
 from nwkit.measurement_error import (
     fit_conditional_eiv_gaussian,
     fit_latent_predictor,
@@ -73,6 +79,7 @@ from nwkit.regress import (
     _gaussian_bootstrap_draws,
     _gaussian_coefficient_refit,
     _profile_covariance_fit,
+    _profile_response,
     validate_dense_gaussian_size,
 )
 from nwkit.regression_observation import map_response_auxiliary, read_censoring_models
@@ -281,7 +288,13 @@ def _ordinary_covariance_builder(
             custom_covariance=custom_covariance,
         )
 
-    if evolution_model != "lambda" or evolution_parameter is not None:
+    if evolution_parameter is not None or custom_covariance is not None:
+        return build
+    if evolution_model in {"kappa", "delta", "eb", "acdc"}:
+        return _transformed_covariance_builder(
+            tree, leaf_names, evolution_model, branch_length
+        )
+    if evolution_model != "lambda":
         return build
     # Pagel's lambda leaves tip variances unchanged and scales every shared
     # depth by lambda. Build and validate the tree covariance once, after the
@@ -368,6 +381,55 @@ def _validate_ordinary_gaussian_size(
         validate_dense_gaussian_size(n_observations)
 
 
+def _can_profile_lambda(model, design, sampling, predictor_uncertainties):
+    # The tree profile eliminates a single common variance. Sampling and
+    # predictor errors require the full likelihood. Use dense GLS on small
+    # problems where the covariance factorization is already inexpensive.
+    n, p = design.shape
+    return (
+        model == "lambda"
+        and n >= 64
+        and 0 < p < n
+        and not predictor_uncertainties
+        and not isinstance(sampling, DiagonalLowRankCovariance)
+        and not np.any(sampling)
+    )
+
+
+def _lambda_tree_objective(tree, leaf_names, branch_length, y, design, reml):
+    """Score lambda trials on the tree, retaining dense fits for final inference."""
+    compiled = CompiledTree.from_tree(tree)
+    if any(len(children) > 2 for children in compiled.children):
+        return None
+    observed = tuple(compiled.leaf_index_by_name[str(name)] for name in leaf_names)
+    plan = WhiteningPlan.prepare(compiled, observed)
+    edges = _base_edge_lengths(tree, branch_length)
+    depths = _depths_from_edges(tree, edges)
+    diagonal = np.array([depths[compiled.nodes[i]] for i in observed])
+    scale = finite_mean(diagonal)
+    # Pagel's covariance is lambda * BM + (1 - lambda) * diag(BM).
+    # Normalize by the same mean diagonal as the dense variance component.
+    innovations = np.array([edges[node] for node in compiled.nodes]) / scale
+    diagonal /= scale
+    slopes = np.ones(len(innovations))
+    response, sampling, exponent = gaussian_response_units(y, np.zeros(len(y)))
+    residual, _, _, _, bounds = _profile_response(
+        response, design, sampling, structured_model=False
+    )
+    count = len(y) - (design.shape[1] if reml else 0)
+    jacobian = count * exponent * math.log(2.0)
+
+    def objective(parameter):
+        factor = plan.factor(
+            slopes, parameter * innovations, (1 - parameter) * diagonal
+        )
+        return (
+            tree_scale_objective(factor, residual, design, bounds, reml=reml) + jacobian
+        )
+
+    return objective
+
+
 def _fit_ordinary_gaussian(
     y,
     design,
@@ -448,8 +510,17 @@ def _fit_ordinary_gaussian(
         )
 
         cache = ScalarFitCache(fit_at, lambda fit: fit["objective"])
+        objective = cache.objective
+        if _can_profile_lambda(
+            evolution_model, design, fixed_covariance, predictor_uncertainties
+        ):
+            profile = _lambda_tree_objective(
+                tree, leaf_names, branch_length, y, design, reml
+            )
+            if profile is not None:
+                objective = profile
         optimized = _global_bounded_scalar_minimize(
-            lambda value: cache.objective(float(decode(value))), parameter_bounds
+            lambda value: objective(float(decode(value))), parameter_bounds
         )
         candidate_values = [parameter_bounds[0], parameter_bounds[1]]
         if math.isfinite(float(optimized.fun)):
