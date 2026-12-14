@@ -68,6 +68,9 @@ def native_model_options(args, model):
         raise ValueError("--invariant-fraction requires +I.")
     return dict(
         model=base,
+        sequence_threads=getattr(args, "sequence_threads", None)
+        if getattr(args, "sequence_threads", None) is not None
+        else 1,
         kappa=args.kappa if args.kappa is not None else 2.0,
         gamma_shape=args.gamma_shape if args.gamma_shape is not None else 1.0,
         gamma_categories=categories,

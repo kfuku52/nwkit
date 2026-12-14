@@ -124,7 +124,12 @@ def validate_options(args):
         raise ValueError("IQ-TREE controls require --sequence-engine iqtree.")
     if getattr(args, "sequence_engine", None) and args.backend != "native":
         raise ValueError("--sequence-engine requires --backend native.")
-    native_controls = ("free_rate_rates", "free_rate_weights", "invariant_fraction")
+    native_controls = (
+        "free_rate_rates",
+        "free_rate_weights",
+        "invariant_fraction",
+        "sequence_threads",
+    )
     if args.backend != "native" or getattr(args, "sequence_engine", None) == "iqtree":
         if "+" in (args.substitution_model or "") or any(
             getattr(args, name, None) is not None for name in native_controls

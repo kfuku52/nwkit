@@ -91,7 +91,20 @@ flags = ["/fp:strict"] if os.name == "nt" else ["-g0", "-ffp-contract=off"]
 setup(
     cmdclass={"build_py": CleanBuildPy, "bdist_wheel": ReproducibleBdistWheel},
     ext_modules=cythonize(
-        [Extension("nwkit._kernels", ["nwkit/_kernels.pyx"], extra_compile_args=flags)],
+        [
+            Extension(
+                "nwkit._kernels", ["nwkit/_kernels.pyx"], extra_compile_args=flags
+            ),
+            Extension(
+                "nwkit._sequence",
+                ["nwkit/_sequence.pyx"],
+                language="c++",
+                include_dirs=["nwkit"],
+                depends=["nwkit/site_pruning.hpp"],
+                extra_compile_args=flags
+                + (["/std:c++17"] if os.name == "nt" else ["-std=c++17"]),
+            ),
+        ],
         build_dir="build/cython",
         compiler_directives={"language_level": 3},
     ),

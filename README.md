@@ -37,7 +37,7 @@ trait processing in your environment.
 
 #### (For advanced users) Install the development version from GitHub
 
-Use a fresh environment with Python 3.10 or newer, Git and a C compiler.
+Use a fresh environment with Python 3.10 or newer, Git, a C compiler and a C++17 compiler.
 Starting with 0.48.0, pip installs Cython in the isolated build environment.
 Prebuilt wheels and conda packages include the compiled extension.
 

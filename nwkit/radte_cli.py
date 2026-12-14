@@ -107,6 +107,11 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         help="Sequence likelihood engine (default: native); dating constraints remain in NWKIT.",
     )
     add(
+        "sequence_threads",
+        type=int,
+        help="Concurrent native rate categories per fit (default: 1).",
+    )
+    add(
         "iqtree_model",
         default=None,
         help="Complete IQ-TREE reversible model, e.g. GY+F3X4+R4; replaces separate model parameter controls.",

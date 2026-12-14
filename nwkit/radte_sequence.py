@@ -13,10 +13,10 @@ from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
-from scipy.special import logsumexp
 from scipy.stats import gamma
 
-from nwkit._kernels import dna_branch_gradient, scale_site_partials
+from nwkit import radte_pruning
+from nwkit._sequence import transition_tables
 from nwkit.fasta import iter_fasta
 from nwkit.radte_codon import (
     CODON_MODELS,
@@ -215,6 +215,7 @@ class SequenceLikelihood:
         gamma_shape=1.0,
         gamma_categories=4,
         rate_mixture="gamma",
+        sequence_threads=1,
         free_rates=None,
         free_weights=None,
         invariant_fraction=None,
@@ -285,28 +286,21 @@ class SequenceLikelihood:
         self.update_parameters()
         self.edges = chronology.edges
         self.edge_id = {n: i for i, n in enumerate(self.edges)}
-        self.tip_data = {}
-        for i, node in enumerate(chronology.gene.leaves()):
-            self.tip_data[node] = (
-                (
-                    self.patterns[i, :, None]
-                    >> np.arange(len(self.states), dtype=self.patterns.dtype)
-                )
-                & 1
-            ).astype(float)
         self.postorder = list(chronology.gene.traverse(strategy="postorder"))
         self.preorder = list(chronology.gene.traverse())
-        # Compile the fixed binary topology once. Reversing postorder visits
-        # every parent before its children for the outside pass.
-        self._tip_partials = [self.tip_data.get(node) for node in self.edges] + [None]
-        self._forks = [
-            (
-                self.edge_id.get(node, len(self.edges)),
-                *(self.edge_id[c] for c in node.children),
-            )
-            for node in self.postorder
-            if not node.is_leaf
-        ]
+        if not isinstance(sequence_threads, int) or sequence_threads < 1:
+            raise ValueError("--sequence-threads must be positive.")
+        self.sequence_threads = sequence_threads
+
+    @cached_property
+    def blocks(self):
+        return radte_pruning.pattern_blocks(self)
+
+    def __getstate__(self):
+        # A bootstrap process builds its own immutable C++ topology.
+        state = self.__dict__.copy()
+        state.pop("blocks", None)
+        return state
 
     def update_parameters(self):
         settings = (self.gamma_shape, self.gamma_categories)
@@ -355,116 +349,33 @@ class SequenceLikelihood:
         # mass on long branches, including valid optimizer trial parameters.
         self.eigenvalues[-1] = 0.0
         self.left = eigenvectors / rootpi[:, None]
-        self.right = eigenvectors.T * rootpi[None, :]
+        self.right = np.ascontiguousarray(eigenvectors.T * rootpi[None, :])
         self._matrix_settings = matrix_settings
 
-    def _transitions(self, lengths, rate, derivatives):
-        # The eigenbasis is shared by all edges. Keep expm1 for the short-edge
-        # probabilities, and exp for the derivatives on long branches.
-        exponent = self.eigenvalues * lengths[:, None] * rate
-        matrices = (self.left * np.expm1(exponent)[:, None, :]) @ self.right
-        matrices += np.eye(len(self.pi))
-        np.maximum(matrices, 0.0, out=matrices)
-        if not derivatives:
-            return matrices, None
-        slopes = np.exp(exponent) * self.eigenvalues * rate
-        return matrices, (self.left * slopes[:, None, :]) @ self.right
-
     def transition(self, length, rate):
-        p, dp = self._transitions(np.array([length]), rate, True)
-        return p[0], dp[0]
+        lengths = np.array([length])
+        return (
+            self._transition_tables(lengths, rate, False)[0].T,
+            self._transition_tables(lengths, rate, True)[0].T,
+        )
 
-    def _category(self, lengths, rate, gradient):
-        transition, derivatives = self._transitions(lengths, rate, gradient is not None)
-        partials = self._tip_partials.copy()
-        scales = [np.zeros(len(self.counts))] * len(partials)
-        norm = np.empty(len(self.counts))
-        messages = [None] * len(self.edges)
-        for node, first, second in self._forks:
-            left = partials[first] @ transition[first].T
-            right = partials[second] @ transition[second].T
-            if gradient is not None:
-                messages[first], messages[second] = left, right
-            else:
-                partials[first] = partials[second] = None
-            value = left * right
-            scale_site_partials(value, norm)
-            partials[node] = value
-            scales[node] = scales[first] + scales[second]
-            scales[node] += np.log(norm, out=norm)
-            scales[first] = scales[second] = None
-        # The extra slot after the edge indices belongs to the root.
-        log_likelihood = np.log(partials[-1] @ self.pi) + scales[-1]
-        if gradient is None:
-            return log_likelihood
-
-        outside = {len(self.edges): self.pi}
-        for node, first, second in reversed(self._forks):
-            parent_outside = outside.pop(node)
-            for child, sibling in ((first, second), (second, first)):
-                context = parent_outside * messages[sibling]
-                derivative = partials[child] @ derivatives[child].T
-                if len(self.pi) == 4:
-                    dna_branch_gradient(
-                        context, messages[child], derivative, gradient[child]
-                    )
-                else:
-                    denominator = np.sum(context * messages[child], axis=1)
-                    gradient[child] = np.sum(context * derivative, axis=1) / denominator
-                if self._tip_partials[child] is None:
-                    value = context @ transition[child]
-                    scale_site_partials(value, norm)
-                    outside[child] = value
-        return log_likelihood
+    def _transition_tables(self, lengths, rate, derivative):
+        # Preserve small probabilities on short edges with expm1. On long
+        # edges exp still resolves derivatives after expm1 has rounded to -1.
+        exponent = self.eigenvalues * lengths[:, None] * rate
+        if derivative:
+            factors = np.exp(exponent) * self.eigenvalues * rate
+        else:
+            factors = np.expm1(exponent)
+        return transition_tables(self.left, self.right, factors, derivative)
 
     def _evaluate(self, lengths, derivatives):
-        lengths = np.asarray(lengths, dtype=float)
-        if (
-            lengths.shape != (len(self.edges),)
-            or not np.isfinite(lengths).all()
-            or np.any(lengths <= 0)
-        ):
-            raise ValueError(
-                "Sequence likelihood requires finite positive branch lengths."
-            )
-        category_values = np.empty((len(self.rates), len(self.counts)))
-        gradients = (
-            np.empty((len(self.rates), len(self.edges), len(self.counts)))
-            if derivatives
-            else None
-        )
-        for i, rate in enumerate(self.rates):
-            if rate == 0:
-                # An invariant column can only be explained by one common state.
-                common = np.bitwise_and.reduce(self.patterns, axis=0)
-                allowed = (
-                    common[:, None] >> np.arange(len(self.pi), dtype=common.dtype)
-                ) & 1
-                with np.errstate(divide="ignore"):
-                    category_values[i] = np.log(allowed @ self.pi)
-                if gradients is not None:
-                    gradients[i].fill(0.0)
-            else:
-                category_values[i] = self._category(
-                    lengths, rate, gradients[i] if gradients is not None else None
-                )
-        category_values += np.log(self.weights)[:, None]
-        total = logsumexp(category_values, axis=0)
-        nll = -float(total @ self.counts)
-        if gradients is None:
-            return nll, None, None, None
-        weighted = np.exp(category_values - total) * self.counts
-        by_category = np.einsum("kp,kep->ke", weighted, gradients)
-        return (
-            nll,
-            -by_category.sum(axis=0),
-            weighted.sum(axis=1),
-            by_category @ lengths,
-        )
+        return radte_pruning.evaluate(self, lengths, derivatives)
 
     def site_parameters(self):
         return dict(
             rate_mixture=self.rate_mixture,
+            sequence_threads=self.sequence_threads,
             invariant_fraction=self.invariant_fraction,
             free_rates=self.variable_rates if self.rate_mixture == "free" else None,
             free_weights=self.variable_weights if self.rate_mixture == "free" else None,

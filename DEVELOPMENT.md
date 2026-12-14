@@ -11,10 +11,11 @@ python -m pip install -U pip
 python -m pip install -c constraints-dev.txt -e '.[dev,image]'
 ```
 
-Install a C compiler and Python development headers before the editable build.
-Pip installs Cython >=3.1 in its isolated build environment. Rerun
-`python -m pip install --no-deps -e .` after editing `nwkit/_kernels.pyx`,
-changing compiler options or switching Python versions. The extension must
+Install C and C++17 compilers and Python development headers before the editable
+build. Pip installs Cython >=3.1 and SciPy (for the Cython BLAS interface) in
+its isolated build environment. Rerun `python -m pip install --no-deps -e .`
+after editing a `.pyx` file or `nwkit/site_pruning.hpp`, changing compiler
+options or switching Python versions. Both extensions must
 match the interpreter running the checkout. A regular wheel installation can
 be tested from outside the checkout to avoid importing the source directory.
 
@@ -32,7 +33,7 @@ Before reusing an environment, run its Python and check imports, not just
 ```sh
 python -c 'import sys; assert sys.version_info >= (3, 10); print(sys.version)'
 python -m pip check
-python -c 'import nwkit._kernels; print(nwkit._kernels.__file__)'
+python -c 'import nwkit._kernels, nwkit._sequence; print(nwkit._kernels.__file__, nwkit._sequence.__file__)'
 python -c 'from ete4 import Tree; import numpy, scipy.linalg, scipy.sparse.linalg, pandas, matplotlib, PIL; assert len(list(Tree("(A:1,B:1);", parser=1).leaves())) == 2'
 python -m nwkit --version
 ```

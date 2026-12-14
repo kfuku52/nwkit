@@ -101,8 +101,11 @@ def main() -> int:
     }
     with zipfile.ZipFile(wheel) as archive:
         members = set(archive.namelist())
-    extension = "nwkit/_kernels" + sysconfig.get_config_var("EXT_SUFFIX")
-    missing = (required_wheel | {extension}) - members
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    extensions = {"nwkit/" + name + suffix for name in ("_kernels", "_sequence")}
+    if not any(name.endswith(".dist-info/licenses/LICENSE.aioi") for name in members):
+        raise RuntimeError("Wheel is missing the aioi license.")
+    missing = (required_wheel | extensions) - members
     if missing:
         raise RuntimeError(f"Wheel is missing required members: {sorted(missing)}")
     if any(
@@ -121,7 +124,10 @@ def main() -> int:
 
     with tarfile.open(sdist, "r:gz") as archive:
         sdist_members = set(archive.getnames())
-    if any(name.endswith((".so", ".pyd", "/_kernels.c")) for name in sdist_members):
+    if any(
+        name.endswith((".so", ".pyd", "/_kernels.c", "/_sequence.cpp"))
+        for name in sdist_members
+    ):
         raise RuntimeError(
             "Source distribution contains a compiled or generated extension."
         )
@@ -146,6 +152,9 @@ def main() -> int:
     required_sdist.update(
         {
             "/nwkit/_kernels.pyx",
+            "/nwkit/_sequence.pyx",
+            "/nwkit/site_pruning.hpp",
+            "/LICENSE.aioi",
             "/packaging/bioconda/meta.yaml.in",
             "/docs/guides/BRANCH_GAUSSIAN.md",
             "/examples/reconciliation/toy.json",

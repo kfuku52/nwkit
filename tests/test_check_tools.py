@@ -464,7 +464,8 @@ def test_bioconda_recipe_tracks_native_sdist_and_dependencies(tmp_path):
     assert "skip: true  # [linux and aarch64 and py==310]" in build
     assert "compiler('c')" in build and "stdlib('c')" in build
     assert "cython >=3.1" in host and "cython" not in run
-    assert "nwkit._kernels" in core
+    assert "compiler('cxx')" in build and "scipy" in host
+    assert "nwkit._kernels" in core and "nwkit._sequence" in core
     assert "noarch: generic" in full and "nwkit-core =={{ version }}" in full
     for package in ("matplotlib-base", "pillow"):
         assert package not in core and package in full

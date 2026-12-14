@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77.0.3", "Cython>=3.1"]
+requires = ["setuptools>=77.0.3", "Cython>=3.1", "scipy"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,7 +9,7 @@ description = "Phylogenetic tree processing, visualization, and comparative anal
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "LICENSE.aioi"]
 authors = [
   {name = "Kenji Fukushima", email = "kfuku52@gmail.com"},
 ]

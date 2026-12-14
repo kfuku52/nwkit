@@ -125,6 +125,17 @@ Inspect `indistinguishable_categories` before interpreting individual classes.
 Tied rates and a zero variable rate alongside invariant sites can leave
 individual weights unidentified.
 
+Native pruning groups sites with identical observations below each node.
+The C++17 kernel releases the Python GIL and calls SciPy BLAS for dense protein
+and codon projections. NWKIT builds this kernel with the package. There is no
+separate aioi installation. See [aioi attribution](../../LICENSE.aioi).
+
+Use `--sequence-threads 4` to evaluate up to four positive-rate categories
+concurrently (default 1). Reduction order stays fixed. Small trees often benefit
+from a single thread. Each worker needs its own transition tables and workspace,
+so budget for bootstrap processes and BLAS threads as well. Large alignments
+are evaluated in blocks and oversized forward caches are recomputed.
+
 ### Codon alignments
 
 Select `--substitution-model gy94`, `ecmk07`, or `ecmrest` explicitly for CDS.

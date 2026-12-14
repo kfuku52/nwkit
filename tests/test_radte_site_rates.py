@@ -71,7 +71,24 @@ def test_fixed_rates_allow_zero_rate_and_preserve_ambiguity(tmp_path):
     )
     lengths = np.full(len(c.edges), 0.2)
     variable = SequenceLikelihood(c, path, model="jc69", gamma_categories=1)
-    logs = variable._category(lengths, 4 / 3, None)
+    logs = []
+    for column in variable.patterns.T:
+        partials = {}
+        for node in variable.postorder:
+            if node.is_leaf:
+                mask = column[variable.names.index(node.name)]
+                partials[node] = (
+                    (mask >> np.arange(4, dtype=column.dtype)) & 1
+                ).astype(float)
+            else:
+                partials[node] = np.ones(4)
+                for child in node.children:
+                    transition, _ = variable.transition(
+                        lengths[variable.edge_id[child]], 4 / 3
+                    )
+                    partials[node] *= transition @ partials[child]
+        logs.append(np.log(variable.pi @ partials[c.gene]))
+    logs = np.asarray(logs)
     shared = np.bitwise_and.reduce(likelihood.patterns, axis=0)
     with np.errstate(divide="ignore"):
         fixed = np.log([int(i).bit_count() / 4 for i in shared])
@@ -200,3 +217,68 @@ def test_iqtree_accepts_multidigit_categories():
     for tag in ["R1", "G0", "R01", "R2+G3"]:
         with pytest.raises(ValueError):
             model_tokens("GTR+" + tag)
+
+
+@pytest.mark.parametrize("model", ["gtr", "lg", "gy94"])
+def test_parallel_and_recomputed_blocks_match_cached_pruning(monkeypatch, model):
+    import pickle
+
+    from nwkit import radte_pruning
+
+    rng = np.random.default_rng(215)
+    c = small_chronology()
+    n = {"gtr": 4, "lg": 20, "gy94": 61}[model]
+    matrix = np.left_shift(np.uint64(1), rng.integers(n, size=(4, 57), dtype=np.uint64))
+    matrix[:, 5:10] = matrix[:, :5]
+    matrix[0, 20:26] = 3
+    matrix[3, 30:35] = (1 << n) - 1
+    likelihood = SequenceLikelihood(
+        c,
+        None,
+        model=model,
+        matrix=matrix,
+        rate_mixture="free",
+        free_rates=[0, 0.8, 0.8, 2.0],
+        free_weights=[0.1, 0.2, 0.4, 0.3],
+        invariant_fraction=0.12,
+    )
+    lengths = np.array([e.dist for e in c.edges])
+    expected = likelihood._evaluate(lengths, True)
+    assert len(likelihood.blocks) == 1
+    assert likelihood.blocks[0][1].classes < len(likelihood.counts) * 7
+    parallel = pickle.loads(pickle.dumps(likelihood))
+    parallel.sequence_threads = 3
+    for before, after in zip(expected, parallel._evaluate(lengths, True), strict=True):
+        np.testing.assert_array_equal(before, after)
+
+    monkeypatch.setattr(radte_pruning, "_WORKSPACE_BYTES", 128)
+    monkeypatch.setattr(radte_pruning, "_TRANSITION_CACHE_BYTES", 0)
+    monkeypatch.setattr(radte_pruning, "_FORWARD_CACHE_BYTES", 0)
+    blocked = pickle.loads(pickle.dumps(parallel))
+    assert len(blocked.blocks) == len(likelihood.counts)
+    for before, after in zip(expected, blocked._evaluate(lengths, True), strict=True):
+        np.testing.assert_allclose(before, after, rtol=1e-11, atol=1e-11)
+    assert blocked.bootstrap(rng).sequence_threads == 3
+
+
+def test_native_buffer_guards_and_single_use_forward():
+    from nwkit._sequence import PatternBlock
+
+    nodes = np.array([[0, -1, 0], [1, -1, 1], [2, 0, 1]], dtype=np.intp)
+    masks = np.array([[1, 2], [3, 3]], dtype=np.uint64)
+    with pytest.raises(ValueError, match="mask"):
+        PatternBlock(nodes, masks * 16, 4)
+    with pytest.raises(ValueError, match="child"):
+        PatternBlock(nodes[[0, 2, 1]] * 0, masks, 4)
+    block = PatternBlock(nodes, masks, 4)
+    matrices = np.ones((1, 4, 4)) / 4
+    args = (np.zeros(2, dtype=np.intp), np.full(4, 0.25), np.empty(2))
+    with pytest.raises(ValueError, match="slot"):
+        block.evaluate(matrices, args[0] + 1, *args[1:])
+    with pytest.raises(ValueError, match="inputs"):
+        block.evaluate(matrices, *args[:2], np.empty(1))
+    saved = block.evaluate(matrices, *args)
+    derivatives = (matrices, np.ones(2), np.zeros(2))
+    block.evaluate(matrices, *args, *derivatives, saved)
+    with pytest.raises(ValueError, match="consumed"):
+        block.evaluate(matrices, *args, *derivatives, saved)
