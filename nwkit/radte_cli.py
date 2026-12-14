@@ -117,10 +117,18 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         help="Native CPU threads per fit for rate categories, subtrees and transition matrices "
         "(default: 1). Auto selects up to 8 and uses 1 in bootstrap workers.",
     )
+    parser.add_argument(
+        "-m",
+        "--model",
+        metavar="MODEL",
+        help="Complete sequence model, e.g. GY+F3X4+R4, GTR+R4 or LG+G4. "
+        "A bare model has homogeneous rates. Without a model the native default "
+        "is GTR+G4 for DNA or LG+G4 for protein.",
+    )
     add(
         "iqtree_model",
         default=None,
-        help="Complete IQ-TREE reversible model, e.g. GY+F3X4+R4; replaces separate model parameter controls.",
+        help="Deprecated, use --model. Complete IQ-TREE reversible model, e.g. GY+F3X4+R4; replaces separate model parameter controls.",
     )
     add(
         "iqtree_executable",
@@ -149,7 +157,7 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         type=str.lower,
         metavar="MODEL",
         default=None,
-        help="JC69, HKY, GTR, F81, Poisson, LG, LG-F, GY94, ECMK07, ECMrest. "
+        help="Deprecated, use --model. JC69, HKY, GTR, F81, Poisson, LG, LG-F, GY94, ECMK07, ECMrest. "
         "Native site models include GTR+R4, LG+I+R6, GY94+F3X4+G4. "
         "Default detects DNA (native GTR, MCMCTree HKY) or protein (LG).",
     )
@@ -182,7 +190,7 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         "codon_frequencies",
         choices=["model", "f", "f1x4", "f3x4", "fq"],
         default=None,
-        help="Codon frequencies: GY94 defaults to f3x4, ECM to model. Native f uses 0.5 pseudocounts; IQ-TREE uses its own frequency estimator.",
+        help="Deprecated, use --model with a frequency suffix. Codon frequencies: GY94 defaults to f3x4, ECM to model. Native f uses 0.5 pseudocounts; IQ-TREE uses its own frequency estimator.",
     )
     add(
         "genetic_code",
@@ -205,7 +213,7 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         "gamma_categories",
         type=int,
         default=None,
-        help="Gamma categories; 1 means homogeneous sites (default: 4).",
+        help="Deprecated, use --model with +Gk. Gamma categories; 1 means homogeneous sites (default: 4).",
     )
     add(
         "inference",

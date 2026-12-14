@@ -23,7 +23,7 @@ from nwkit.radte_sequence import (
     build_quadratic,
 )
 from nwkit.radte_sequence_fit import default_sequence_model, fit_sequence_model
-from nwkit.radte_site_model import native_model_options, site_metadata
+from nwkit.radte_site_model import native_model_options, resolve_model, site_metadata
 from nwkit.radte_studentized import studentized_intervals
 from nwkit.radte_uncertainty import (
     ProfileApproximationError,
@@ -135,7 +135,7 @@ def validate_options(args):
             getattr(args, name, None) is not None for name in native_controls
         ):
             raise ValueError(
-                "Native site modifiers require native sequence inference. For IQ-TREE use --iqtree-model."
+                "Native site modifiers require native sequence inference. For IQ-TREE use --model or --iqtree-model."
             )
     sequence_options = [
         *native_controls,
@@ -632,6 +632,7 @@ def radte_main(args):
 
     validate_bootstrap_workers(getattr(args, "bootstrap_workers", 1))
     start = time.monotonic()
+    args = resolve_model(args)
     validate_options(args)
     requested_options = {
         key: value

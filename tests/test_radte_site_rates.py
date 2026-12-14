@@ -333,3 +333,83 @@ def test_simulation_draws_unequal_rates_once_per_site():
     assert constant.mean() == pytest.approx(0.8 + 0.2 / 4**3, abs=0.015)
     np.testing.assert_allclose(exact.rates, sim.rates)
     np.testing.assert_allclose(exact.weights, sim.weights)
+
+
+@pytest.mark.parametrize(
+    "model, base, categories, mixture, frequency",
+    [
+        ("GY+F3X4+R4", "gy94", 4, "free", "f3x4"),
+        ("GY+R4", "gy94", 4, "free", None),
+        ("GTR+F+R4", "gtr", 4, "free", None),
+        ("GTR", "gtr", 1, "gamma", None),
+        ("JC+G4", "jc69", 4, "gamma", None),
+        ("LG+F", "lg-f", 1, "gamma", None),
+    ],
+)
+def test_complete_model_flag(model, base, categories, mixture, frequency):
+    from nwkit.cli import parser
+    from nwkit.radte_site_model import native_model_options, resolve_model
+
+    args = parser.parse_args(
+        ["radte", "--species-tree", "s", "--out-prefix", "p", "-m", model]
+    )
+    resolved = resolve_model(args)
+    opts = native_model_options(resolved, resolved.substitution_model)
+    assert (
+        opts["model"],
+        opts["gamma_categories"],
+        opts["rate_mixture"],
+        opts["codon_frequencies"],
+    ) == (base, categories, mixture, frequency)
+    assert args.substitution_model is None
+
+
+def test_complete_and_legacy_model_dating_agree(tmp_path, capsys):
+    import json
+
+    from nwkit.cli import main, parser
+    from nwkit.radte_site_model import resolve_model
+    from tests.test_radte import cli_inputs
+
+    alignment = write_alignment(
+        tmp_path, simulated_alignment(small_chronology(), sites=1000)
+    )
+    common = [
+        "radte",
+        *cli_inputs(tmp_path),
+        "--alignment",
+        str(alignment),
+        "--reconcile",
+        "lca",
+        "--rate-sd",
+        "0.4",
+        "--likelihood",
+        "exact",
+        "--starts",
+        "1",
+        "--out-prefix",
+        str(tmp_path / "fit"),
+    ]
+    output = tmp_path / "fit.manifest.json"
+    main([*common, "--substitution-model", "jc69"])
+    old = json.loads(output.read_text())
+    assert "deprecated" in capsys.readouterr().err
+    main([*common, "--model", "JC+G4"])
+    new = json.loads(output.read_text())
+    assert "deprecated" not in capsys.readouterr().err
+    assert new["objective"] == old["objective"]
+    assert new["sequence_model"] == old["sequence_model"]
+    external = resolve_model(
+        parser.parse_args([*common, "--sequence-engine", "iqtree", "-m", "GY+F3X4+R4"])
+    )
+    assert external.iqtree_model == "GY+F3X4+R4"
+    for extra in (
+        ["--gamma-categories", "4"],
+        ["--substitution-model", "GY94"],
+        ["--iqtree-model", "JC"],
+        ["--codon-frequencies", "f3x4"],
+    ):
+        with pytest.raises(ValueError, match="combine --model"):
+            main([*common, "-m", "GY+R4", *extra])
+    with pytest.raises(ValueError, match="gamma-shape"):
+        main([*common, "-m", "GTR", "--gamma-shape", "1"])

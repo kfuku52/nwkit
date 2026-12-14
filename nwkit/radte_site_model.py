@@ -1,10 +1,53 @@
 """Native RADTE substitution-model modifiers and reported site categories."""
 
 import re
+import sys
+from copy import copy
 
 import numpy as np
 
 from nwkit.radte_codon import CODON_MODELS
+
+
+def resolve_model(args):
+    """Map the complete model onto the existing engine-specific inputs."""
+    model = getattr(args, "model", None)
+    legacy = [
+        "--" + name.replace("_", "-")
+        for name in (
+            "substitution_model",
+            "iqtree_model",
+            "gamma_categories",
+            "codon_frequencies",
+        )
+        if getattr(args, name, None) is not None
+    ]
+    if model is None:
+        if legacy and args.backend == "native":
+            print(
+                f"Warning: {' '.join(legacy)} is deprecated. Use -m/--model with a "
+                "complete model (e.g. GY+F3X4+G4). Legacy defaults are unchanged.",
+                file=sys.stderr,
+            )
+        return args
+    if legacy:
+        raise ValueError(f"Do not combine --model with {' '.join(legacy)}.")
+    if not model.strip():
+        raise ValueError("--model requires a nonempty model.")
+    resolved = copy(args)
+    if args.sequence_engine == "iqtree":
+        resolved.iqtree_model = model
+    else:
+        base, *suffixes = model.lower().split("+")
+        base = {"gy": "gy94", "jc": "jc69"}.get(base, base)
+        resolved.substitution_model = "+".join([base, *suffixes])
+        if args.backend == "native" and not any(
+            token.startswith(("g", "r", "i")) for token in suffixes
+        ):
+            if args.gamma_shape is not None:
+                raise ValueError("--gamma-shape requires +G in --model.")
+            resolved.gamma_categories = 1
+    return resolved
 
 
 def _modifiers(base, tokens):
@@ -24,8 +67,11 @@ def _modifiers(base, tokens):
             )
     if frequency == "f" and base == "lg":
         base, frequency = "lg-f", None
+    if frequency == "f" and base in {"gtr", "hky", "f81"}:
+        # These nucleotide models already use empirical frequencies.
+        frequency = None
     if frequency and base not in CODON_MODELS:
-        raise ValueError("Frequency modifiers require LG+F or a codon model.")
+        raise ValueError("Unsupported frequency modifier for this substitution model.")
     return base, frequency, rate, invariant
 
 

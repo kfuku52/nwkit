@@ -4,6 +4,17 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-15
+
+- Accept complete RADTE models with `-m` or `--model`, including native
+  `GY+F3X4+R4`, `GTR+R4`, invariant sites and fixed mixtures. Keep legacy
+  model options and their previous defaults with a deprecation warning.
+- Add native RADTE thread budgets, compressed subtree patterns and sparse,
+  limited-memory dating for large trees. Source builds now need C++17 and
+  SciPy in addition to the C and Cython toolchain.
+- Accelerate rooting, species parsing, reconciliation, ASR, regression,
+  native OU shifts and reconciled speciation contrasts.
+
 ## 0.49.2 (2026-12-14)
 
 - Dependabot dependency update (automated metadata).

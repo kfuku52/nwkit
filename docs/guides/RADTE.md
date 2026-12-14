@@ -78,31 +78,42 @@ Use an explicit model when a protein alphabet can also be interpreted as DNA.
 ```sh
 nwkit radte --gene-tree family.nwk --species-tree species.nwk \
   --species-map-tsv species-map.tsv --reconcile lca --max-age 100 \
-  --alignment family.fasta --substitution-model hky \
+  --alignment family.fasta -m HKY+G4 \
   --uncertainty bootstrap --bootstrap-replicates 100 --out-prefix results/family
 ```
 
 ### Native site-rate mixtures
 
 Append a site model to any native DNA, protein or codon model in
-`--substitution-model`. The following arguments extend the alignment example above.
+`-m` or `--model`. The following arguments extend the alignment example above.
 
 | Model string | Site rates |
 |---|---|
 | `GTR+R4` | Four estimated rates and weights (FreeRate) |
 | `LG+I+R6` | Invariant sites and six variable classes |
-| `GY94+F3X4+R4` | Four classes shared across codon sites |
+| `GY+F3X4+R4` | Four classes shared across codon sites |
 | `ECMK07+R4` | Four classes, retaining the native nucleotide-change unit |
 | `HKY+I+G4` | Invariant sites and four equal-probability gamma categories |
 | `JC69+I` | One variable rate and invariant sites |
 
-A bare base model retains four gamma categories. Use `--gamma-categories 1`
-for a homogeneous model. `+R` and `+G` each default to four categories.
+A bare model such as `-m GTR` uses one homogeneous rate. Use `-m GTR+G4`
+to request four gamma categories. `GY` and `JC` are aliases for native
+`GY94` and `JC69`. `GTR+F`, `HKY+F` and `F81+F` make their existing
+empirical frequency estimates explicit. Omitting the model altogether keeps
+automatic alphabet detection and the four-category gamma default.
+
+The legacy `--substitution-model`, `--gamma-categories`, `--codon-frequencies`
+and `--iqtree-model` options still work with their previous defaults and
+emit a deprecation warning. For example, replace `--substitution-model gy94`
+with `-m GY+F3X4+G4`, or `--substitution-model gtr --gamma-categories 1`
+with `-m GTR`. Do not mix these options with `-m`.
+
+`+R` and `+G` each default to four categories.
 Specify 2–1024 variable classes explicitly with `+Rk` or `+Gk`. Choose one
 distribution and omit `--gamma-categories` with a rate suffix. `--gamma-shape`
 fixes gamma shape only. Use `LG+F` for empirical protein frequencies, or append
 `+F`, `+FQ`, `+F1X4` or `+F3X4` to a codon model instead of
-`--codon-frequencies`. The IQ-TREE engine retains its own `--iqtree-model` syntax.
+`--codon-frequencies`. With `--sequence-engine iqtree`, `-m` passes the complete IQ-TREE model.
 
 For a fixed mixture supply both `--free-rate-rates 0.2,0.8,1.3,2` and
 `--free-rate-weights 0.2,0.3,0.4,0.1`. Rates must be nonnegative with at least
@@ -139,7 +150,7 @@ alignment inputs above,
 ```sh
 nwkit radte --gene-tree family.nwk --species-tree species.nwk \
   --species-map-tsv species-map.tsv --reconcile lca --max-age 100 \
-  --alignment family.fasta --substitution-model GTR+R4 \
+  --alignment family.fasta -m GTR+R4 \
   --sequence-threads auto --out-prefix results/family
 ```
 
@@ -169,7 +180,7 @@ Use `--iqtree-threads` with the external IQ-TREE engine.
 
 ### Codon alignments
 
-Select `--substitution-model gy94`, `ecmk07`, or `ecmrest` explicitly for CDS.
+Select `-m GY+F3X4+G4`, `-m ECMK07+G4`, or `-m ECMrest+G4` explicitly for CDS.
 DNA/codon content cannot be distinguished reliably by alphabet or sequence length,
 so the standalone command does not infer a coding frame from DNA input.
 
@@ -183,7 +194,7 @@ GY94 estimates one shared κ and ω in the unclocked prefit; `--kappa` and `--om
 fix them. Dating and profile intervals condition on those fitted values. Plain ECM
 has no fitted κ or ω multiplier; specifying these controls for ECM is an error.
 
-`--codon-frequencies f` replaces frequencies with observed unambiguous codon counts
+The `+F` suffix replaces frequencies with observed unambiguous codon counts
 plus a 0.5 pseudocount per sense codon (the analogue of `+F`, with explicit smoothing).
 `f3x4` uses position-specific base counts, `f1x4` pools positions, and `fq` uses equal
 sense-codon frequencies. Base-count modes add 0.5 per base per position, then
@@ -212,10 +223,10 @@ converting its codon-event branch units.
 ```sh
 nwkit radte --gene-tree family.nwk --species-tree species.nwk \
   --species-map-tsv species-map.tsv --reconcile lca --max-age 100 \
-  --alignment family.cds.fasta --substitution-model gy94 \
+  --alignment family.cds.fasta -m GY+F3X4+G4 \
   --uncertainty profile --interval-level 0.95 --out-prefix results/family \
   --figure-out results/family.pdf
-# Use --substitution-model ecmk07 --codon-frequencies f for empirical exchangeabilities
+# Use -m ECMK07+F+G4 for empirical exchangeabilities
 # with frequencies estimated from this alignment.
 ```
 
@@ -513,13 +524,13 @@ intervals and report generation. MCMCTree is never executed by this adapter.
 
 ```sh
 nwkit radte --gene-tree gene.nwk --species-tree dated_species.nwk \
-  --alignment cds.fasta --substitution-model gy94 \
+  --alignment cds.fasta -m GY+F3X4+G4 \
   --sequence-engine iqtree --uncertainty profile --out-prefix iqtree_dates
 
 # Complete IQ-TREE model syntax replaces separate frequency/gamma controls.
 nwkit radte --gene-tree gene.nwk --species-tree dated_species.nwk \
   --alignment cds.fasta --sequence-engine iqtree \
-  --iqtree-model 'GY+F3X4+R4' --uncertainty profile --out-prefix freerate_dates
+  -m 'GY+F3X4+R4' --uncertainty profile --out-prefix freerate_dates
 ```
 
 Use the reconciliation/species-mapping arguments appropriate to the input tree,
@@ -543,7 +554,7 @@ standard genetic code 1, and IQ-TREE requires at least three sequences. Unsuppor
 models or failed evaluations raise errors; they do not select the native engine
 implicitly.
 
-Without `--iqtree-model`, the existing substitution/frequency/gamma options build
+Without `--model` or `--iqtree-model`, the existing substitution/frequency/gamma options build
 the IQ-TREE model; GY94 still defaults to F3x4 and four gamma categories. For that
 interface, fix both GY94 kappa and omega or estimate both. A complete
 `--iqtree-model` cannot be combined with separate frequency/gamma/parameter
