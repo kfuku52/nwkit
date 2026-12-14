@@ -1,0 +1,107 @@
+// A synchronous team for native tree traversals. The calling thread is lane 0.
+// No worker accesses Python objects or outlives its owning category worker.
+#pragma once
+#include <condition_variable>
+#include <cstddef>
+#include <exception>
+#include <functional>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+namespace nwkit {
+class SequenceWorkers {
+    std::mutex mutex;
+    std::condition_variable ready, finished;
+    std::vector<std::thread> threads;
+    std::size_t generation = 0, active = 0;
+    bool stopping = false;
+    std::function<void(std::size_t)> work;
+    std::exception_ptr failure;
+
+    void loop(std::size_t lane) {
+        std::size_t previous = 0;
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            ready.wait(lock, [&]{ return stopping || generation != previous; });
+            if (stopping) return;
+            previous = generation;
+            lock.unlock();
+            execute(lane);
+            lock.lock();
+            if (--active == 0) finished.notify_one();
+        }
+    }
+
+    void execute(std::size_t lane) {
+        try {
+            work(lane);
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!failure) failure = std::current_exception();
+        }
+    }
+
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+        }
+        ready.notify_all();
+        for (auto& thread : threads) thread.join();
+    }
+
+public:
+    explicit SequenceWorkers(std::size_t count) {
+        try {
+            for (std::size_t i = 1; i < count; ++i)
+                threads.emplace_back([this, i]{ loop(i); });
+        } catch (...) {
+            stop();
+            throw;
+        }
+    }
+
+    ~SequenceWorkers() { stop(); }
+    std::size_t size() const { return threads.size() + 1; }
+
+    template<class Function>
+    void run(Function function) {
+        // All references captured by the operation remain live until every
+        // lane returns, including when a subtree reports an exception.
+        std::unique_lock<std::mutex> lock(mutex);
+        if (work) throw std::logic_error("Concurrent use of a sequence team.");
+        work = function;
+        failure = nullptr;
+        active = threads.size();
+        ++generation;
+        ready.notify_all();
+        lock.unlock();
+        execute(0);
+        lock.lock();
+        finished.wait(lock, [&]{ return active == 0; });
+        work = nullptr;
+        if (failure) std::rethrow_exception(failure);
+    }
+};
+
+// Each lane has a private matrix scratch space in the Cython BLAS callback.
+using Tables = void (*)(int, std::size_t, const double*, const double*,
+                        const double*, double*, int);
+
+inline void transition_batch(SequenceWorkers* team, Tables build, int n,
+                             std::size_t count, const double* left, const double* right,
+                             const double* factors, double* output, int derivative) {
+    if (!team || count*n*n < 16384) {
+        build(n, count, left, right, factors, output, derivative);
+        return;
+    }
+    team->run([&](std::size_t lane) {
+        const auto first = count*lane/team->size();
+        const auto end = count*(lane+1)/team->size();
+        build(n, end-first, left, right, factors+first*n,
+              output+first*n*n, derivative);
+    });
+}
+}

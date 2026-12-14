@@ -288,9 +288,23 @@ class SequenceLikelihood:
         self.edge_id = {n: i for i, n in enumerate(self.edges)}
         self.postorder = list(chronology.gene.traverse(strategy="postorder"))
         self.preorder = list(chronology.gene.traverse())
-        if not isinstance(sequence_threads, int) or sequence_threads < 1:
-            raise ValueError("--sequence-threads must be positive.")
         self.sequence_threads = sequence_threads
+
+    @property
+    def sequence_threads(self):
+        return self._sequence_threads
+
+    @sequence_threads.setter
+    def sequence_threads(self, value):
+        if value != "auto" and (type(value) is not int or value < 1):
+            raise ValueError("--sequence-threads must be a positive integer or auto.")
+        self._sequence_threads = value
+        self.__dict__.pop("workers", None)
+        self.__dict__.pop("blocks", None)
+
+    @cached_property
+    def workers(self):
+        return radte_pruning.Workers(self)
 
     @cached_property
     def blocks(self):
@@ -300,6 +314,7 @@ class SequenceLikelihood:
         # A bootstrap process builds its own immutable C++ topology.
         state = self.__dict__.copy()
         state.pop("blocks", None)
+        state.pop("workers", None)
         return state
 
     def update_parameters(self):
@@ -359,7 +374,7 @@ class SequenceLikelihood:
             self._transition_tables(lengths, rate, True)[0].T,
         )
 
-    def _transition_tables(self, lengths, rate, derivative):
+    def _transition_tables(self, lengths, rate, derivative, team=None):
         # Preserve small probabilities on short edges with expm1. On long
         # edges exp still resolves derivatives after expm1 has rounded to -1.
         exponent = self.eigenvalues * lengths[:, None] * rate
@@ -367,7 +382,7 @@ class SequenceLikelihood:
             factors = np.exp(exponent) * self.eigenvalues * rate
         else:
             factors = np.expm1(exponent)
-        return transition_tables(self.left, self.right, factors, derivative)
+        return transition_tables(self.left, self.right, factors, derivative, team)
 
     def _evaluate(self, lengths, derivatives):
         return radte_pruning.evaluate(self, lengths, derivatives)

@@ -2,10 +2,12 @@
 // src/sequence/{fixed_model_pattern_classes.hpp,likelihood.cpp}.
 // Copyright (c) 2026 aioi contributors. MIT license, see LICENSE.aioi.
 #pragma once
+#include "sequence_workers.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -16,12 +18,13 @@ using Index = std::ptrdiff_t;
 using Gemm = void (*)(int, int, int, const double*, const double*, double*);
 
 struct Workspace {
-    std::vector<double> partial, message, scale, norm;
+    // Each inside lane initializes its own rows, avoiding a serial zero-fill.
+    std::unique_ptr<double[]> partial, message, scale, norm;
     void resize(std::size_t rows, int n) {
-        partial.resize(rows*n);
-        message.resize(rows*n);
-        scale.resize(rows);
-        norm.resize(rows);
+        partial.reset(new double[rows*n]);
+        message.reset(new double[rows*n]);
+        scale.reset(new double[rows]);
+        norm.reset(new double[rows]);
     }
 };
 
@@ -35,7 +38,7 @@ class SiteBlock {
     };
     struct Node {
         Index edge;
-        std::size_t begin, end;
+        std::size_t begin, end, first;
         bool tip;
     };
     std::vector<Node> nodes;
@@ -44,6 +47,51 @@ class SiteBlock {
     Index states;
 
     Gemm gemm;
+
+    // Split postorder into disjoint subtrees and the nodes connecting them.
+    // Each subtree owns complete rows, messages and edge scores. Only the
+    // connecting nodes need to run after (or, in reverse, before) the team.
+    struct Range { std::size_t first, end; };
+    std::vector<Range> forest, trunk;
+
+    void partition(std::size_t lanes) {
+        if (lanes <= 1) return;
+        // Allow modest variation in compression between similarly sized
+        // sisters, otherwise one half can be split into two smaller jobs.
+        const auto average = (rows.size()+lanes-1)/lanes;
+        const auto target = average + average/8;
+        auto end = nodes.size();
+        while (end > 0) {
+            const auto& node = nodes[end-1];
+            const auto size = node.end - nodes[node.first].begin;
+            if (node.tip || size <= target) {
+                forest.push_back({node.first, end});
+                end = node.first;
+            } else {
+                if (!trunk.empty() && trunk.back().first == end)
+                    --trunk.back().first;
+                else
+                    trunk.push_back({end-1, end});
+                --end;
+            }
+        }
+    }
+
+    template<class Function>
+    void traverse(SequenceWorkers* team, bool reverse, Function visit) const {
+        if (!team || forest.size() < 2) {
+            visit(Range{0, nodes.size()});
+            return;
+        }
+        if (reverse)
+            for (const auto& range : trunk) visit(range);
+        team->run([&](std::size_t lane) {
+            for (auto j = lane; j < forest.size(); j += team->size())
+                visit(forest[j]);
+        });
+        if (!reverse)
+            for (auto it = trunk.rbegin(); it != trunk.rend(); ++it) visit(*it);
+    }
 
     // A contiguous row of a transposed table is a parent-state vector.
     // DNA and sparse tip masks benefit from a simple vectorized loop.
@@ -78,19 +126,20 @@ class SiteBlock {
     }
 
     template<int N>
-    void inside(const double* matrices, const Index* slots, const double* pi,
-                double* logp, Workspace& w) const {
-        w.resize(rows.size(), N);
-        for (const auto& node : nodes) {
+    void inside(const double* matrices, const Index* slots,
+                Workspace& w, Range range) const {
+        for (auto index = range.first; index < range.end; ++index) {
+            const auto& node = nodes[index];
             for (auto id = node.begin; id < node.end; ++id) {
-                double* v = w.partial.data()+id*N;
+                double* v = w.partial.get()+id*N;
                 const auto& row = rows[id];
                 if (node.tip) {
+                    w.scale[id] = 0.;
                     for (int i = 0; i < N; ++i)
                         v[i] = (row.mask >> i) & 1U;
                 } else {
-                    const double* a = w.message.data()+row.left*N;
-                    const double* b = w.message.data()+row.right*N;
+                    const double* a = w.message.get()+row.left*N;
+                    const double* b = w.message.get()+row.right*N;
                     double peak = 0.;
                     for (int i = 0; i < N; ++i) {
                         v[i] = a[i] * b[i];
@@ -105,46 +154,39 @@ class SiteBlock {
             }
             if (node.edge >= 0)
                 project<N>(node, matrices + slots[node.edge]*N*N,
-                           w.partial.data(), w.message.data());
-        }
-        for (std::size_t p = 0; p < root.size(); ++p) {
-            const auto* v = w.partial.data()+root[p]*N;
-            double total = 0.;
-            for (int i = 0; i < N; ++i) total += v[i] * pi[i];
-            logp[p] = std::log(total) + w.scale[root[p]];
+                           w.partial.get(), w.message.get());
         }
     }
 
     template<int N>
     void outside(const double* matrices, const double* derivatives, const Index* slots,
-                 const double* pi, const double* mass, Workspace& w, double* gradient) const {
-        // Reverse differentiation of the class DAG. The scale cancels in
-        // log P. Accumulate all parent contributions before visiting a child.
-        std::vector<double> adj(rows.size()*N);
-        for (std::size_t p = 0; p < root.size(); ++p) {
-            const auto id = root[p];
-            double total = 0.;
-            for (int i = 0; i < N; ++i) total += pi[i] * w.partial[id*N+i];
-            for (int i = 0; i < N; ++i) adj[id*N+i] += mass[p] * pi[i] / total;
-        }
-        for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
-            const auto& node = *it;
+                 Workspace& w, double* adj, double* gradient, Range range) const {
+        // Reverse differentiation of the class DAG. Accumulate all parent
+        // contributions before visiting a child.
+        for (auto index = range.end; index > range.first; --index) {
+            const auto& node = nodes[index-1];
             if (node.edge >= 0) {
                 const auto offset = slots[node.edge]*N*N;
                 // The parent has consumed both child messages. Reuse the
                 // message for dP/dt times the partial, then the partial for
                 // the incoming adjoint after applying the transposed matrix.
-                project<N>(node, derivatives+offset, w.partial.data(), w.message.data());
+                project<N>(node, derivatives+offset, w.partial.get(), w.message.get());
                 double score = 0.;
                 for (auto j = node.begin*N; j < node.end*N; ++j)
                     score += adj[j] * w.message[j];
                 gradient[node.edge] += score;
                 if (node.tip) continue;
-                project<N>(node, matrices+offset, adj.data(), w.partial.data(), true);
+                project<N>(node, matrices+offset, adj, w.partial.get(), true);
             }
+            // Each child has a single parent. Clear child adjoints here,
+            // in parallel, before adding that parent's contributions.
+            const auto& right = nodes[index-2];
+            const auto& left = nodes[right.first-1];
+            std::fill(adj+left.begin*N, adj+left.end*N, 0.);
+            std::fill(adj+right.begin*N, adj+right.end*N, 0.);
             for (auto id = node.begin; id < node.end; ++id) {
                 const auto& row = rows[id];
-                const auto* incoming = (node.edge < 0 ? adj.data() : w.partial.data())+id*N;
+                const auto* incoming = (node.edge < 0 ? adj : w.partial.get())+id*N;
                 for (int i = 0; i < N; ++i) {
                     const double scaled = incoming[i] / w.norm[id];
                     adj[row.left*N+i] += scaled * w.message[row.right*N+i];
@@ -154,14 +196,44 @@ class SiteBlock {
         }
     }
 
+    template<int N>
+    void run(const double* matrices, const double* derivatives, const Index* slots,
+             const double* pi, double* logp, const double* mass, double* gradient,
+             Workspace& w, bool reuse, SequenceWorkers* team) const {
+        if (!reuse) {
+            w.resize(rows.size(), N);
+            traverse(team, false, [&](Range range) {
+                inside<N>(matrices, slots, w, range);
+            });
+        }
+        std::unique_ptr<double[]> adj;
+        if (mass) {
+            adj.reset(new double[rows.size()*N]);
+            std::fill(adj.get()+nodes.back().begin*N, adj.get()+rows.size()*N, 0.);
+        }
+        for (std::size_t p = 0; p < root.size(); ++p) {
+            const auto id = root[p];
+            double total = 0.;
+            for (int i = 0; i < N; ++i) total += pi[i] * w.partial[id*N+i];
+            if (!reuse) logp[p] = std::log(total) + w.scale[id];
+            if (mass)
+                for (int i = 0; i < N; ++i) adj[id*N+i] += mass[p] * pi[i] / total;
+        }
+        if (mass)
+            traverse(team, true, [&](Range range) {
+                outside<N>(matrices, derivatives, slots, w, adj.get(), gradient, range);
+            });
+    }
+
 public:
     SiteBlock(const Index* order, Index count, const std::uint64_t* masks,
-              Index tips, Index sites, Index alphabet, Gemm blas) : states(alphabet), gemm(blas) {
+              Index tips, Index sites, Index alphabet, Gemm blas, std::size_t lanes) : states(alphabet), gemm(blas) {
         if (states != 4 && states != 20 && states != 61)
             throw std::invalid_argument("Invalid sequence alphabet.");
         // Postorder triples: (edge, left, right), or (edge, -1, taxon).
         std::vector<std::vector<std::size_t>> classes(count);
         std::vector<bool> seen(count);
+        std::vector<std::size_t> stack;
         std::unordered_map<std::uint64_t, std::size_t> lookup;
         lookup.reserve(sites);
         for (Index j = 0; j < count; ++j) {
@@ -192,31 +264,42 @@ public:
                 if (placed.second) rows.push_back({a,b,mask});
                 dest[p] = placed.first->second;
             }
-            nodes.push_back({edge == count-1 ? -1 : edge, begin, rows.size(), tip});
+            // Contiguous subtrees require strict depth-first postorder.
+            auto first = nodes.size();
+            if (!tip) {
+                if (stack.size() < 2 || nodes[stack.back()].edge != right ||
+                    nodes[stack[stack.size()-2]].edge != left)
+                    throw std::invalid_argument("Invalid sequence postorder.");
+                stack.pop_back();
+                first = nodes[stack.back()].first;
+                stack.pop_back();
+            }
+            stack.push_back(nodes.size());
+            nodes.push_back({edge == count-1 ? -1 : edge, begin, rows.size(), first, tip});
             if (!tip) {
                 std::vector<std::size_t>().swap(classes[left]);
                 std::vector<std::size_t>().swap(classes[right]);
             }
         }
+        if (stack.size() != 1)
+            throw std::invalid_argument("Disconnected sequence tree.");
         root.swap(classes.back());
+        partition(lanes);
     }
 
     std::size_t size() const { return rows.size(); }
     void evaluate(const double* matrices, const double* derivatives, const Index* slots,
                   Index unique, const double* pi, double* logp, const double* mass,
-                  double* gradient, Workspace& w, bool reuse) const {
+                  double* gradient, Workspace& w, bool reuse, SequenceWorkers* team) const {
         for (std::size_t i = 0; i+1 < nodes.size(); ++i)
             if (slots[i] < 0 || slots[i] >= unique)
                 throw std::invalid_argument("Invalid sequence matrix slot.");
-        if (!reuse) {
-            if (states == 4) inside<4>(matrices, slots, pi, logp, w);
-            else if (states == 20) inside<20>(matrices, slots, pi, logp, w);
-            else inside<61>(matrices, slots, pi, logp, w);
-        }
-        if (!mass) return;
-        if (states == 4) outside<4>(matrices, derivatives, slots, pi, mass, w, gradient);
-        else if (states == 20) outside<20>(matrices, derivatives, slots, pi, mass, w, gradient);
-        else outside<61>(matrices, derivatives, slots, pi, mass, w, gradient);
+        if (states == 4)
+            run<4>(matrices, derivatives, slots, pi, logp, mass, gradient, w, reuse, team);
+        else if (states == 20)
+            run<20>(matrices, derivatives, slots, pi, logp, mass, gradient, w, reuse, team);
+        else
+            run<61>(matrices, derivatives, slots, pi, logp, mass, gradient, w, reuse, team);
     }
 };
 }

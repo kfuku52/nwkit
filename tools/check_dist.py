@@ -154,6 +154,7 @@ def main() -> int:
             "/nwkit/_kernels.pyx",
             "/nwkit/_sequence.pyx",
             "/nwkit/site_pruning.hpp",
+            "/nwkit/sequence_workers.hpp",
             "/LICENSE.aioi",
             "/packaging/bioconda/meta.yaml.in",
             "/docs/guides/BRANCH_GAUSSIAN.md",

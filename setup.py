@@ -88,6 +88,7 @@ class ReproducibleBdistWheel(_bdist_wheel):
 # Keep multiply and add separate where the reference uses distinct NumPy
 # operations. Omit compiler debug paths from reproducible release wheels.
 flags = ["/fp:strict"] if os.name == "nt" else ["-g0", "-ffp-contract=off"]
+thread_flags = ["-pthread"] if os.name == "posix" else []
 setup(
     cmdclass={"build_py": CleanBuildPy, "bdist_wheel": ReproducibleBdistWheel},
     ext_modules=cythonize(
@@ -100,9 +101,11 @@ setup(
                 ["nwkit/_sequence.pyx"],
                 language="c++",
                 include_dirs=["nwkit"],
-                depends=["nwkit/site_pruning.hpp"],
+                depends=["nwkit/site_pruning.hpp", "nwkit/sequence_workers.hpp"],
                 extra_compile_args=flags
-                + (["/std:c++17"] if os.name == "nt" else ["-std=c++17"]),
+                + (["/std:c++17"] if os.name == "nt" else ["-std=c++17"])
+                + thread_flags,
+                extra_link_args=thread_flags,
             ),
         ],
         build_dir="build/cython",

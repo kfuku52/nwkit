@@ -1,6 +1,10 @@
 """Lightweight argument registration (no numerical imports during --help)."""
 
 
+def sequence_threads(value):
+    return "auto" if value.lower() == "auto" else int(value)
+
+
 def register_radte(subparsers, audit_parent, species_parent, finite_float):
     parser = subparsers.add_parser(
         "radte",
@@ -108,8 +112,10 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
     )
     add(
         "sequence_threads",
-        type=int,
-        help="Concurrent native rate categories per fit (default: 1).",
+        type=sequence_threads,
+        metavar="N|auto",
+        help="Native CPU threads per fit for rate categories, subtrees and transition matrices "
+        "(default: 1). Auto selects up to 8 and uses 1 in bootstrap workers.",
     )
     add(
         "iqtree_model",
@@ -251,7 +257,7 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         "bootstrap_workers",
         type=int,
         default=1,
-        help="Concurrent bootstrap refits (default: 1). IQ-TREE threads apply per refit.",
+        help="Concurrent bootstrap refits (default: 1). Explicit thread counts apply per refit.",
     )
     add(
         "starts",

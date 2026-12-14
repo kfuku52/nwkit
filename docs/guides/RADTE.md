@@ -130,11 +130,38 @@ The C++17 kernel releases the Python GIL and calls SciPy BLAS for dense protein
 and codon projections. NWKIT builds this kernel with the package. There is no
 separate aioi installation. See [aioi attribution](../../LICENSE.aioi).
 
-Use `--sequence-threads 4` to evaluate up to four positive-rate categories
-concurrently (default 1). Reduction order stays fixed. Small trees often benefit
-from a single thread. Each worker needs its own transition tables and workspace,
-so budget for bootstrap processes and BLAS threads as well. Large alignments
-are evaluated in blocks and oversized forward caches are recomputed.
+### Using multiple CPU cores
+
+Add `--sequence-threads auto` to a native alignment fit, or specify a limit
+such as `--sequence-threads 8`. The default is 1. For example, using the
+alignment inputs above,
+
+```sh
+nwkit radte --gene-tree family.nwk --species-tree species.nwk \
+  --species-map-tsv species-map.tsv --reconcile lca --max-age 100 \
+  --alignment family.fasta --substitution-model GTR+R4 \
+  --sequence-threads auto --out-prefix results/family
+```
+
+NWKIT first distributes the positive-rate categories. When additional cores
+are available, workers share the transition tables for each category and
+split the matrix calculations and independent subtrees. A single-rate model
+can therefore use multiple cores too. Threads are reused across optimizer
+iterations. The site blocks and order of gradient accumulation stay fixed.
+
+- `auto` estimates work from tree size, distinct patterns, states and positive
+  categories. It uses up to eight available CPUs, and one thread inside each
+  bootstrap worker process. Small inputs often run fastest on one core.
+- An explicit count applies **per fit**, including bootstrap refits. For
+  example, `--bootstrap-workers 2 --sequence-threads 4` can use eight CPU
+  threads for the refits. Limit BLAS threads separately to avoid nested pools.
+- The requested count is an upper limit. The number of categories and tree
+  shape can leave some cores idle. Highly unbalanced trees expose fewer
+  independent subtrees. Extra concurrent categories require additional
+  transition matrices and workspace, especially for codon models. Oversized
+  forward caches are recomputed in blocks.
+
+Use `--iqtree-threads` with the external IQ-TREE engine.
 
 ### Codon alignments
 
