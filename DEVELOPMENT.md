@@ -368,6 +368,41 @@ python tools/benchmark_kernels.py --models --peak --baseline "$work/before.json"
     --output "$work/after.json"
 ```
 
+### RADTE sequence likelihood and gradients
+
+Run `tools/benchmark_radte_sites.py` on macOS or Linux with each checkout's
+compiled extensions. The reference is NWKIT `86dcd50`. Its G4 case uses the
+original public implementation. For R4/R8 the benchmark combines the old
+per-category evaluator with explicit mixture weights, since that version
+lacks a native FreeRate fit. These are **fixed** parameters. The benchmark
+excludes input parsing, initialization, model optimization and dating.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
+work=$(mktemp -d)
+old=/path/to/compiled/86dcd50
+for model in gtr lg gy94; do
+  for size in 64:384 256:256 2048:64; do
+    for mix in G4 R4 R8; do
+      python tools/benchmark_radte_sites.py "$model" "$mix" "${size%:*}" "${size#*:}" \
+        --checkout "$old" --write-reference "$work"
+      python tools/benchmark_radte_sites.py "$model" "$mix" "${size%:*}" "${size#*:}" \
+        --compare "$work"
+    done
+  done
+done
+```
+
+Each process builds a balanced tree with a synthetic alignment (seed 347),
+warms up once and reports the median of five evaluations and peak process
+RSS. The comparison checks negative log likelihood and every branch gradient
+(`atol=1e-7`, `rtol=1e-9`), then requires identical repeats. Add `--threads 4`
+to the comparison command to measure category parallelism. Peak RSS includes
+the interpreter, native memory pools and the warmup. Repeat whole processes
+when comparing peak memory.
+
+### Command benchmarks
+
 The benchmark runner imports the selected checkout in a fresh process for each
 repetition and uses one BLAS/OpenMP thread. `--baseline` can point at an archived
 source tree; it does not need an installed baseline package or a Git checkout.

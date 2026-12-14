@@ -282,3 +282,54 @@ def test_native_buffer_guards_and_single_use_forward():
     block.evaluate(matrices, *args, *derivatives, saved)
     with pytest.raises(ValueError, match="consumed"):
         block.evaluate(matrices, *args, *derivatives, saved)
+
+
+def test_freerate_simulation_refit_and_duplication_age():
+    from nwkit.radte_model import fit_dates
+    from nwkit.radte_simulation import simulate_sequence_likelihood
+
+    c = small_chronology(
+        gene_text="((A_1:0.1,B_1:0.1)S1:0.1,(A_2:0.1,B_2:0.1)S2:0.1)D;"
+    )
+    # Speciations at age 10, a duplication at 20 and a clock of 0.01.
+    lengths = np.array([n.dist for n in c.edges])
+    options = dict(model="jc69", rate_mixture="free", gamma_categories=2)
+    source = SequenceLikelihood(
+        c,
+        None,
+        matrix=np.ones((4, 30000), np.uint32),
+        **options,
+        free_rates=[0.2, 1.8],
+        free_weights=[1, 1],
+    )
+    sample = simulate_sequence_likelihood(source, lengths, np.random.default_rng(839))
+    native = SequenceLikelihood(c, None, matrix=sample.raw_matrix, **options)
+    fit_sequence_model(native, lengths, fit_free=True)
+    fit, _ = fit_dates(c, likelihood=native, rate_sd=0.05)
+    assert fit.ages[c.group_by_node[0]] * c.scale == pytest.approx(20, abs=1)
+    np.testing.assert_allclose(np.sort(native.rates), [0.2, 1.8], atol=0.15)
+
+
+def test_simulation_draws_unequal_rates_once_per_site():
+    from nwkit.radte_simulation import simulate_sequence_likelihood
+
+    c = small_chronology()
+    exact = SequenceLikelihood(
+        c,
+        None,
+        model="jc69",
+        matrix=np.ones((4, 12000), np.uint32),
+        gamma_categories=2,
+        rate_mixture="free",
+        free_rates=[0, 1],
+        free_weights=[3, 1],
+        invariant_fraction=0.2,
+    )
+    sim = simulate_sequence_likelihood(
+        exact, np.full(6, 100.0), np.random.default_rng(22)
+    )
+    constant = np.all(sim.raw_matrix == sim.raw_matrix[0], axis=0)
+    # With long branches each variable tip is an independent uniform draw.
+    assert constant.mean() == pytest.approx(0.8 + 0.2 / 4**3, abs=0.015)
+    np.testing.assert_allclose(exact.rates, sim.rates)
+    np.testing.assert_allclose(exact.weights, sim.weights)

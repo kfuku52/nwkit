@@ -537,3 +537,59 @@ def test_library_bootstrap_keeps_the_selected_interface(
         assert exact.worker.process.poll() is None
     finally:
         exact.close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "model,base", [("jc69", "JC"), ("lg", "LG"), ("gy94", "GY{0.5,2}+FQ")]
+)
+@pytest.mark.parametrize("invariant", [None, 0.15])
+def test_fixed_freerate_and_branch_scores_match_iqtree(
+    tmp_path, iqtree, model, base, invariant
+):
+    from nwkit.radte_sequence import AA_STATES
+    from tests.test_radte_sequence import simulated_alignment
+
+    c = small_chronology()
+    if model == "gy94":
+        path = alignment(tmp_path)
+    elif model == "jc69":
+        path = write_alignment(tmp_path, simulated_alignment(c, sites=1500))
+    else:
+        rng = np.random.default_rng(45)
+        root = rng.choice(list(AA_STATES), 400)
+        sequences = {}
+        for node in c.gene.leaves():
+            row = root.copy()
+            row[rng.choice(len(row), 58, replace=False)] = rng.choice(
+                list(AA_STATES), 58
+            )
+            sequences[node.name] = "".join(row)
+        path = write_alignment(tmp_path, sequences)
+    native = SequenceLikelihood(
+        c,
+        path,
+        model=model,
+        gamma_categories=2,
+        rate_mixture="free",
+        free_rates=[0.3, 1.3],
+        free_weights=[0.3, 0.7],
+        invariant_fraction=invariant,
+        codon_frequencies="fq" if model == "gy94" else None,
+    )
+    lengths = np.array([n.dist for n in c.edges])
+    expected, scores = native.value_gradient(lengths)
+    suffix = "+I{0.15}" if invariant else ""
+    external = IQTreeLikelihood(
+        c,
+        path,
+        base + suffix + "+R2{0.3,0.3,0.7,1.3}",
+        executable=iqtree,
+        interface="cli",
+    )
+    try:
+        value, gradient = external.value_gradient(lengths)
+        assert value == pytest.approx(expected, abs=2e-5)
+        np.testing.assert_allclose(gradient, scores, atol=3e-4, rtol=1e-5)
+    finally:
+        external.close()
