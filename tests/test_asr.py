@@ -1147,3 +1147,51 @@ class TestAsrMain:
         settings[option] = 2
         with pytest.raises(ValueError, match="require --stochastic-map-out"):
             asr_main(make_args(**settings))
+
+
+@pytest.mark.parametrize("states", [2, 3, 16])
+def test_packed_mk_fit_matches_log_messages_in_sibling_order(states):
+    tree = Tree("((A:0,B:0,C:1e-18):1,D:1,E:0.6,F:10);", parser=1)
+    labels = list(map(str, range(states)))
+    evidence = {
+        "A": np.eye(states)[0],
+        "B": np.ones(states),
+        "C": np.eye(states)[-1],
+        "D": np.arange(1.0, states + 1.0)[::-1],
+        "E": np.ones(states),
+        "F": np.eye(states)[1],
+    }
+    posterior, fit = asr.compute_mk_marginals(
+        tree, labels, dict.fromkeys(evidence), evidence, rate=0.17
+    )
+    inside, scales, terms, transitions = asr._compute_log_inside_likelihoods(
+        tree, evidence, fit["rate_matrix"]
+    )
+    prior = fit["root_prior"]
+    outside = asr._compute_log_outside_likelihoods(tree, terms, transitions, prior)
+    score = asr._mk_root_log_likelihood(prior, inside[tree], scales[tree])
+    assert fit["log_likelihood"] == score
+    assert asr._mk_scorer(tree, evidence, states)(prior, fit["rate_matrix"]) == score
+    assert list(posterior) == list(tree.traverse())
+    assert list(fit["log_inside"]) == list(inside)
+    matrices = fit["transition_matrices"]
+    assert list(matrices) == list(transitions)
+    assert matrices[tree["A"]] is matrices[tree["B"]]
+    for node in tree.traverse():
+        if node is not tree:
+            np.testing.assert_array_equal(matrices[node], transitions[node])
+        np.testing.assert_array_equal(fit["log_inside"][node], inside[node])
+        np.testing.assert_array_equal(
+            posterior[node], asr._probabilities_from_logs(inside[node] + outside[node])
+        )
+
+
+def test_small_mk_transition_checks_before_roundoff_correction():
+    matrix = np.array([[1.0, -1e-15], [0.75, 0.25]])
+    actual = asr._validated_transition_matrix(matrix, 1.0)
+    np.testing.assert_array_equal(actual, [[1.0, 0.0], [0.75, 0.25]])
+    assert matrix[0, 1] < 0.0
+    for value, reason in [(np.nan, "finite"), (-0.1, "negative"), (0.1, "invalid")]:
+        matrix[0, 1] = value
+        with pytest.raises(ValueError, match=reason):
+            asr._validated_transition_matrix(matrix, 1.0)

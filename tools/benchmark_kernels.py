@@ -148,6 +148,29 @@ def workloads():
     yield "pgls_kappa_512", kappa_fit(512)
 
 
+def _continuous_asr_workloads():
+    from benchmark_asr_models import _inputs
+
+    from nwkit.continuous_asr import compute_bm_marginals
+    from nwkit.ou_asr import compute_ou_marginals
+
+    bm_tree, bm_values, _ = _inputs(256)
+    rng = np.random.default_rng(6495)
+    errors = {key: rng.uniform(0.05, 0.6) for key in bm_values}
+    ou_tree, ou_values, _ = _inputs(64)
+
+    def fit(function, tree, values, **kwargs):
+        posterior, model = function(tree, values, **kwargs)
+        # Keep all fitted parameters and marginals, excluding tree object IDs.
+        return {"fit": model, "marginals": [posterior[n] for n in tree.traverse()]}
+
+    yield (
+        "asr_bm_errors_256",
+        lambda: fit(compute_bm_marginals, bm_tree, bm_values, standard_errors=errors),
+    )
+    yield "asr_ou_fit_64", lambda: fit(compute_ou_marginals, ou_tree, ou_values)
+
+
 def model_workloads():
     """Exercise pruning, covariance, simulation, model setup and screening."""
     from benchmark_native_shift import pectinate_tree
@@ -225,6 +248,7 @@ def model_workloads():
         )
 
     yield "mk_fit_512", fit_mk
+    yield from _continuous_asr_workloads()
     newick = pectinate_tree(512).replace("t0:1", "t0:1.000000002")
     rounded = ShiftTree.build(read_tree(newick, "auto", True, quiet=True))
     layout = ShiftLayout.build(rounded, [13, 45, 259])

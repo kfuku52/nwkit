@@ -1,9 +1,9 @@
 # cython: language_level=3, wraparound=False
 """Numeric tree kernels. Callers own the arrays and parallel work partition."""
 
-from libc.float cimport DBL_MANT_DIG, DBL_MIN
+from libc.float cimport DBL_MANT_DIG, DBL_MAX, DBL_MIN
 from libc.stdint cimport int64_t, uint32_t, uint64_t
-from libc.math cimport exp, fabs, fma, frexp, isfinite, ldexp, log, log1p, sqrt
+from libc.math cimport exp, expm1, fabs, fma, frexp, isfinite, ldexp, log, log1p, sqrt
 import math
 import numpy as np
 
@@ -944,4 +944,345 @@ def dense_names(bytes packed, names):
                 result.append(names[bit])
             value >>= 1
             bit += 1
+    return result
+
+
+cdef inline double _brownian_edge(
+    double rate, double length, bint allow_underflow,
+) except -1.0 nogil:
+    cdef double variance = rate * length
+    if not isfinite(variance):
+        raise ValueError(
+            "An evolutionary variance exceeds floating-point range; rescale the input units."
+        )
+    if variance == 0.0 and rate > 0.0 and length > 0.0 and not allow_underflow:
+        raise ValueError(
+            "An evolutionary variance underflowed; rescale the input units."
+        )
+    return variance
+
+
+cdef struct _BrownianProduct:
+    double mean, variance, gain, larger, ratio
+
+
+cdef inline int _brownian_product(
+    _BrownianProduct *result, double a, double b, double left, double right,
+    object tiny_ratio_mean,
+) except -1 nogil:
+    """Multiply messages with at least one positive variance, as in _merge."""
+    cdef double larger = max(left, right), smaller = min(left, right)
+    cdef double ratio = smaller / larger, denominator = 1.0 + ratio
+    result.larger = larger
+    result.ratio = ratio
+    result.gain = (left / larger) / denominator
+    result.mean = ((right / larger) / denominator) * a + result.gain * b
+    if smaller > 0.0 and ratio < DBL_MIN:
+        with gil:
+            result.mean = tiny_ratio_mean(a, b, left, right)
+    result.variance = smaller / denominator
+    if smaller > 0.0 and result.variance == 0.0:
+        raise ValueError(
+            "A positive conditional variance underflowed; rescale the input units."
+        )
+    return 0
+
+
+def brownian_prune(
+    const Py_ssize_t[::1] parents, const double[::1] lengths,
+    double[::1] means, double[::1] variances, double rate,
+    double local_log_variance, double local_quadratic,
+    bint allow_edge_underflow, bint half_quadratic, constraint_error, tiny_ratio_mean,
+):
+    """Merge Brownian messages in reverse preorder, retaining terms for math.fsum."""
+    cdef Py_ssize_t i, p, count = 1, n = parents.shape[0]
+    cdef double left, right, denominator, standardized
+    cdef _BrownianProduct product
+    logs = np.empty(n)
+    squares = np.empty(n)
+    cdef double[::1] log_terms = logs, quadratic = squares
+    log_terms[0] = local_log_variance
+    quadratic[0] = local_quadratic
+    with nogil:
+        for i in range(n - 1, 0, -1):
+            if variances[i] < 0.0:
+                continue
+            right = variances[i] + _brownian_edge(rate, lengths[i], allow_edge_underflow)
+            if not isfinite(right):
+                raise ValueError("An ancestral variance exceeds floating-point range.")
+            p = parents[i]
+            left = variances[p]
+            if left < 0.0:
+                means[p], variances[p] = means[i], right
+                continue
+            if left == 0.0 and right == 0.0:
+                if means[p] != means[i]:
+                    with gil:
+                        raise constraint_error(
+                            "Conflicting exact observations have zero likelihood across "
+                            "zero-length branches or under sigma2=0."
+                        )
+                continue
+            _brownian_product(&product, means[p], means[i], left, right, tiny_ratio_mean)
+            denominator = 1.0 + product.ratio
+            standardized = (means[p] - means[i]) / sqrt(product.larger)
+            if half_quadratic:
+                quadratic[count] = (0.5 * standardized) * (standardized / denominator)
+            else:
+                quadratic[count] = (standardized * standardized) / denominator
+            log_terms[count] = log(product.larger) + log1p(product.ratio)
+            count += 1
+            means[p], variances[p] = product.mean, product.variance
+    return memoryview(logs)[:count], memoryview(squares)[:count]
+
+
+def brownian_smooth(
+    const Py_ssize_t[::1] parents, const double[::1] lengths,
+    double[::1] means, double[::1] variances, double rate, tiny_ratio_mean,
+):
+    """Replace upward messages with posterior moments from root to tips."""
+    cdef Py_ssize_t i, p
+    cdef double edge
+    cdef _BrownianProduct product
+    with nogil:
+        if variances[0] < 0.0:
+            raise ValueError("The flat root prior is improper without observed tip values.")
+        for i in range(1, parents.shape[0]):
+            p = parents[i]
+            edge = _brownian_edge(rate, lengths[i], False)
+            if edge == 0.0:
+                means[i], variances[i] = means[p], variances[p]
+            elif variances[i] < 0.0:
+                means[i], variances[i] = means[p], variances[p] + edge
+            else:
+                _brownian_product(
+                    &product, means[i], means[p], variances[i], edge, tiny_ratio_mean,
+                )
+                means[i] = product.mean
+                variances[i] = product.variance + product.gain * product.gain * variances[p]
+            if not isfinite(variances[i]):
+                raise ValueError("An ancestral variance exceeds floating-point range.")
+
+
+cdef struct _Affine:
+    double offset, slope, variance
+    double quadratic, linear, constant
+
+
+cdef inline bint _ou_merge(_Affine *left, _Affine right, double log_2pi) noexcept nogil:
+    """Accumulate the Gaussian overlap as a polynomial in theta - reference."""
+    cdef double variance, scale, offset, slope, small, large, denom, w1, w2
+    left.quadratic += right.quadratic
+    left.linear += right.linear
+    left.constant += right.constant
+    if right.variance < 0.0:
+        return True
+    if left.variance < 0.0:
+        left.offset = right.offset
+        left.slope = right.slope
+        left.variance = right.variance
+        return True
+    variance = left.variance + right.variance
+    if not isfinite(variance) or variance == 0.0:
+        return False
+    scale = sqrt(variance)
+    offset = (left.offset - right.offset) / scale
+    slope = (left.slope - right.slope) / scale
+    if not isfinite(offset) or not isfinite(slope):
+        return False
+    left.quadratic += 0.5 * slope * slope
+    left.linear += offset * slope
+    left.constant += 0.5 * (log_2pi + log(variance) + offset * offset)
+    if not isfinite(left.constant):
+        return False
+    if left.variance == 0.0:
+        return True
+    if right.variance == 0.0:
+        left.offset = right.offset
+        left.slope = right.slope
+        left.variance = 0.0
+        return True
+    small = min(left.variance, right.variance)
+    large = max(left.variance, right.variance)
+    denom = 1.0 + small / large
+    w1 = (right.variance / large) / denom
+    w2 = (left.variance / large) / denom
+    left.offset = w1 * left.offset + w2 * right.offset
+    left.slope = w1 * left.slope + w2 * right.slope
+    left.variance = small / denom
+    return left.variance > 0.0
+
+
+def ou_profile_coefficients(
+    const Py_ssize_t[::1] offsets, const Py_ssize_t[::1] children,
+    const double[::1] lengths, const double[:, ::1] local,
+    double alpha, double root_variance, double reference, double log_2pi,
+):
+    """Profile OU in one postorder pass. Defer extreme ranges to scalar arithmetic."""
+    cdef Py_ssize_t n = lengths.shape[0], i, j, child
+    cdef _Affine factor, incoming, prior
+    cdef double exponent, decay, attenuation, innovation
+    cdef double[:, ::1] up = np.empty((n, 6))
+    if n == 0:
+        raise ValueError("An OU tree must have a root.")
+    with nogil:
+        for i in range(n - 1, -1, -1):
+            factor = _Affine(local[i, 0], 0.0, local[i, 1], 0.0, 0.0, local[i, 2])
+            for j in range(offsets[i], offsets[i + 1]):
+                child = children[j]
+                incoming = _Affine(
+                    up[child, 0], up[child, 1], up[child, 2],
+                    up[child, 3], up[child, 4], up[child, 5],
+                )
+                if not _ou_merge(&factor, incoming, log_2pi):
+                    with gil:
+                        return None
+            if i == 0:
+                prior = _Affine(reference, 1.0, root_variance, 0.0, 0.0, 0.0)
+                if not _ou_merge(&prior, factor, log_2pi):
+                    with gil:
+                        return None
+                break
+            if factor.variance >= 0.0:
+                exponent = alpha * lengths[i]
+                decay = exp(-exponent)
+                attenuation = -expm1(-exponent)
+                innovation = root_variance * -expm1(-2.0 * exponent)
+                factor.variance += innovation
+                if (exponent < DBL_MIN or innovation <= 0.0 or decay == 0.0
+                        or not isfinite(factor.variance)
+                        or log(factor.variance) + 2.0 * exponent >= log(DBL_MAX)):
+                    with gil:
+                        return None
+                factor.offset = (factor.offset - attenuation * reference) / decay
+                factor.slope = (factor.slope - attenuation) / decay
+                factor.variance = factor.variance / decay / decay
+                factor.constant -= exponent
+            up[i, 0], up[i, 1], up[i, 2] = factor.offset, factor.slope, factor.variance
+            up[i, 3], up[i, 4], up[i, 5] = factor.quadratic, factor.linear, factor.constant
+    return prior.quadratic, prior.linear, prior.constant
+
+
+def mk_er_transitions(const double[::1] lengths, double rate, Py_ssize_t states):
+    """Evaluate the ER formula for distinct branch lengths."""
+    values = np.empty((lengths.shape[0], states, states))
+    cdef double[:, :, ::1] output = values
+    cdef Py_ssize_t edge, i, j
+    cdef double exponent, other, same
+    with nogil:
+        for edge in range(lengths.shape[0]):
+            exponent = -<double>states * (rate * lengths[edge])
+            other = -expm1(exponent) / states
+            same = other + exp(exponent)
+            for i in range(states):
+                for j in range(states):
+                    output[edge, i, j] = same if i == j else other
+    return values
+
+
+def mk_inside(
+    const Py_ssize_t[::1] offsets, const Py_ssize_t[::1] children,
+    const Py_ssize_t[::1] indices, const double[:, :, ::1] matrices,
+    double[:, ::1] inside, double[:, ::1] terms=None, double[:, ::1] prefix=None,
+):
+    """Prune one Mk character. Store sibling prefixes only for smoothing."""
+    cdef Py_ssize_t n = inside.shape[0], states = inside.shape[1]
+    cdef Py_ssize_t node, position, child, edge, i, j
+    cdef double total, peak
+    cdef double[::1] scales = np.zeros(n)
+    with nogil:
+        for node in range(n - 1, -1, -1):
+            if offsets[node] == offsets[node + 1]:
+                continue
+            for position in range(offsets[node], offsets[node + 1]):
+                child = children[position]
+                edge = indices[child]
+                scales[node] += scales[child]
+                for i in range(states):
+                    total = matrices[edge, i, 0] + inside[child, 0]
+                    for j in range(1, states):
+                        total = _logaddexp(total, matrices[edge, i, j] + inside[child, j])
+                    if terms is not None:
+                        terms[child, i] = total
+                        prefix[child, i] = inside[node, i]
+                    inside[node, i] += total
+            peak = inside[node, 0]
+            for i in range(1, states):
+                peak = max(peak, inside[node, i])
+            if isfinite(peak):
+                for i in range(states):
+                    inside[node, i] -= peak
+            scales[node] += peak
+    return scales[0]
+
+
+def mk_outside(
+    const Py_ssize_t[::1] offsets, const Py_ssize_t[::1] children,
+    const Py_ssize_t[::1] indices, const double[:, :, ::1] matrices,
+    const double[:, ::1] terms, double[:, ::1] outside,
+):
+    """Replace sibling prefixes with outside messages in preorder."""
+    cdef Py_ssize_t states = outside.shape[1]
+    cdef Py_ssize_t node, position, child, edge, i, j
+    cdef double total, norm
+    cdef double[::1] suffix = np.empty(states), weight = np.empty(states)
+    with nogil:
+        for node in range(outside.shape[0]):
+            if offsets[node] == offsets[node + 1]:
+                continue
+            for i in range(states):
+                suffix[i] = 0.0
+            for position in range(offsets[node + 1] - 1, offsets[node] - 1, -1):
+                child = children[position]
+                edge = indices[child]
+                for i in range(states):
+                    # Never subtract a child's contribution: both can be -inf.
+                    weight[i] = outside[node, i] + (outside[child, i] + suffix[i])
+                    suffix[i] += terms[child, i]
+                for j in range(states):
+                    total = matrices[edge, 0, j] + weight[0]
+                    for i in range(1, states):
+                        total = _logaddexp(total, matrices[edge, i, j] + weight[i])
+                    outside[child, j] = total
+                norm = outside[child, 0]
+                for j in range(1, states):
+                    norm = _logaddexp(norm, outside[child, j])
+                if isfinite(norm):
+                    for j in range(states):
+                        outside[child, j] -= norm
+
+
+def mk_small_transition(const double[:, :] matrix, double tolerance):
+    """Check, clip and normalize a small dense matrix in NumPy's summation order."""
+    cdef Py_ssize_t rows = matrix.shape[0], states = matrix.shape[1], i, j
+    cdef double raw, clipped, value
+    cdef bint negative = False, invalid = False
+    result = np.empty((rows, states))
+    cdef double[:, ::1] output = result
+    with nogil:
+        for i in range(rows):
+            raw = clipped = 0.0
+            for j in range(states):
+                value = matrix[i, j]
+                if not isfinite(value):
+                    raise ValueError("Failed to calculate a finite Mk transition matrix.")
+                if value < -tolerance:
+                    negative = True
+                raw += value
+                value = max(value, 0.0)
+                clipped += value
+                output[i, j] = value
+            if raw <= 0.0 or fabs(raw - 1.0) > tolerance:
+                invalid = True
+            elif not negative:
+                for j in range(states):
+                    output[i, j] /= clipped
+        if negative:
+            raise ValueError(
+                "Mk matrix exponentiation produced materially negative probabilities."
+            )
+        if invalid:
+            raise ValueError(
+                "Mk matrix exponentiation produced invalid transition-probability rows."
+            )
     return result

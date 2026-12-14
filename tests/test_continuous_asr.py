@@ -706,3 +706,44 @@ def test_optimizer_failure_is_not_silently_accepted(monkeypatch):
             {"A": 0.0, "B": 2.0, "C": 4.0},
             standard_errors={"A": 1.0, "B": 1.0, "C": 1.0},
         )
+
+
+@pytest.mark.parametrize("half", [False, True])
+def test_brownian_pruning_reuses_observations_without_mutating_them(half):
+    tree = tree_from("((A:0,B:0,C:0.5):0.7,D:1,E:0.6,F:0.1)R;")
+    data = continuous._prepare_data(
+        tree,
+        {"A": 0.7, "B": 0.5, "C": None, "D": 0.1, "E": -0.6, "F": 2.1},
+        {"A": 0.2, "B": 0.25, "D": 0.0, "E": 0.8, "F": 0.3},
+        None,
+        half_quadratic=half,
+    )
+    for rate in (0.6, 0.0, 0.6):
+        inside = list(data.observations)
+        logs, squares = [data.local_log_variance], [data.local_quadratic]
+        df = data.local_df
+        for child in range(len(inside) - 1, 0, -1):
+            observation = inside[child]
+            if observation is None:
+                continue
+            parent = data.parents[child]
+            inside[parent], log_var, square, count = continuous._merge(
+                inside[parent],
+                observation.mean,
+                observation.variance + rate * data.lengths[child],
+                half,
+            )
+            logs.append(log_var)
+            squares.append(square)
+            df += count
+        result = continuous._prune(data, rate, half_quadratic=half)
+        means, variances = result.inside
+        for index, message in enumerate(inside):
+            if message is None:
+                assert variances[index] < 0
+            else:
+                assert means[index] == message.mean
+                assert variances[index] == message.variance
+        assert result.log_variance == math.fsum(logs)
+        assert result.quadratic == math.fsum(squares)
+        assert result.residual_df == df
