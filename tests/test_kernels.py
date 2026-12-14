@@ -77,8 +77,11 @@ def test_broadcast_ancestors_include_internal_repeated_and_strided_nodes():
     np.testing.assert_array_equal(lookup(nodes, 0), np.zeros_like(nodes))
     assert lookup(2, 2).shape == ()
     assert lookup(nodes[:0], 0).shape == (0,)
-    with pytest.raises(IndexError):
-        lookup(len(nodes), 0)
+    for invalid in (-1, len(nodes)):
+        with pytest.raises(IndexError):
+            lookup(invalid, 0)
+        with pytest.raises(IndexError):
+            lookup(invalid, invalid)
     with pytest.raises(IndexError):
         lookup(1.5, 0)
 
@@ -138,8 +141,6 @@ def test_fit_replay_fingerprints_compiled_extension():
 
 @pytest.mark.parametrize("exact", [False, True])
 def test_mad_pair_sums_match_explicit_ancestors_and_binary_ratios(exact):
-    from itertools import combinations
-
     from nwkit.root import _mad_tree_index
 
     tree = Tree("((Z:0.25,B:0.1):0.7,A:0.4,((W:1,X:0.2):0.9,C:0.3):0.5);", parser=1)
@@ -160,17 +161,50 @@ def test_mad_pair_sums_match_explicit_ancestors_and_binary_ratios(exact):
         shift = 1200
         actual = _kernels.mad_exact_pair_sums(*args, depths, scale, unit, shift)
     else:
+        shift = None
         actual = _kernels.mad_pair_sums(*args, np.asarray(depths), scale)
+    assert actual == _explicit_mad_sums(tree, tips, index, depths, scale, unit, shift)
 
-    weights = [0] * len(nodes)
-    constants = [0] * len(nodes)
+
+@pytest.mark.parametrize("bits", [63, 64, 94, 95, 96])
+@pytest.mark.parametrize("wide_ratio", [False, True])
+def test_mad_word_carries_rounding_and_precision_limits(bits, wide_ratio):
+    from nwkit.clade_index import preorder_lca_table
+
+    # Straddle binary64 midpoints, including distances wider than 64 bits.
+    unit = 1 << bits
+    half_ulp = 1 << (bits - 53)
+    tree = Tree()
+    clade = tree.add_child()
+    tips = [clade.add_child() for _ in range(16)]
+    tips.extend(tree.add_child() for _ in range(16))
+    index = {id(node): i for i, node in enumerate(tree.traverse("preorder"))}
+    depths = [0, 2**32 - 1] + [unit // 2] * 16
+    depths += [unit // 2 + half_ulp + delta for delta in (-1, 0, 1, 2)] * 4
+    if wide_ratio:
+        # Only the last pair exceeds the available weight precision.
+        depths[-2:] = [1, 1]
+    indices = np.array([index[id(t)] for t in tips], dtype=np.intp)
+    minima, levels = preorder_lca_table([0, 0] + [1] * 16 + [0] * 16)
+    shift = 126 if wide_ratio else 128
+    actual = _kernels.mad_exact_pair_sums(
+        indices, minima, levels, depths, 0.875, unit, shift
+    )
+    assert actual == _explicit_mad_sums(tree, tips, index, depths, 0.875, unit, shift)
+
+
+def _explicit_mad_sums(tree, tips, index, depths, scale, unit, shift):
+    from itertools import combinations
+
+    weights = [0] * len(depths)
+    constants = [0] * len(depths)
     objective = 0
     for first, second in combinations(tips, 2):
         a, b = index[id(first)], index[id(second)]
         lca = index[id(tree.common_ancestor([first, second]))]
         distance = depths[a] + depths[b] - 2 * depths[lca]
         ratio = scale / (distance / unit)
-        if exact:
+        if shift is not None:
             num, den = ratio.as_integer_ratio()
             weight = (num**2 << shift) // den**2
         else:
@@ -185,4 +219,4 @@ def test_mad_pair_sums_match_explicit_ancestors_and_binary_ratios(exact):
         constants[lca] -= ca + cb
         delta = depths[a] - depths[b]
         objective += weight * delta * delta
-    assert actual == (weights, constants, objective)
+    return weights, constants, objective

@@ -21,7 +21,7 @@ import numpy as np
 from scipy import sparse
 
 from nwkit._kernels import affine_covariance, shared_variance
-from nwkit.clade_index import LcaIndex
+from nwkit.clade_index import LcaIndex, preorder_lca_table
 from nwkit.sparse_laplace import SparseCovarianceModel
 
 _MIN_NORMAL = float(np.finfo(float).tiny)
@@ -397,14 +397,13 @@ def _covariance_workers(count):
 
 
 def _fill_shared_covariance(covariance, requested, lca, variances):
-    depths = np.asarray(lca.depth, dtype=np.intp)
-    ancestors = np.asarray(lca.ancestors, dtype=np.intp)
+    minima, levels = preorder_lca_table(lca.parent)
     count = len(requested)
     workers = _covariance_workers(count)
 
     def fill(rows):
         shared_variance(
-            depths, ancestors, requested[rows], requested, variances, covariance[rows]
+            minima, levels, requested[rows], requested, variances, covariance[rows]
         )
 
     if workers == 1:
@@ -435,7 +434,7 @@ def _gaussian_covariance_paths(lca, transitions, root_variance):
     unit_loadings = True
     direct_loadings = True
     for index, node in enumerate(lca.nodes[1:], start=1):
-        parent = lca.ancestors[0][index]
+        parent = lca.parent[index]
         transition = transitions[node]
         slope = transition.slope
         variance = _scaled_gaussian_variance(slope, variances[parent])
@@ -455,7 +454,7 @@ def _log_covariance_paths(lca, transitions):
     zero_count = np.zeros(len(lca.nodes), dtype=np.int64)
     negative_parity = np.zeros(len(lca.nodes), dtype=bool)
     for index, node in enumerate(lca.nodes[1:], start=1):
-        parent = lca.ancestors[0][index]
+        parent = lca.parent[index]
         slope = transitions[node].slope
         log_abs[index] = log_abs[parent]
         zero_count[index] = zero_count[parent]
@@ -470,8 +469,7 @@ def _log_covariance_paths(lca, transitions):
 
 def _fill_affine_covariance(covariance, requested, lca, factors, loadings, variances):
     return affine_covariance(
-        np.asarray(lca.depth, dtype=np.intp),
-        np.asarray(lca.ancestors, dtype=np.intp),
+        *preorder_lca_table(lca.parent),
         np.asarray(requested, dtype=np.intp),
         factors,
         loadings,

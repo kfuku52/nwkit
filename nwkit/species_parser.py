@@ -68,8 +68,8 @@ def compile_species_regex(species_regex=None):
 def _normalize_species_label(text):
     if text in [None, ""]:
         return None
-    normalized = re.sub(r"\s+", "_", str(text).strip())
-    normalized = re.sub(r"_+", "_", normalized).strip("_")
+    # split() collapses Unicode whitespace including the replaced underscores.
+    normalized = "_".join(str(text).replace("_", " ").split())
     return normalized or None
 
 
@@ -101,7 +101,9 @@ def _extract_species_label_with_regex(label, species_pattern):
     if match is None:
         return None
     token = None
-    if match.lastindex is not None:
+    if match.lastindex == 1:
+        token = match.group(1).strip() or None
+    elif match.lastindex is not None:
         captured_tokens = list()
         for i in range(1, int(match.lastindex) + 1):
             candidate = match.group(i)
@@ -116,7 +118,6 @@ def _extract_species_label_with_regex(label, species_pattern):
         token = str(match.group(0)).strip()
     if token == "":
         return None
-    token = re.sub(r"[_\s]+$", "", token)
     return _normalize_species_label(token)
 
 
@@ -204,7 +205,8 @@ class SpeciesParser:
             return ParsedSpecies()
         return ParsedSpecies(
             species_label=species_label,
-            taxonomy_query=_normalize_taxonomy_query(species_label),
+            # The regex result already has a single underscore per separator.
+            taxonomy_query=species_label.replace("_", " "),
         )
 
     def _parse_taxonomic(self, label):

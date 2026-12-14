@@ -99,8 +99,27 @@ class CladeIndex:
         return self._clade_id_by_node[node]
 
 
+def preorder_lca_table(parents):
+    """Index the minimum parent in each power-of-two preorder interval."""
+    count = len(parents)
+    minima = np.empty((count.bit_length(), count), dtype=np.intp)
+    minima[0] = parents
+    levels = bytearray(count)
+    for level in range(1, len(minima)):
+        half = 1 << (level - 1)
+        width = count - 2 * half + 1
+        previous = minima[level - 1]
+        np.minimum(
+            previous[:width], previous[half : half + width], out=minima[level, :width]
+        )
+        start = 2 * half
+        end = min(2 * start, count)
+        levels[start:end] = bytes([level]) * (end - start)
+    return minima, bytes(levels)
+
+
 class LcaIndex:
-    """Binary-lifting LCA index for repeated reconciliation queries."""
+    """Use binary lifting for scalar queries and range minima for dense batches."""
 
     def __init__(self, tree):
         self.nodes = tuple(tree.traverse(strategy="preorder"))
@@ -115,11 +134,17 @@ class LcaIndex:
                 parent.append(self.index_by_node[node.up])
                 depth.append(depth[self.index_by_node[node.up]] + 1)
         self.depth = depth
-        self.ancestors = [parent]
-        max_levels = max(1, max(depth, default=0).bit_length())
+        self.parent = parent
+
+    @cached_property
+    def ancestors(self):
+        # Dense covariance queries only need the direct parents.
+        ancestors = [self.parent]
+        max_levels = max(1, max(self.depth, default=0).bit_length())
         for _ in range(1, max_levels):
-            previous = self.ancestors[-1]
-            self.ancestors.append([previous[value] for value in previous])
+            previous = ancestors[-1]
+            ancestors.append([previous[value] for value in previous])
+        return ancestors
 
     def common_ancestor(self, node1, node2):
         index1 = self.index_by_node[node1]
@@ -147,12 +172,11 @@ class LcaIndex:
     def indexed_ancestors(self):
         """Return a vectorized lookup for pairs of node indices."""
 
-        depths = np.asarray(self.depth, dtype=np.intp)
-        ancestors = np.asarray(self.ancestors, dtype=np.intp)
+        minima, levels = preorder_lca_table(self.parent)
 
         def lookup(first, second):
             left, right, output = _pair_buffers(first, second, np.intp)
-            _ancestors(depths, ancestors, left, right, output.reshape(left.shape))
+            _ancestors(minima, levels, left, right, output.reshape(left.shape))
             return output
 
         return lookup

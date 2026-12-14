@@ -2011,6 +2011,7 @@ def label2sciname(
             labels,
         ]
     scinames: list[Any | None] = []
+    parser = None
     use_species_parser = any(
         [
             args is not None,
@@ -2024,14 +2025,14 @@ def label2sciname(
         if label is None:
             sciname = None
         elif use_species_parser:
-            parsed_species = extract_parsed_species(
-                label,
-                args=args,
-                species_parser=species_parser,
-                species_regex=species_regex,
-                species_map_tsv=species_map_tsv,
-            )
-            sciname = parsed_species.species_label
+            if parser is None:
+                parser = get_species_parser(
+                    args=args,
+                    species_parser=species_parser,
+                    species_regex=species_regex,
+                    species_map_tsv=species_map_tsv,
+                )
+            sciname = parser.parse(label).species_label
             if (sciname is not None) and (out_delim != "_"):
                 sciname = sciname.replace("_", out_delim)
         else:
@@ -2321,14 +2322,14 @@ def read_item_per_line_file(file):
 def annotate_scientific_names(
     tree, species_regex=None, args=None, species_parser=None, species_map_tsv=None
 ):
+    parser = get_species_parser(
+        args=args,
+        species_parser=species_parser,
+        species_regex=species_regex,
+        species_map_tsv=species_map_tsv,
+    )
     for node in tree.leaves():
-        parsed_species = extract_parsed_species(
-            node.name,
-            args=args,
-            species_parser=species_parser,
-            species_regex=species_regex,
-            species_map_tsv=species_map_tsv,
-        )
+        parsed_species = parser.parse(node.name)
         node.add_props(
             species_label=parsed_species.species_label,
             taxonomy_query=parsed_species.taxonomy_query,

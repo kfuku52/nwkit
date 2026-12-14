@@ -2,36 +2,13 @@
 """Numeric tree kernels. Callers own the arrays and parallel work partition."""
 
 from libc.float cimport DBL_MANT_DIG
-from libc.stdint cimport uint32_t, uint64_t
+from libc.stdint cimport int64_t, uint32_t, uint64_t
 from libc.math cimport exp, fma, frexp, isfinite, ldexp, log, log1p, sqrt
 import math
 import numpy as np
 
 
-cdef inline Py_ssize_t _lca(
-    Py_ssize_t a, Py_ssize_t b,
-    const Py_ssize_t[::1] depths, const Py_ssize_t[:, ::1] parents,
-) except -1 nogil:
-    cdef Py_ssize_t level, difference, x, y
-    if depths[a] < depths[b]:
-        a, b = b, a
-    difference = depths[a] - depths[b]
-    level = 0
-    while difference > 0:
-        if difference & 1:
-            a = parents[level, a]
-        difference >>= 1
-        level += 1
-    if a == b:
-        return a
-    for level in range(parents.shape[0] - 1, -1, -1):
-        x, y = parents[level, a], parents[level, b]
-        if x != y:
-            a, b = x, y
-    return parents[0, a]
-
-
-cdef inline Py_ssize_t _mad_ancestor(
+cdef inline Py_ssize_t _preorder_lca(
     Py_ssize_t first, Py_ssize_t second,
     const Py_ssize_t[:, ::1] minima, const unsigned char[::1] levels,
 ) except -1 nogil:
@@ -40,6 +17,10 @@ cdef inline Py_ssize_t _mad_ancestor(
     cdef Py_ssize_t level, left, right
     if first > second:
         first, second = second, first
+    if first < 0 or second >= minima.shape[1]:
+        raise IndexError("Node index out of range.")
+    if first == second:
+        return first
     level = levels[second - first]
     left = minima[level, first + 1]
     right = minima[level, second - ((<Py_ssize_t>1) << level) + 1]
@@ -61,7 +42,7 @@ def mad_pair_sums(
             a = tips[i]
             for j in range(i + 1, tips.shape[0]):
                 b = tips[j]
-                ancestor = _mad_ancestor(a, b, minima, levels)
+                ancestor = _preorder_lca(a, b, minima, levels)
                 distance = depths[a] + depths[b] - 2 * depths[ancestor]
                 if distance <= 0:
                     raise ValueError("MAD rooting requires at least 3 effective leaves.")
@@ -80,12 +61,153 @@ def mad_pair_sums(
     return weights.tolist(), constants.tolist(), objective
 
 
+cdef inline void _multiply_words(
+    const uint32_t* a, int n, const uint32_t* b, int m, uint32_t* product,
+) noexcept nogil:
+    """Multiply little-endian base-2**32 integers into n+m words."""
+    cdef int i, j
+    cdef uint64_t carry
+    for j in range(m):
+        product[j] = 0
+    for i in range(n):
+        carry = 0
+        for j in range(m):
+            # (B-1)**2 + (B-1) + (B-1) fits in two words.
+            carry += <uint64_t>a[i] * b[j] + product[i + j]
+            product[i + j] = <uint32_t>carry
+            carry >>= 32
+        product[i + m] = <uint32_t>carry
+
+
+cdef inline double _scaled_distance(
+    const uint32_t* words, int denominator_bits,
+) noexcept nogil:
+    """Round a positive 96-bit distance just once, as in int / int."""
+    cdef uint64_t prefix, low = (<uint64_t>words[1] << 32) | words[0]
+    cdef int shift
+    if not words[2] and not (low >> 63):
+        return ldexp(<double><int64_t>low, -denominator_bits)
+    # Keep 63 leading bits so even the largest prefix converts with a
+    # signed integer cast. A sticky bit distinguishes a midpoint from
+    # a value above it when rounding the prefix to a 53-bit double.
+    frexp(<double>words[2], &shift)
+    shift += 1
+    prefix = (<uint64_t>words[2] << (64 - shift)) | (low >> shift)
+    if low & ((<uint64_t>1 << shift) - 1):
+        prefix |= 1
+    return ldexp(<double><int64_t>prefix, shift - denominator_bits)
+
+
+cdef bint _mad_word_sums(
+    const Py_ssize_t[::1] tips, const Py_ssize_t[:, ::1] minima,
+    const unsigned char[::1] levels, const uint32_t[:, ::1] depths,
+    double scale, int denominator_bits, int ratio_shift, uint64_t[:, ::1] totals,
+) except -1 nogil:
+    cdef Py_ssize_t i, j, a, b, ancestor
+    cdef int k
+    cdef int64_t carry
+    cdef uint32_t pair[3]
+    cdef uint32_t factor[2]
+    cdef uint32_t terms[11]
+    cdef uint64_t scaled
+    cdef double distance, scaled_ratio
+    cdef double multiplier = ldexp(1.0, ratio_shift)
+    cdef double lower = ldexp(1.0, <int>DBL_MANT_DIG - 1), upper = ldexp(1.0, 64)
+    for i in range(tips.shape[0]):
+        a = tips[i]
+        for j in range(i + 1, tips.shape[0]):
+            b = tips[j]
+            ancestor = _preorder_lca(a, b, minima, levels)
+            carry = 0
+            for k in range(3):
+                carry += (<int64_t>depths[a, k] + depths[b, k]
+                          - 2 * <int64_t>depths[ancestor, k])
+                pair[k] = <uint32_t>carry
+                carry >>= 32
+            distance = _scaled_distance(pair, denominator_bits)
+            if carry or distance <= 0:
+                raise ValueError("MAD rooting requires at least 3 effective leaves.")
+            # In this range every binary64 value is an integer that fits
+            # exactly in uint64_t. Preserve the original division rounding.
+            scaled_ratio = (scale / distance) * multiplier
+            if not (lower <= scaled_ratio < upper):
+                return False
+            scaled = <uint64_t>scaled_ratio
+            factor[0] = <uint32_t>scaled
+            factor[1] = <uint32_t>(scaled >> 32)
+            _multiply_words(factor, 2, factor, 2, terms)
+            _multiply_words(terms, 4, pair, 3, terms + 4)
+            # Accumulate w and w*distance, deferring carries until the end.
+            for k in range(11):
+                totals[a, k] += terms[k]
+                totals[b, k] += terms[k]
+                totals[ancestor, k] += terms[k]
+    return True
+
+
+cdef object _mad_fixed_point(
+    const Py_ssize_t[::1] tips, const Py_ssize_t[:, ::1] minima,
+    const unsigned char[::1] levels, list depths, double scale,
+    int denominator_bits, int ratio_shift,
+):
+    cdef uint32_t[:, ::1] words = np.empty((len(depths), 3), dtype=np.uint32)
+    cdef uint64_t[:, ::1] totals = np.zeros((len(depths), 11), dtype=np.uint64)
+    cdef Py_ssize_t i
+    cdef int k
+    cdef bint fits
+    cdef object d, w, wd, objective = 0
+    for i, d in enumerate(depths):
+        for k in range(3):
+            words[i, k] = (d >> (32 * k)) & 0xffffffff
+    with nogil:
+        fits = _mad_word_sums(tips, minima, levels, words, scale, denominator_bits,
+                              ratio_shift, totals)
+    if not fits:
+        return None
+
+    # For depths x,y and LCA z, D=x+y-2z. Each pair contributes
+    # w*(x-y)**2 = w*(2*x*x + 2*y*y - 4*z*z - (x+y+2*z)*D).
+    # Thus the two sums per node suffice even for the squared objective.
+    # Only effective leaves can be endpoints, never common ancestors.
+    leaves = set(tips)
+    cut, offset = [], []
+    for i, d in enumerate(depths):
+        w = wd = 0
+        for k in range(3, -1, -1):
+            w = (w << 32) + totals[i, k]
+        for k in range(10, 3, -1):
+            wd = (wd << 32) + totals[i, k]
+        twice_depth_weight = 2 * d * w
+        if i in leaves:
+            cut.append(w)
+            offset.append(wd - twice_depth_weight)
+            objective += d * (twice_depth_weight - wd)
+        else:
+            cut.append(-2 * w)
+            offset.append(2 * twice_depth_weight)
+            objective -= 2 * d * (twice_depth_weight + wd)
+    return cut, offset, objective
+
+
 def mad_exact_pair_sums(
     const Py_ssize_t[::1] tips, const Py_ssize_t[:, ::1] minima,
     const unsigned char[::1] levels, list depths, double scale,
     object depth_denominator, int weight_shift,
 ):
-    """Retain arbitrary-precision integer depths and weights for extreme ranges."""
+    """Use fixed-point sums where they are exact, Python integers otherwise."""
+    # Two 95-bit depths fit a 96-bit pair. At 92,682 tips there are fewer
+    # than 2**32 pairs, so a 64-bit sum of 32-bit words cannot overflow.
+    # Keep scaled distances normal and skip conversion for small trees.
+    if (32 <= tips.shape[0] <= 92682 and 0 <= weight_shift <= 128
+            and weight_shift % 2 == 0 and 0 < scale < math.inf
+            and 0 < depth_denominator <= 2**1022
+            and depth_denominator.bit_count() == 1
+            and min(depths) >= 0 and max(depths).bit_length() <= 95):
+        result = _mad_fixed_point(tips, minima, levels, depths, scale,
+                                  depth_denominator.bit_length() - 1, weight_shift // 2)
+        if result is not None:
+            return result
+
     cdef list cut = [0] * len(depths), offset = [0] * len(depths)
     cdef Py_ssize_t i, j, a, b, ancestor
     cdef double distance, ratio
@@ -95,7 +217,7 @@ def mad_exact_pair_sums(
         a = tips[i]
         for j in range(i + 1, tips.shape[0]):
             b = tips[j]
-            ancestor = _mad_ancestor(a, b, minima, levels)
+            ancestor = _preorder_lca(a, b, minima, levels)
             pair = depths[a] + depths[b] - 2 * depths[ancestor]
             if pair <= 0:
                 raise ValueError("MAD rooting requires at least 3 effective leaves.")
@@ -120,7 +242,7 @@ def mad_exact_pair_sums(
 
 
 def ancestors(
-    const Py_ssize_t[::1] depths, const Py_ssize_t[:, ::1] parents,
+    const Py_ssize_t[:, ::1] minima, const unsigned char[::1] levels,
     const Py_ssize_t[:, :] left, const Py_ssize_t[:, :] right,
     Py_ssize_t[:, ::1] result,
 ):
@@ -128,11 +250,11 @@ def ancestors(
     with nogil:
         for i in range(result.shape[0]):
             for j in range(result.shape[1]):
-                result[i, j] = _lca(left[i, j], right[i, j], depths, parents)
+                result[i, j] = _preorder_lca(left[i, j], right[i, j], minima, levels)
 
 
 def shared_variance(
-    const Py_ssize_t[::1] depths, const Py_ssize_t[:, ::1] parents,
+    const Py_ssize_t[:, ::1] minima, const unsigned char[::1] levels,
     const Py_ssize_t[::1] rows, const Py_ssize_t[::1] columns,
     const double[::1] variances, double[:, ::1] result,
 ):
@@ -141,7 +263,7 @@ def shared_variance(
     with nogil:
         for i in range(result.shape[0]):
             for j in range(result.shape[1]):
-                result[i, j] = variances[_lca(rows[i], columns[j], depths, parents)]
+                result[i, j] = variances[_preorder_lca(rows[i], columns[j], minima, levels)]
 
 
 def path_lengths(
@@ -218,7 +340,7 @@ def patristic_rows(
 
 
 def affine_covariance(
-    const Py_ssize_t[::1] depths, const Py_ssize_t[:, ::1] parents,
+    const Py_ssize_t[:, ::1] minima, const unsigned char[::1] levels,
     const Py_ssize_t[::1] indices, const double[::1] factors,
     const double[::1] loadings, const double[::1] variances,
     double[:, ::1] result,
@@ -235,7 +357,7 @@ def affine_covariance(
                 if a == b:
                     value = variances[a]
                 else:
-                    ancestor = _lca(a, b, depths, parents)
+                    ancestor = _preorder_lca(a, b, minima, levels)
                     factor = factors[ancestor]
                     value = loadings[a] * loadings[b] * factor
                     if not isfinite(value) or (value == 0 and factor > 0):

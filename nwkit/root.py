@@ -16,7 +16,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from nwkit._kernels import mad_exact_pair_sums, mad_pair_sums
-from nwkit.clade_index import names_from_mask
+from nwkit.clade_index import names_from_mask, preorder_lca_table
 from nwkit.clade_mapping import (
     canonical_split,
     find_root_split_candidates,
@@ -1113,22 +1113,12 @@ def _mad_tree_index(all_nodes, node_index_by_id, use_float_arithmetic):
         root_distances_by_index[node_index] = (
             root_distances_by_index[parent_index] + edge_lengths[node_index]
         )
-    # Store the preorder range-minimum table in one contiguous buffer.
-    parent_minima = np.empty((node_count.bit_length(), node_count), dtype=np.intp)
-    parent_minima[0] = parent_indices
-    for level in range(1, len(parent_minima)):
-        half_span = 1 << (level - 1)
-        width = node_count - 2 * half_span + 1
-        previous = parent_minima[level - 1]
-        np.minimum(
-            previous[:width],
-            previous[half_span : half_span + width],
-            out=parent_minima[level, :width],
-        )
+    parent_minima, levels = preorder_lca_table(parent_indices)
     return {
         "parent_indices": parent_indices,
         "root_distances": root_distances_by_index,
         "parent_minima": parent_minima,
+        "levels": levels,
         "edge_lengths": edge_lengths,
         "depth_denominator": depth_denominator,
     }
@@ -1186,7 +1176,7 @@ def _mad_objective_data(
     node_count = len(all_nodes)
     pair_count = len(tips) * (len(tips) - 1) // 2
     tip_indices = np.array([node_index_by_id[id(tip)] for tip in tips], dtype=np.intp)
-    levels = bytes([0] + [i.bit_length() - 1 for i in range(1, node_count)])
+    levels = tree_index["levels"]
     minima = tree_index["parent_minima"]
     if use_float_arithmetic:
         cut_weights, numerator_constants, root_objective = mad_pair_sums(
