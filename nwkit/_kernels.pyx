@@ -1251,3 +1251,46 @@ def mk_small_transition(const double[:, :] matrix, double tolerance):
                 "Mk matrix exponentiation produced invalid transition-probability rows."
             )
     return result
+
+
+def radte_age_forward(
+    const Py_ssize_t[::1] order, const Py_ssize_t[::1] offsets,
+    const Py_ssize_t[::1] parents, const double[::1] lower, const double[::1] upper,
+    double gap, const double[::1] fractions, double[::1] native,
+):
+    """Apply parent ceilings in topological order and record the active graph."""
+    cdef Py_ssize_t n = order.shape[0], k, i, j, p, active
+    cdef double high, candidate
+    limiting = np.empty(n, dtype=np.intp)
+    widths = np.empty(n)
+    cdef Py_ssize_t[::1] selected = limiting
+    cdef double[::1] width = widths
+    with nogil:
+        for k in range(n):
+            i = order[k]
+            high = upper[i]
+            active = -1
+            for j in range(offsets[i], offsets[i+1]):
+                p = parents[j]
+                candidate = native[p] - gap
+                if candidate < high:
+                    high = candidate
+                    active = p
+            selected[i] = active
+            width[i] = max(high - lower[i], 0.)
+            native[i] = lower[i] + fractions[i] * width[i]
+    return limiting, widths
+
+
+def radte_age_reverse(
+    const Py_ssize_t[::1] order, const Py_ssize_t[::1] parent,
+    const double[::1] width, const double[::1] fractions, double[::1] gradient,
+):
+    """Accumulate the age derivative of each shared event into its active parent."""
+    cdef Py_ssize_t k, i
+    with nogil:
+        for k in range(order.shape[0]-1, -1, -1):
+            i = order[k]
+            if parent[i] >= 0:
+                gradient[parent[i]] += gradient[i] * fractions[i]
+            gradient[i] *= width[i]

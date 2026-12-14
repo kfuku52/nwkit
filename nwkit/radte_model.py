@@ -13,6 +13,8 @@ from scipy import sparse
 from scipy.optimize import Bounds, LinearConstraint, linprog, minimize
 from scipy.stats import norm
 
+from nwkit.radte_large import AgeCoordinates, use_limited_memory
+
 
 @dataclass
 class DatingFit:
@@ -292,8 +294,14 @@ class DatingProblem:
                 lower.extend([-30.0] * len(self.observed))
                 upper.extend([30.0] * len(self.observed))
                 extras += len(self.observed)
-        matrix = np.zeros((len(self.constraint_lower), len(self.free) + extras))
-        matrix[:, : len(self.free)] = self.free_constraints.toarray()
+        matrix = self.free_constraints
+        if extras:
+            matrix = sparse.hstack(
+                [matrix, sparse.csr_matrix((len(self.constraint_lower), extras))],
+                format="csr",
+            )
+        if not use_limited_memory(self, len(lower)):
+            matrix = matrix.toarray()
         constraint = LinearConstraint(matrix, self.constraint_lower, np.inf)
         return Bounds(lower, upper), constraint
 
@@ -397,6 +405,18 @@ def solve_problem(
         raise DatingOptimizationError(
             "Dating optimization failed; fixed ages leave conflicting bounds.", []
         )
+    coordinates = (
+        AgeCoordinates(problem, bounds)
+        if use_limited_memory(problem, len(x0))
+        else None
+    )
+    if (
+        coordinates is not None
+        and initial_parameters is None
+        and problem.likelihood is not None
+        and len(problem.free)
+    ):
+        x0 = coordinates.interior_start(x0)
     rng = np.random.default_rng(seed)
     attempts, solutions = [], []
     for attempt in range(starts):
@@ -416,21 +436,26 @@ def solve_problem(
             and problem.rate_sd > 0
         ):
             start[len(problem.free) + 1 :] += rng.normal(0, 0.1, len(problem.observed))
-        # SLSQP requests a score first and derivatives only after accepting
-        # a line-search trial. Do not demand unused IQ2MC derivatives at
-        # rejected trial points, where they may be numerically undefined.
-        separate_score = hasattr(problem.likelihood, "value") and not getattr(
-            problem, "marginal", False
-        )
-        result = minimize(
-            problem.value if separate_score else problem.value_gradient,
-            start,
-            jac=(lambda x: problem.value_gradient(x)[1]) if separate_score else True,
-            method="SLSQP",
-            bounds=bounds,
-            constraints=[constraint] if constraint.A.shape[0] else [],
-            options={"maxiter": maxiter, "ftol": 1e-10},
-        )
+        if coordinates is not None:
+            result = coordinates.minimize(start, maxiter)
+        else:
+            # SLSQP requests a score first and derivatives only after accepting
+            # a line-search trial. Do not demand unused IQ2MC derivatives at
+            # rejected trial points, where they may be numerically undefined.
+            separate_score = hasattr(problem.likelihood, "value") and not getattr(
+                problem, "marginal", False
+            )
+            result = minimize(
+                problem.value if separate_score else problem.value_gradient,
+                start,
+                jac=(lambda x: problem.value_gradient(x)[1])
+                if separate_score
+                else True,
+                method="SLSQP",
+                bounds=bounds,
+                constraints=[constraint] if constraint.A.shape[0] else [],
+                options={"maxiter": maxiter, "ftol": 1e-10},
+            )
         message = str(result.message)
         success = bool(result.success)
         if success and not np.isfinite(result.fun):
@@ -447,6 +472,8 @@ def solve_problem(
                 message=message,
             )
         )
+        if coordinates is not None:
+            attempts[-1]["solver"] = "L-BFGS-B"
         if success:
             solutions.append(result)
     if not solutions:

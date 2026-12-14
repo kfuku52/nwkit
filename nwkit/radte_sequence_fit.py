@@ -90,10 +90,28 @@ def fit_sequence_model(
     mapping, combined, fractions = unrooted_lengths(likelihood, np.asarray(lengths))
     count = len(combined)
     mixture = MixtureFit(likelihood, fit_free, fit_invariant)
+    # With thousands of short branches the log-length score vanishes
+    # prematurely near the lower bound. Square roots stabilize the local
+    # information for rare changes. Keep the original physical bounds.
+    large = count > 600
     initial = np.concatenate(
-        [np.log(combined), [s[2] for s in settings], mixture.initial]
+        [
+            np.sqrt(combined) if large else np.log(combined),
+            [s[2] for s in settings],
+            mixture.initial,
+        ]
     )
-    bounds = [(-18.0, 4.0)] * count + [(s[3], s[4]) for s in settings] + mixture.bounds
+    # For a shared log parameter the information accumulates over the
+    # total length. The factor four is from d log(t) / d sqrt(t).
+    shared_scale = np.sqrt(max(1.0, combined.sum() / 4.0)) if large else 1.0
+    shared_bounds = [(s[3], s[4]) for s in settings] + mixture.bounds
+    branch_bounds = (np.exp(-9.0), np.exp(2.0)) if large else (-18.0, 4.0)
+    bounds = [branch_bounds] * count + [
+        (lo * shared_scale, hi * shared_scale) for lo, hi in shared_bounds
+    ]
+
+    def branch_values(x):
+        return x[:count] ** 2 if large else np.exp(x[:count])
 
     def assign(parameters):
         mixture.assign(parameters[len(settings) :])
@@ -107,16 +125,19 @@ def fit_sequence_model(
         likelihood.update_parameters()
 
     def objective(x):
-        assign(x[count:])
-        branch_lengths = np.exp(x[:count][mapping]) * fractions
+        shared = x[count:] / shared_scale
+        assign(shared)
+        branch_lengths = branch_values(x)[mapping] * fractions
         nll, branch_gradient, mass, scores = likelihood._evaluate(branch_lengths, True)
         gradient = np.zeros(len(x))
         gradient[:count] = np.bincount(
             mapping, weights=branch_gradient * branch_lengths
         )
+        if large:
+            gradient[:count] *= 2 / x[:count]
         gradient[count + len(settings) :] = -mixture.gradient(mass, scores)
         for j in range(len(settings)):
-            plus, minus = x[count:].copy(), x[count:].copy()
+            plus, minus = shared.copy(), shared.copy()
             plus[j] += 1e-4
             minus[j] -= 1e-4
             assign(plus)
@@ -124,8 +145,15 @@ def fit_sequence_model(
             assign(minus)
             below = likelihood.negative_log_likelihood(branch_lengths)
             gradient[count + j] = (above - below) / 2e-4
-        assign(x[count:])
+        assign(shared)
+        gradient[count:] /= shared_scale
         return nll, gradient
+
+    def scaled_starts():
+        for start in mixture.starts(initial):
+            point = start.copy()
+            point[count:] *= shared_scale
+            yield point
 
     results = [
         minimize(
@@ -136,7 +164,7 @@ def fit_sequence_model(
             bounds=bounds,
             options={"maxiter": maxiter, "ftol": 1e-11, "gtol": 1e-4},
         )
-        for start in mixture.starts(initial)
+        for start in scaled_starts()
     ]
     converged = [r for r in results if r.success and np.isfinite(r.fun)]
     if not converged:
@@ -144,14 +172,14 @@ def fit_sequence_model(
             "Unclocked sequence fit did not converge: " + str(results[0].message)
         )
     result = min(converged, key=lambda r: r.fun)
-    assign(result.x[count:])
-    likelihood.initial_lengths = np.exp(result.x[:count][mapping]) * fractions
+    shared = result.x[count:] / shared_scale
+    assign(shared)
+    unrooted = branch_values(result.x)
+    likelihood.initial_lengths = unrooted[mapping] * fractions
     labels = [s[0] for s in settings] + mixture.names
     active = [
         label
-        for label, value, (low, high) in zip(
-            labels, result.x[count:], bounds[count:], strict=True
-        )
+        for label, value, (low, high) in zip(labels, shared, shared_bounds, strict=True)
         if min(abs(value - low), abs(value - high)) < 1e-4
     ]
     return dict(
@@ -165,7 +193,7 @@ def fit_sequence_model(
         boundary_parameters=sorted(set(active)),
         boundary_unrooted_branches=[
             j
-            for j, value in enumerate(result.x[:count])
-            if min(abs(value - bounds[j][0]), abs(value - bounds[j][1])) < 1e-4
+            for j, value in enumerate(np.log(unrooted) if large else result.x[:count])
+            if min(abs(value + 18.0), abs(value - 4.0)) < 1e-4
         ],
     )
