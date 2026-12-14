@@ -24,6 +24,10 @@ def dataset(tips, sites, states):
     while len(nodes) > 1:
         parents = []
         for i in range(0, len(nodes), 2):
+            if i + 1 == len(nodes):
+                # Carry an odd subtree forward without introducing a unary node.
+                parents.append(nodes[i])
+                continue
             parent = Tree()
             for child in nodes[i : i + 2]:
                 parent.add_child(child, dist=rng.uniform(0.035, 0.16))
@@ -59,7 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=["gtr", "lg", "gy94"])
     parser.add_argument("mixture", choices=["G1", "G4", "R4", "R8"])
-    parser.add_argument("tips", type=int, choices=[64, 256, 2048])
+    parser.add_argument("tips", type=int, choices=[64, 256, 2048, 10000])
     parser.add_argument("sites", type=int)
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=5)

@@ -158,8 +158,12 @@ iterations. The site blocks and order of gradient accumulation stay fixed.
 - The requested count is an upper limit. The number of categories and tree
   shape can leave some cores idle. Highly unbalanced trees expose fewer
   independent subtrees. Extra concurrent categories require additional
-  transition matrices and workspace, especially for codon models. Oversized
-  forward caches are recomputed in blocks.
+  transition matrices and workspace, especially for codon models. RADTE
+  estimates the space for each category's transition and derivative tables
+  assuming distinct branch lengths. When multiple pairs would exceed 1 GiB,
+  it limits concurrent categories and assigns remaining cores to subtrees.
+  One pair can exceed this target. Oversized forward caches are recomputed
+  in blocks.
 
 Use `--iqtree-threads` with the external IQ-TREE engine.
 
@@ -245,6 +249,32 @@ variance cannot be estimated from one unrooted length.
 In tree-only mode, zero SD requires branch lengths consistent with a strict
 clock under the chronology constraints; inconsistent inputs are rejected.
 Rate-bootstrap intervals are unavailable at the strict-clock limit.
+
+## Large native trees
+
+For point estimates on trees with thousands of leaves, use the usual tree
+inputs. For alignments, add `--sequence-threads auto` and limit BLAS to one
+thread per worker. Memory also depends on the number of distinct patterns,
+the alphabet and the number of concurrent fits. Start with one fit at a time.
+
+- Tree-only and native joint MAP fits with more than 256 free parameters
+  use L-BFGS-B. RADTE represents each free age as a fraction of its feasible
+  interval, respecting all parent ages, shared events, hard calibrations and
+  minimum durations. The optimizer stores a short update history and sparse
+  constraints. The manifest identifies these attempts with `solver` set to
+  `L-BFGS-B`.
+- Above 600 unrooted lengths, the native unclocked sequence fit uses square
+  roots of lengths and rescales shared model parameters. Physical length
+  bounds and the likelihood are unchanged. As with smaller fits, numerical
+  optima and estimated rate variance can depend on the starting point,
+  especially with short alignments. Inspect all optimizer attempts and
+  diagnostics for failed starts and alternative age solutions.
+- The dense quadratic approximation still requires at most 600 rooted
+  edges. Larger trees with `--inference auto` use exact sequence
+  likelihood and conditional joint MAP. Explicit marginal inference still
+  requires a validated approximation. Curvature intervals retain their
+  separate 600-parameter limit. Profile and bootstrap methods require refits
+  and can be much more expensive than a point estimate.
 
 ## Uncertainty and diagnostics
 

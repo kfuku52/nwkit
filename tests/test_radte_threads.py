@@ -108,3 +108,21 @@ def test_subtree_exception_is_propagated_and_team_remains_usable():
             block.evaluate(np.eye(4)[None], slots, pi, logp, workers=workers)
         block.evaluate(np.full((1, 4, 4), 0.25), slots, pi, logp, workers=workers)
         assert logp[0] == pytest.approx(4 * np.log(0.25))
+
+
+def test_large_codon_tables_share_cores_across_subtrees(monkeypatch):
+    monkeypatch.setattr(radte_pruning, "_available_cpus", lambda: 8)
+    job = SimpleNamespace(
+        sequence_threads="auto",
+        edges=range(19998),
+        names=range(10000),
+        counts=range(128),
+        rates=[0, 0.1, 0.5, 1, 2],
+        pi=range(61),
+    )
+    monkeypatch.setattr(radte_pruning.multiprocessing, "parent_process", lambda: None)
+    codons = radte_pruning.Workers(job)
+    assert codons.categories == 1 and codons.lanes == 8
+    job.pi = range(4)
+    dna = radte_pruning.Workers(job)
+    assert dna.categories == 4 and dna.lanes == 2

@@ -14,6 +14,7 @@ from nwkit._sequence import PatternBlock, SubtreeWorkers
 _TRANSITION_CACHE_BYTES = 64 * 1024**2
 _FORWARD_CACHE_BYTES = 96 * 1024**2
 _WORKSPACE_BYTES = 128 * 1024**2
+_PARALLEL_TABLE_BYTES = 1024**3
 
 
 def _available_cpus():
@@ -46,7 +47,12 @@ class Workers:
     def __init__(self, likelihood):
         positive = int(np.count_nonzero(likelihood.rates))
         limit = _thread_limit(likelihood, positive)
-        categories = min(limit, positive)
+        # Both P and dP can be live for each category. At 10k tips a
+        # single codon pair of tables can already exceed 1 GiB. Assign
+        # additional cores to subtrees instead of duplicating those tables.
+        pair_bytes = 2 * len(likelihood.edges) * len(likelihood.pi) ** 2 * 8
+        concurrent = max(1, _PARALLEL_TABLE_BYTES // max(1, pair_bytes))
+        categories = min(limit, positive, concurrent)
         self.lanes = min(limit // categories, len(likelihood.names))
         self.categories = categories
         self.local = threading.local()

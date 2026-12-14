@@ -33,8 +33,11 @@ struct Workspace {
 // remain immutable across all rate categories and all optimizer calls.
 class SiteBlock {
     struct Row {
-        std::size_t left, right;
-        std::uint64_t mask;
+        // Keep the deduplication key itself. A tip stores a state mask,
+        // an internal node stores two checked 32-bit child row indices.
+        std::uint64_t key;
+        std::size_t left() const { return key >> 32; }
+        std::size_t right() const { return std::uint32_t(key); }
     };
     struct Node {
         Index edge;
@@ -108,13 +111,19 @@ class SiteBlock {
         }
         for (std::size_t p = 0; p < count; ++p, input += N, output += N) {
             if (node.tip) {
-                const auto mask = rows[node.begin+p].mask;
-                if (!(mask & (mask-1))) {
-                    int state = 0;
-                    while (!((mask >> state) & 1U)) ++state;
-                    std::copy_n(matrix+state*N, N, output);
-                    continue;
+                // Tip partials are binary. Sum the selected columns in
+                // state order without materializing a dense indicator row.
+                auto mask = rows[node.begin+p].key;
+                int state = 0;
+                while (!(mask & 1U)) { mask >>= 1; ++state; }
+                std::copy_n(matrix+state*N, N, output);
+                while (mask >>= 1) {
+                    ++state;
+                    if (mask & 1U)
+                        for (int i = 0; i < N; ++i)
+                            output[i] += matrix[state*N+i];
                 }
+                continue;
             }
             std::fill_n(output, N, 0.);
             for (int j = 0; j < N; ++j) {
@@ -130,16 +139,14 @@ class SiteBlock {
                 Workspace& w, Range range) const {
         for (auto index = range.first; index < range.end; ++index) {
             const auto& node = nodes[index];
-            for (auto id = node.begin; id < node.end; ++id) {
-                double* v = w.partial.get()+id*N;
-                const auto& row = rows[id];
-                if (node.tip) {
-                    w.scale[id] = 0.;
-                    for (int i = 0; i < N; ++i)
-                        v[i] = (row.mask >> i) & 1U;
-                } else {
-                    const double* a = w.message.get()+row.left*N;
-                    const double* b = w.message.get()+row.right*N;
+            if (node.tip) {
+                std::fill(w.scale.get()+node.begin, w.scale.get()+node.end, 0.);
+            } else {
+                for (auto id = node.begin; id < node.end; ++id) {
+                    double* v = w.partial.get()+id*N;
+                    const auto& row = rows[id];
+                    const double* a = w.message.get()+row.left()*N;
+                    const double* b = w.message.get()+row.right()*N;
                     double peak = 0.;
                     for (int i = 0; i < N; ++i) {
                         v[i] = a[i] * b[i];
@@ -149,7 +156,7 @@ class SiteBlock {
                         throw std::domain_error("Sequence likelihood underflow in a subtree.");
                     w.norm[id] = peak;
                     for (int i = 0; i < N; ++i) v[i] /= peak;
-                    w.scale[id] = w.scale[row.left] + w.scale[row.right] + std::log(peak);
+                    w.scale[id] = w.scale[row.left()] + w.scale[row.right()] + std::log(peak);
                 }
             }
             if (node.edge >= 0)
@@ -189,8 +196,8 @@ class SiteBlock {
                 const auto* incoming = (node.edge < 0 ? adj : w.partial.get())+id*N;
                 for (int i = 0; i < N; ++i) {
                     const double scaled = incoming[i] / w.norm[id];
-                    adj[row.left*N+i] += scaled * w.message[row.right*N+i];
-                    adj[row.right*N+i] += scaled * w.message[row.left*N+i];
+                    adj[row.left()*N+i] += scaled * w.message[row.right()*N+i];
+                    adj[row.right()*N+i] += scaled * w.message[row.left()*N+i];
                 }
             }
         }
@@ -261,7 +268,7 @@ public:
                 if (rows.size() >= UINT32_MAX)
                     throw std::length_error("Too many subtree pattern classes.");
                 const auto placed = lookup.emplace(key, rows.size());
-                if (placed.second) rows.push_back({a,b,mask});
+                if (placed.second) rows.push_back({key});
                 dest[p] = placed.first->second;
             }
             // Contiguous subtrees require strict depth-first postorder.

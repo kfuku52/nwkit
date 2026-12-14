@@ -417,6 +417,17 @@ for n in 1 4 8; do
 done
 ```
 
+The same script accepts 10,000 tips. To compare large-tree kernels, use
+a compiled `a497539` checkout or later. The original per-category reference
+can require several GiB for the branch-by-pattern gradient array.
+
+```sh
+old=/path/to/compiled/a497539
+work=$(mktemp -d)
+python tools/benchmark_radte_sites.py gtr R4 10000 128 --threads 8 --checkout "$old" --write-reference "$work"
+python tools/benchmark_radte_sites.py gtr R4 10000 128 --threads 8 --compare "$work"
+```
+
 ### Command benchmarks
 
 The benchmark runner imports the selected checkout in a fresh process for each
