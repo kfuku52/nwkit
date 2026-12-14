@@ -522,11 +522,7 @@ def factor_diagonal_sparse_low_rank(
         covariance = (
             sparse.diags(diagonal, format="csc") + loading @ loading.T
         ).tocsc()
-        solver, pivots = _factor_sparse_lu_with_pivots(
-            covariance, "Sparse covariance matrix"
-        )
-        logdet = _sparse_lu_logdet(solver, "Sparse covariance matrix", pivots)
-        return SparseCovarianceFactor(diagonal, loading, solver, logdet)
+        return _factor_sparse_covariance(diagonal, loading, covariance)
     weighted = _inverse_diagonal_sparse_loading(loading, diagonal)
     woodbury = (
         sparse.eye(loading.shape[1], format="csc") + loading.T @ weighted
@@ -536,6 +532,14 @@ def factor_diagonal_sparse_low_rank(
         solver, "Sparse Woodbury matrix", pivots
     )
     return SparseDiagonalLowRankFactor(diagonal, loading, weighted, solver, logdet)
+
+
+def _factor_sparse_covariance(diagonal, loading, covariance):
+    solver, pivots = _factor_sparse_lu_with_pivots(
+        covariance, "Sparse covariance matrix"
+    )
+    logdet = _sparse_lu_logdet(solver, "Sparse covariance matrix", pivots)
+    return SparseCovarianceFactor(diagonal, loading, solver, logdet)
 
 
 def _inverse_diagonal_sparse_loading(loading, diagonal):
@@ -634,8 +638,10 @@ def _validated_sparse_precision_update(
     return loading, precision, precision_factor
 
 
-def _factor_nested_low_rank(base_factor, low_rank: sparse.spmatrix):
-    low_rank_array = np.asarray(low_rank.toarray(), dtype=float)
+def _factor_nested_low_rank(base_factor, low_rank):
+    low_rank_array = np.asarray(
+        low_rank.toarray() if sparse.issparse(low_rank) else low_rank, dtype=float
+    )
     base_inverse_low_rank = solve_factor(base_factor, low_rank_array)
     woodbury = (
         np.eye(low_rank_array.shape[1]) + low_rank_array.T @ base_inverse_low_rank
@@ -812,6 +818,56 @@ def _combined_group_loadings(reference, candidate, anchors):
     return np.copysign(np.hypot(reference, candidate), reference)
 
 
+def _sparse_base_update(update):
+    return update.nnz <= 0.25 * update.shape[0] * update.shape[1]
+
+
+def prepare_grouped_profile_factor(updates):
+    """Reuse the sparse covariance pattern of a group intercept plus slopes.
+
+    The profile rescales each entire loading by a positive scalar. With one
+    membership per observation, each within-group entry is a single product.
+    Keep the same observation-space LU and outer Woodbury solve as the general
+    path, including the positive-pivot check on every new covariance.
+    """
+    if (
+        len(updates) < 2
+        or not all(sparse.isspmatrix_csr(update) for update in updates)
+        or not _sparse_base_update(updates[0])
+        or any(_sparse_base_update(update) for update in updates[1:])
+        or not np.all(np.diff(updates[0].indptr) == 1)
+    ):
+        return factor_diagonal_low_rank_updates
+    membership = updates[0].copy()
+    membership.data.fill(1.0)
+    pattern = (membership @ membership.T).tocsc()
+    pattern.sort_indices()
+    rows = pattern.indices
+    offsets, shape = pattern.indptr, pattern.shape
+    columns = np.repeat(np.arange(shape[1], dtype=rows.dtype), np.diff(offsets))
+    diagonal_positions = np.flatnonzero(rows == columns)
+
+    def factor(diagonal, scaled):
+        diagonal = _positive_diagonal(diagonal)
+        if not all(np.isfinite(update.data).all() for update in scaled):
+            raise ValueError(
+                "Low-rank covariance update has invalid dimensions or values."
+            )
+        loading = scaled[0]
+        data = loading.data[rows] * loading.data[columns]
+        data[diagonal_positions] += diagonal
+        covariance = sparse.csc_matrix((data, rows, offsets), shape=shape)
+        if np.any(data == 0.0):
+            # Zero removal mutates CSR/CSC index arrays. Keep the template intact.
+            covariance = covariance.copy()
+            covariance.eliminate_zeros()
+        base = _factor_sparse_covariance(diagonal, loading, covariance)
+        outer = np.column_stack([update.toarray() for update in scaled[1:]])
+        return _factor_nested_low_rank(base, outer)
+
+    return factor
+
+
 def _factor_sparse_updates(diagonal, updates):
     sparse_updates = [sparse.csr_matrix(update, dtype=float) for update in updates]
     if any(
@@ -820,15 +876,10 @@ def _factor_sparse_updates(diagonal, updates):
     ):
         raise ValueError("Low-rank covariance update has invalid dimensions or values.")
     sparse_base_updates = [
-        update
-        for update in sparse_updates
-        if update.shape[1] == 0
-        or update.nnz <= 0.25 * update.shape[0] * update.shape[1]
+        update for update in sparse_updates if _sparse_base_update(update)
     ]
     dense_outer_updates = [
-        update
-        for update in sparse_updates
-        if update.shape[1] > 0 and update.nnz > 0.25 * update.shape[0] * update.shape[1]
+        update for update in sparse_updates if not _sparse_base_update(update)
     ]
     if sparse_base_updates and dense_outer_updates:
         base_factor = factor_diagonal_sparse_low_rank(

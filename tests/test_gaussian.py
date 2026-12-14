@@ -283,3 +283,22 @@ def test_unexpected_sparse_backend_errors_are_not_reclassified(monkeypatch):
             np.ones(3), sparse.eye(3, format="csr")
         )
     assert caught.value is error
+
+
+def test_group_profile_reuses_membership_across_distinct_variance_trials():
+    groups = sparse.csr_matrix(
+        (np.ones(8), (np.arange(8), [3, 0, 2, 1, 2, 0, 3, 0])), shape=(8, 4)
+    )
+    slopes = sparse.csr_matrix(np.arange(16).reshape(8, 2) / 10.0)
+    factor = gaussian.prepare_grouped_profile_factor([groups, slopes])
+    assert factor is not gaussian.factor_diagonal_low_rank_updates
+    rhs = np.arange(24).reshape(8, 3) / 5.0
+    for scale in [0.5, 1e-200, 1.75]:
+        diagonal = np.arange(1.0, 9.0) + scale
+        updates = [scale * groups, (scale + 0.2) * slopes]
+        expected = gaussian.factor_diagonal_low_rank_updates(diagonal, updates)
+        observed = factor(diagonal, updates)
+        np.testing.assert_array_equal(
+            gaussian.solve_factor(observed, rhs), gaussian.solve_factor(expected, rhs)
+        )
+        assert gaussian.factor_logdet(observed) == gaussian.factor_logdet(expected)

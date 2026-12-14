@@ -35,6 +35,7 @@ from nwkit.gaussian import (
     is_diagonal,
     materialize_covariance,
     materialize_low_rank_covariance,
+    prepare_grouped_profile_factor,
     regression_total_quadratic,
     rescale_gaussian_covariance,
     residual_variance_scale,
@@ -1750,6 +1751,12 @@ def _profile_covariance_fit(
         normalized_components
     )
 
+    factor_updates = (
+        prepare_grouped_profile_factor(list(normalized_factors.values()))
+        if structured_model and not fixed_updates
+        else factor_diagonal_low_rank_updates
+    )
+
     def evaluate(log_variances, return_details=False):
         response = ordinary_residual
         variances = np.exp(np.asarray(log_variances, dtype=float))
@@ -1770,9 +1777,7 @@ def _profile_covariance_fit(
                 return float("inf")
             try:
                 if low_rank_updates:
-                    cholesky = factor_diagonal_low_rank_updates(
-                        covariance, low_rank_updates
-                    )
+                    cholesky = factor_updates(covariance, low_rank_updates)
                     covariance_representation = _structured_profile_covariance(
                         covariance,
                         low_rank_updates,

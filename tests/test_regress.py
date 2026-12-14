@@ -3853,3 +3853,59 @@ def test_expected_scipy_numdiff_warning_is_suppressed_without_hiding_others(
         result = regression_mod._minimize_variance_components(object())
     assert result is sentinel
     assert len(caught) == 1
+
+
+@pytest.mark.parametrize("reml,weighting", [(True, "event"), (False, "contrast")])
+def test_gene_parameter_profile_preserves_full_reconciled_likelihood(reml, weighting):
+    species = Tree("(((A:1,B:1):1,C:2):1,(D:1,E:1):2);", parser=1)
+    gene = Tree(
+        "((((A1:1,B1:2):1,C1:2):1,(E1:3,D1:1):2):1,((D2:2,E2:1):1,(C2:2,(B2:1,A2:1):1):1):1);",
+        parser=1,
+    )
+    records = build_reconciliation_table(
+        gene, species, {name: name[0] for name in gene.leaf_names()}, tree_id="OG1"
+    )
+    by_id = {r["gene_clade_id"]: r for r in records.to_dict("records")}
+    values = dict(zip(gene.leaf_names(), [1, 2, 4, 6, 3, 8, 1, 0, 3, 5], strict=True))
+    predictor = build_contrast_table(
+        species, {"x": {"A": 1, "B": 2, "C": 4, "D": 3, "E": 7}}, tree_id="species"
+    )
+    args = SimpleNamespace(
+        gene_evolution_model="kappa",
+        gene_branch_length="original",
+        model="hierarchical",
+        reml=reml,
+        event_weighting=weighting,
+        event_random_effect="auto",
+        lineage_random_slope="auto",
+        allow_large_dense=False,
+    )
+
+    def full_fit(parameter):
+        contrasts = build_contrast_table(
+            gene,
+            {"y": values},
+            evolution_model="kappa",
+            evolution_parameter=parameter,
+            reconciliation_by_id=by_id,
+            event_type="speciation",
+            eligible_only=False,
+            tree_id="OG1",
+        )
+        return fit_reconciled_pgls(
+            contrasts,
+            predictor,
+            ["y"],
+            ["x"],
+            event_weighting=weighting,
+            reml=reml,
+            return_fit_state=True,
+        )
+
+    _, states = full_fit(1.0)
+    profile = regression_pipeline_mod._prepare_gene_parameter_profile(
+        args, gene, by_id, values, ["x"], states[("OG1", "y")]
+    )
+    for parameter in (0.0, 0.73, 2.0):
+        result, _ = full_fit(parameter)
+        assert profile(parameter) == -float(result.iloc[0]["log_likelihood"])

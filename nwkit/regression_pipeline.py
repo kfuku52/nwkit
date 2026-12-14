@@ -16,11 +16,13 @@ from scipy.stats import norm, t
 from nwkit.bootstrap_workers import bootstrap_map
 from nwkit.clade_index import CladeIndex
 from nwkit.contrast import (
+    _ContrastTraversal,
     _orient_children,
     _prepare_contrast_branches,
     _read_mixed_replicate_traits,
     _read_typed_traits,
     _validate_replicate_options,
+    _validated_leaf_values,
     build_contrast_table,
     calculate_contrasts,
 )
@@ -31,12 +33,14 @@ from nwkit.conventions import (
 )
 from nwkit.event_regression import resolve_event_weighting
 from nwkit.evolution import (
+    _prepare_edge_variance_transform,
     build_evolutionary_covariance,
     build_sparse_evolutionary_model,
     evolution_model_spec,
     evolutionary_covariance_factory,
     optimization_parameterization,
     parameter_near_boundary,
+    validate_evolution_parameter,
 )
 from nwkit.gaussian import (
     DiagonalLowRankCovariance,
@@ -79,6 +83,8 @@ from nwkit.regress import (
     RESPONSE_REQUIRED_COLUMNS,
     RESULT_COLUMNS,
     SENSITIVITY_COLUMNS,
+    _build_covariance_components,
+    _profile_covariance_fit,
     fit_reconciled_pgls,
 )
 from nwkit.regression_observation import map_response_auxiliary, read_censoring_models
@@ -657,7 +663,7 @@ def _build_gene_response_contrasts(
     gene_tree,
     reconciliation_by_id: dict[str, dict[str, Any]],
     response_inputs: _GeneResponseInputs,
-    response: str,
+    responses: list[str],
     evolution_parameter: float | None,
 ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     sampling_by_trait = response_inputs.sampling_covariance_by_trait
@@ -666,12 +672,12 @@ def _build_gene_response_contrasts(
         None
         if response_inputs.tip_summary is None
         else response_inputs.tip_summary[
-            response_inputs.tip_summary["trait"] == response
+            response_inputs.tip_summary["trait"].isin(responses)
         ].copy()
     )
     output = build_contrast_table(
         gene_tree,
-        {response: response_inputs.values_by_trait[response]},
+        {response: response_inputs.values_by_trait[response] for response in responses},
         branch_length=args.gene_branch_length,
         evolution_model=args.gene_evolution_model,
         evolution_parameter=evolution_parameter,
@@ -683,10 +689,12 @@ def _build_gene_response_contrasts(
         sampling_covariance_by_trait=(
             None
             if sampling_by_trait is None
-            else {response: sampling_by_trait[response]}
+            else {response: sampling_by_trait[response] for response in responses}
         ),
         replicate_model_by_trait=(
-            None if replicate_models is None else {response: replicate_models[response]}
+            None
+            if replicate_models is None
+            else {response: replicate_models[response] for response in responses}
         ),
         tip_summary=response_tip_summary,
         return_sampling_covariance=sampling_by_trait is not None,
@@ -724,7 +732,9 @@ def _fit_candidate_reconciled_model(
     sampling_covariance: pd.DataFrame | None,
     predictor_sampling_covariance: pd.DataFrame | None,
     predictor_group_uncertainties,
-) -> pd.DataFrame:
+    *,
+    return_fit_state,
+):
     return fit_reconciled_pgls(
         gene_contrasts,
         species_contrasts,
@@ -745,7 +755,78 @@ def _fit_candidate_reconciled_model(
         lineage_random_slope=args.lineage_random_slope,
         lineage_inference="none",
         allow_large_dense=args.allow_large_dense,
+        return_fit_state=return_fit_state,
     )
+
+
+def _prepare_gene_parameter_profile(
+    args, gene_tree, reconciliation_by_id, values_by_leaf, predictors, fit_state
+):
+    """Reuse the first validated fit's rows and design for likelihood trials."""
+    clades = CladeIndex(gene_tree)
+    traversal = _ContrastTraversal(
+        gene_tree, _orient_children(gene_tree, clades, reconciliation_by_id)
+    )
+    tips = _validated_leaf_values(traversal.leaf_names, values_by_leaf)
+    transform = _prepare_edge_variance_transform(
+        gene_tree, args.gene_evolution_model, branch_length=args.gene_branch_length
+    )
+    index = {
+        clades.clade_id_for_node(node): i for i, node in enumerate(traversal.nodes)
+    }
+    selected = np.asarray(
+        [index[key] for key in fit_state["contrast_ids"]], dtype=np.intp
+    )
+    records = [reconciliation_by_id[key] for key in fit_state["contrast_ids"]]
+    design = fit_state["design"]
+
+    def groups(column):
+        return np.unique(
+            [str(row[column]) for row in records],
+            return_inverse=True,
+            return_counts=True,
+        )
+
+    events, event_inverse, event_counts = groups("species_event_id")
+    lineages, lineage_inverse, lineage_counts = groups("lineage_clade_id")
+    sampling = np.zeros(len(selected))
+
+    def profile(parameter):
+        parameter = validate_evolution_parameter(args.gene_evolution_model, parameter)
+        parameters = traversal.parameters(transform(parameter))
+        contrasts = traversal.evaluate(tips, parameters)[selected]
+        # Recheck identifiability against the current evolutionary variance.
+        fixed, components, factors, *_ = _build_covariance_components(
+            design,
+            contrasts[:, 1],
+            sampling,
+            event_inverse,
+            event_counts,
+            lineage_inverse,
+            lineage_counts,
+            events,
+            lineages,
+            predictors,
+            n_events=len(events),
+            num_parameters=len(predictors),
+            event_weighting=args.event_weighting,
+            model=args.model,
+            event_random_effect=args.event_random_effect,
+            lineage_random_slope=args.lineage_random_slope,
+        )
+        # Event averaging changes the estimator, not the nuisance likelihood.
+        fit = _profile_covariance_fit(
+            contrasts[:, 0],
+            design,
+            fixed,
+            components,
+            reml=args.reml,
+            component_factors=factors,
+            allow_large_dense=args.allow_large_dense,
+        )
+        return float(fit["objective"])
+
+    return profile
 
 
 def _estimate_gene_response_parameter(
@@ -765,15 +846,24 @@ def _estimate_gene_response_parameter(
         branch_length=args.gene_branch_length,
     )
 
+    can_profile = (
+        response_inputs.sampling_covariance_by_trait is None
+        and predictor_sampling_covariance is None
+        and not predictor_group_uncertainties
+    )
+    profile = None
+
     def fit_candidate(parameter):
+        nonlocal profile
         contrasts, covariance = _build_gene_response_contrasts(
             args,
             gene_tree,
             reconciliation_by_id,
             response_inputs,
-            response,
+            [response],
             parameter,
         )
+        prepare = can_profile and profile is None
         result = _fit_candidate_reconciled_model(
             args,
             contrasts,
@@ -783,7 +873,10 @@ def _estimate_gene_response_parameter(
             covariance,
             predictor_sampling_covariance,
             predictor_group_uncertainties,
+            return_fit_state=prepare,
         )
+        if prepare:
+            result, states = result
         likelihoods = pd.to_numeric(result["log_likelihood"], errors="coerce").to_numpy(
             dtype=float
         )
@@ -792,6 +885,15 @@ def _estimate_gene_response_parameter(
         ):
             raise ValueError(
                 "Candidate reconciled fit returned an inconsistent likelihood."
+            )
+        if prepare:
+            profile = _prepare_gene_parameter_profile(
+                args,
+                gene_tree,
+                reconciliation_by_id,
+                response_inputs.values_by_trait[response],
+                predictors,
+                states[(str(args.tree_id), response)],
             )
         return {
             "parameter": parameter,
@@ -803,8 +905,15 @@ def _estimate_gene_response_parameter(
 
     cache = ScalarFitCache(fit_candidate, lambda candidate: candidate["objective"])
 
+    def trial(parameter):
+        return cache.objective(parameter) if profile is None else profile(parameter)
+
+    # Keep full fits only for validation and selection. Sampling covariance
+    # depends on the transform and must be reprojected at every trial.
+    trials = ScalarFitCache(trial, float) if can_profile else cache
+
     def objective(encoded_value: float) -> float:
-        return cache.objective(float(decode(encoded_value)))
+        return trials.objective(float(decode(encoded_value)))
 
     optimized = _global_bounded_scalar_minimize(objective, bounds)
     encoded_candidates = [bounds[0], bounds[1]]
@@ -871,39 +980,45 @@ def _build_gene_contrasts(
             "Automatic gene evolution-parameter estimation requires a likelihood-based "
             "reconciled model, not '--reconciled-model cluster-hc1'."
         )
+    if not auto_parameter:
+        parameter = (
+            None
+            if spec.parameter_name is None
+            else float(args.gene_evolution_parameter)
+        )
+        contrasts, covariance = _build_gene_response_contrasts(
+            args,
+            gene_tree,
+            reconciliation_by_id,
+            response_inputs,
+            responses,
+            parameter,
+        )
+        return (
+            contrasts,
+            covariance,
+            {
+                response: _fixed_evolution_diagnostics(
+                    args.gene_evolution_model, parameter
+                )
+                for response in responses
+            },
+        )
     contrast_frames = []
     covariance_frames = []
     diagnostics_by_response = {}
     for response in responses:
-        if auto_parameter:
-            contrasts, covariance, diagnostics, _ = _estimate_gene_response_parameter(
-                args,
-                gene_tree,
-                reconciliation_by_id,
-                response_inputs,
-                response,
-                species_contrasts,
-                predictor_sampling_covariance,
-                predictors,
-                predictor_group_uncertainties,
-            )
-        else:
-            parameter = (
-                None
-                if spec.parameter_name is None
-                else float(args.gene_evolution_parameter)
-            )
-            contrasts, covariance = _build_gene_response_contrasts(
-                args,
-                gene_tree,
-                reconciliation_by_id,
-                response_inputs,
-                response,
-                parameter,
-            )
-            diagnostics = _fixed_evolution_diagnostics(
-                args.gene_evolution_model, parameter
-            )
+        contrasts, covariance, diagnostics, _ = _estimate_gene_response_parameter(
+            args,
+            gene_tree,
+            reconciliation_by_id,
+            response_inputs,
+            response,
+            species_contrasts,
+            predictor_sampling_covariance,
+            predictors,
+            predictor_group_uncertainties,
+        )
         contrast_frames.append(contrasts)
         if covariance is not None:
             covariance_frames.append(covariance)

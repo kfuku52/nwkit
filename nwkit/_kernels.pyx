@@ -1,11 +1,142 @@
 # cython: language_level=3, wraparound=False
 """Numeric tree kernels. Callers own the arrays and parallel work partition."""
 
-from libc.float cimport DBL_MANT_DIG
+from libc.float cimport DBL_MANT_DIG, DBL_MIN
 from libc.stdint cimport int64_t, uint32_t, uint64_t
-from libc.math cimport exp, fma, frexp, isfinite, ldexp, log, log1p, sqrt
+from libc.math cimport exp, fabs, fma, frexp, isfinite, ldexp, log, log1p, sqrt
 import math
 import numpy as np
+
+
+def contrast_parameters(
+    const Py_ssize_t[:, ::1] children, double[::1] variances,
+):
+    """Fold private edge variances into PIC weights and adjusted variances."""
+    cdef Py_ssize_t count = children.shape[0], n = variances.shape[0] - count, i
+    result = np.empty((count, 5))
+    cdef double[:, ::1] params = result
+    cdef double a, b, total, large, small, x, y
+    with nogil:
+        for i in range(count):
+            a, b = variances[children[i, 0]], variances[children[i, 1]]
+            total = a + b
+            if total <= 0.0 or not isfinite(total):
+                raise ValueError("A contrast has non-positive or non-finite variance.")
+            # Scale before normalization to preserve very unequal variances.
+            large, small = max(a, b), min(a, b)
+            x, y = a / large, b / large
+            params[i, 0] = total
+            params[i, 1] = y / (x + y)
+            params[i, 2] = x / (x + y)
+            params[i, 3], params[i, 4] = a, b
+            variances[n + i] += small / (1.0 + small / large)
+            if not isfinite(variances[n + i]):
+                raise ValueError("A contrast produced a non-finite adjusted variance.")
+    return result
+
+
+def independent_contrasts(
+    const double[::1] tips, const Py_ssize_t[:, ::1] children,
+    const double[:, ::1] parameters, tiny_weight,
+):
+    """Evaluate oriented contrasts in postorder, including non-output nodes."""
+    cdef Py_ssize_t n = tips.shape[0], i, count = children.shape[0]
+    cdef double[::1] estimates = np.empty(n + count)
+    result = np.empty((count, 4))
+    cdef double[:, ::1] rows = result
+    cdef double a, b, raw, variance, mean, standardized, wa, wb
+    with nogil:
+        estimates[:n] = tips
+        for i in range(count):
+            a = estimates[children[i, 0]]
+            b = estimates[children[i, 1]]
+            raw = a - b
+            if not isfinite(raw):
+                raise ValueError("A contrast produced a non-finite raw contrast.")
+            variance = parameters[i, 0]
+            wa, wb = parameters[i, 1], parameters[i, 2]
+            if wa >= DBL_MIN and wb >= DBL_MIN:
+                mean = a * wa + b * wb
+            else:
+                # A subnormal weight can still give a normal contribution.
+                with gil:
+                    mean = (tiny_weight(a, wa, parameters[i, 4], variance)
+                            + tiny_weight(b, wb, parameters[i, 3], variance))
+            if not isfinite(mean):
+                raise ValueError("A contrast produced a non-finite ancestral estimate.")
+            standardized = raw / sqrt(variance)
+            if not isfinite(standardized):
+                raise ValueError("A contrast produced a non-finite standardized contrast.")
+            estimates[n + i] = mean
+            rows[i, 0] = raw
+            rows[i, 1] = variance
+            rows[i, 2] = standardized
+            rows[i, 3] = mean
+    return result
+
+
+def contrast_loadings(
+    Py_ssize_t n, const Py_ssize_t[:, ::1] children,
+    const double[:, ::1] parameters, const Py_ssize_t[::1] selected,
+):
+    """Project tip weights into selected CSR rows in output order.
+
+    Each child occupies a contiguous interval in traversal order. Its weights
+    are consumed just once, so both children can be replaced in place.
+    """
+    cdef Py_ssize_t count = children.shape[0], i, a, b, left, right, j, pos
+    cdef Py_ssize_t[::1] start = np.arange(n + count, dtype=np.intp)
+    cdef Py_ssize_t[::1] stop = np.arange(1, n + count + 1, dtype=np.intp)
+    cdef Py_ssize_t[::1] dest = np.full(count, -1, dtype=np.intp)
+    offsets = np.zeros(selected.shape[0] + 1, dtype=np.intp)
+    cdef Py_ssize_t[::1] ptr = offsets
+    with nogil:
+        for i in range(count):
+            a, b = children[i, 0], children[i, 1]
+            if stop[a] != start[b] and stop[b] != start[a]:
+                raise ValueError("Contrast children must be adjacent clades.")
+            start[n + i] = min(start[a], start[b])
+            stop[n + i] = max(stop[a], stop[b])
+        for i in range(selected.shape[0]):
+            j = selected[i]
+            dest[j] = ptr[i]
+            ptr[i + 1] = ptr[i] + (stop[n + j] - start[n + j])
+    data = np.empty(ptr[selected.shape[0]])
+    indices = np.empty(data.size, dtype=np.intp)
+    cdef double[::1] values = data, work = np.ones(n)
+    cdef Py_ssize_t[::1] columns = indices
+    cdef double sign, weight
+    with nogil:
+        for i in range(count):
+            for j in range(2):
+                a = children[i, j]
+                left, right = start[a], stop[a]
+                sign = 1.0 if j == 0 else -1.0
+                weight = parameters[i, j + 1]
+                for b in range(left, right):
+                    if dest[i] >= 0:
+                        pos = dest[i] + (b - start[n + i])
+                        columns[pos] = b
+                        values[pos] = sign * work[b]
+                    work[b] *= weight
+    return data, indices, offsets
+
+
+def prune_factor_rows(
+    const Py_ssize_t[::1] offsets, double[::1] data, double relative_tolerance,
+):
+    """Zero roundoff-scale loadings relative to each CSR row's maximum."""
+    cdef Py_ssize_t i, j
+    cdef double tolerance
+    with nogil:
+        for i in range(offsets.shape[0] - 1):
+            tolerance = 0.0
+            for j in range(offsets[i], offsets[i + 1]):
+                tolerance = max(tolerance, fabs(data[j]))
+            tolerance *= relative_tolerance
+            for j in range(offsets[i], offsets[i + 1]):
+                if fabs(data[j]) <= tolerance:
+                    data[j] = 0.0
 
 
 cdef inline Py_ssize_t _preorder_lca(
