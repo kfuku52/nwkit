@@ -4,6 +4,10 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## 0.49.2 (2026-12-14)
+
+- Dependabot dependency update (automated metadata).
+
 ## [0.49.1] - 2026-12-13
 
 - Skip the Bioconda Python 3.10 build on Linux aarch64 where a compatible
