@@ -398,22 +398,40 @@ def test_requires_iqtree3_before_likelihood_work(tmp_path, monkeypatch, version)
     assert calls == [["--version"]]
 
 
-@pytest.mark.integration
-def test_official_cli_tiny_codon_branches_match_matrix_exponential(tmp_path, iqtree):
+def _expm_value_gradient(model, lengths):
+    """Small-tree oracle without spectral tables, scaling or pattern classes."""
     from scipy.linalg import expm
 
-    c = small_chronology()
-    path = alignment(tmp_path)
-    reference = SequenceLikelihood(
-        c, path, model="gy94", codon_frequencies="fq", gamma_categories=1
-    )
+    observations = {
+        leaf: (
+            (model.patterns[j, :, None] >> np.arange(len(model.pi), dtype=np.uint64))
+            & 1
+        ).astype(float)
+        for j, leaf in enumerate(model.chronology.gene.leaves())
+    }
+    probabilities = np.zeros((len(lengths) + 1, len(model.counts)))
+    for weight, rate in zip(model.weights, model.rates, strict=True):
+        matrices = [expm(model.q * t * rate) for t in lengths]
+        # Each edge matrix occurs exactly once in a site's probability. Its
+        # derivative replaces that matrix by r Q P, leaving all others intact.
+        for row in range(len(probabilities)):
+            partials = observations.copy()
+            for node in model.postorder:
+                if node.is_leaf:
+                    continue
+                partials[node] = np.ones((len(model.counts), len(model.pi)))
+                for child in node.children:
+                    j = model.edge_id[child]
+                    matrix = matrices[j]
+                    if row == j + 1:
+                        matrix = rate * model.q @ matrix
+                    partials[node] *= partials[child] @ matrix.T
+            probabilities[row] += weight * (partials[model.chronology.gene] @ model.pi)
+    gradient = -(probabilities[1:] / probabilities[0]) @ model.counts
+    return -np.log(probabilities[0]) @ model.counts, gradient
 
-    def transition(length, rate):
-        p = expm(reference.q * length * rate)
-        return p, rate * reference.q @ p
 
-    reference.transition = transition
-    exact = IQTreeLikelihood(c, path, "GY{0.5,2}+FQ", executable=iqtree)
+def _codon_branch_trials(c):
     ordinary = np.array([n.dist for n in c.edges])
     tiny = ordinary.copy()
     for i, node in enumerate(c.edges):
@@ -421,10 +439,43 @@ def test_official_cli_tiny_codon_branches_match_matrix_exponential(tmp_path, iqt
             tiny[i] = 8.050103916839662e-11
         elif node.name == "B_2":
             tiny[i] = 6.291831685936013e-11
+    return ordinary, tiny, ordinary * 1.02
+
+
+@pytest.mark.parametrize("free", [False, True])
+def test_native_tiny_codon_branches_match_matrix_exponential(tmp_path, free):
+    c = small_chronology()
+    sites = dict(gamma_categories=1)
+    if free:
+        sites = dict(
+            rate_mixture="free",
+            gamma_categories=2,
+            free_rates=[0.3, 1.3],
+            free_weights=[0.3, 0.7],
+            invariant_fraction=0.15,
+        )
+    model = SequenceLikelihood(
+        c, alignment(tmp_path), model="gy94", codon_frequencies="fq", **sites
+    )
+    for lengths in _codon_branch_trials(c):
+        value, gradient = model.value_gradient(lengths)
+        expected, score = _expm_value_gradient(model, lengths)
+        assert value == pytest.approx(expected, abs=1e-7)
+        np.testing.assert_allclose(gradient, score, rtol=1e-7, atol=1e-7)
+
+
+@pytest.mark.integration
+def test_official_cli_tiny_codon_branches_match_matrix_exponential(tmp_path, iqtree):
+    c = small_chronology()
+    path = alignment(tmp_path)
+    reference = SequenceLikelihood(
+        c, path, model="gy94", codon_frequencies="fq", gamma_categories=1
+    )
+    exact = IQTreeLikelihood(c, path, "GY{0.5,2}+FQ", executable=iqtree)
     try:
-        for lengths in (ordinary, tiny, ordinary * 1.02):
+        for lengths in _codon_branch_trials(c):
             value, gradient = exact.value_gradient(lengths)
-            expected, score = reference.value_gradient(lengths)
+            expected, score = _expm_value_gradient(reference, lengths)
             # IQ2MC text scores have the same limited export precision as the
             # ordinary-branch comparison above, unlike a binary session protocol.
             assert value == pytest.approx(expected, abs=2e-5)
