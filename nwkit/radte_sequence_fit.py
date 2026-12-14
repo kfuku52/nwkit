@@ -5,6 +5,7 @@ from scipy.optimize import minimize
 
 from nwkit.fasta import iter_fasta
 from nwkit.radte_sequence import DNA_CODES
+from nwkit.site_rates import MixtureFit
 
 
 def default_sequence_model(path):
@@ -41,10 +42,17 @@ def fit_sequence_model(
     fit_omega=False,
     fit_gamma=False,
     fit_gtr=False,
+    fit_free=False,
+    fit_invariant=False,
     maxiter=1000,
 ):
     likelihood.fit_settings = dict(
-        fit_kappa=fit_kappa, fit_omega=fit_omega, fit_gamma=fit_gamma, fit_gtr=fit_gtr
+        fit_kappa=fit_kappa,
+        fit_omega=fit_omega,
+        fit_gamma=fit_gamma,
+        fit_gtr=fit_gtr,
+        fit_free=fit_free,
+        fit_invariant=fit_invariant,
     )
     settings: list[tuple[str, int | None, float, float, float]] = []
     if fit_kappa:
@@ -67,6 +75,8 @@ def fit_sequence_model(
                     np.log(100),
                 )
             )
+    if fit_gamma and likelihood.rate_mixture == "free":
+        raise ValueError("Gamma and FreeRate cannot be fitted together.")
     if fit_gamma and likelihood.gamma_categories > 1:
         settings.append(
             (
@@ -79,14 +89,16 @@ def fit_sequence_model(
         )
     mapping, combined, fractions = unrooted_lengths(likelihood, np.asarray(lengths))
     count = len(combined)
-    initial = np.concatenate([np.log(combined), [s[2] for s in settings]])
-    bounds = [(-18.0, 4.0)] * count + [(s[3], s[4]) for s in settings]
+    mixture = MixtureFit(likelihood, fit_free, fit_invariant)
+    initial = np.concatenate(
+        [np.log(combined), [s[2] for s in settings], mixture.initial]
+    )
+    bounds = [(-18.0, 4.0)] * count + [(s[3], s[4]) for s in settings] + mixture.bounds
 
     def assign(parameters):
-        if not settings:
-            return
+        mixture.assign(parameters[len(settings) :])
         for value, (attribute, index, _, _, _) in zip(
-            parameters, settings, strict=True
+            parameters[: len(settings)], settings, strict=True
         ):
             if index is None:
                 setattr(likelihood, attribute, float(np.exp(value)))
@@ -97,11 +109,12 @@ def fit_sequence_model(
     def objective(x):
         assign(x[count:])
         branch_lengths = np.exp(x[:count][mapping]) * fractions
-        nll, branch_gradient = likelihood.value_gradient(branch_lengths)
+        nll, branch_gradient, mass, scores = likelihood._evaluate(branch_lengths, True)
         gradient = np.zeros(len(x))
         gradient[:count] = np.bincount(
             mapping, weights=branch_gradient * branch_lengths
         )
+        gradient[count + len(settings) :] = -mixture.gradient(mass, scores)
         for j in range(len(settings)):
             plus, minus = x[count:].copy(), x[count:].copy()
             plus[j] += 1e-4
@@ -114,30 +127,40 @@ def fit_sequence_model(
         assign(x[count:])
         return nll, gradient
 
-    result = minimize(
-        objective,
-        initial,
-        jac=True,
-        method="L-BFGS-B",
-        bounds=bounds,
-        options={"maxiter": maxiter, "ftol": 1e-11, "gtol": 1e-4},
-    )
-    if not result.success or not np.isfinite(result.fun):
-        raise ValueError(
-            "Unclocked sequence fit did not converge: " + str(result.message)
+    results = [
+        minimize(
+            objective,
+            start,
+            jac=True,
+            method="L-BFGS-B",
+            bounds=bounds,
+            options={"maxiter": maxiter, "ftol": 1e-11, "gtol": 1e-4},
         )
+        for start in mixture.starts(initial)
+    ]
+    converged = [r for r in results if r.success and np.isfinite(r.fun)]
+    if not converged:
+        raise ValueError(
+            "Unclocked sequence fit did not converge: " + str(results[0].message)
+        )
+    result = min(converged, key=lambda r: r.fun)
     assign(result.x[count:])
     likelihood.initial_lengths = np.exp(result.x[:count][mapping]) * fractions
+    labels = [s[0] for s in settings] + mixture.names
     active = [
-        settings[j][0]
-        for j, value in enumerate(result.x[count:])
-        if min(abs(value - settings[j][3]), abs(value - settings[j][4])) < 1e-4
+        label
+        for label, value, (low, high) in zip(
+            labels, result.x[count:], bounds[count:], strict=True
+        )
+        if min(abs(value - low), abs(value - high)) < 1e-4
     ]
     return dict(
         status="estimated-unclocked-conditional-model"
-        if settings
+        if labels
         else "estimated-unclocked-lengths-fixed-substitution-model",
         objective=float(result.fun),
+        starts=len(results),
+        converged_starts=len(converged),
         iterations=int(result.nit),
         boundary_parameters=sorted(set(active)),
         boundary_unrooted_branches=[

@@ -2,7 +2,7 @@
 
 The rooted pruning representation automatically treats the two root edges as
 one identifiable unrooted length. No independent root-split observation enters
-the sequence likelihood. Site patterns and equal-probability gamma categories
+the sequence likelihood. Site patterns and weighted site-rate categories
 are integrated exactly (conditional on the chosen substitution parameters).
 """
 
@@ -25,6 +25,7 @@ from nwkit.radte_codon import (
     encode_codons,
     state_counts,
 )
+from nwkit.site_rates import effective_mixture, fixed_mixture
 
 DNA_STATES = "ACGT"
 DNA_CODES = dict(zip(DNA_STATES, DNA_STATES, strict=True))
@@ -213,6 +214,10 @@ class SequenceLikelihood:
         kappa=2.0,
         gamma_shape=1.0,
         gamma_categories=4,
+        rate_mixture="gamma",
+        free_rates=None,
+        free_weights=None,
+        invariant_fraction=None,
         matrix=None,
         exchangeabilities=None,
         omega=0.5,
@@ -248,7 +253,25 @@ class SequenceLikelihood:
             )
         self.raw_matrix = matrix
         self.patterns, self.counts = _site_patterns(matrix, self.states)
+        if rate_mixture not in {"gamma", "free"}:
+            raise ValueError("Choose gamma or free site rates.")
+        if rate_mixture == "free" and gamma_categories < 2:
+            raise ValueError("FreeRate requires at least two categories.")
+        if (free_rates is None) != (free_weights is None):
+            raise ValueError("Supply both FreeRate rates and weights.")
+        self.rate_mixture = rate_mixture
+        self.invariant_fraction = invariant_fraction
         self._gamma_settings = None
+        self._matrix_settings = None
+        if free_rates is not None:
+            if rate_mixture != "free":
+                raise ValueError("FreeRate vectors require a FreeRate model.")
+            self.variable_rates, self.variable_weights = fixed_mixture(
+                free_rates, free_weights, gamma_categories
+            )
+        elif rate_mixture == "free":
+            self.variable_rates = gamma_rates(1.0, gamma_categories)
+            self.variable_weights = np.full(gamma_categories, 1.0 / gamma_categories)
         self.kappa, self.gamma_shape, self.gamma_categories = (
             kappa,
             gamma_shape,
@@ -287,9 +310,24 @@ class SequenceLikelihood:
 
     def update_parameters(self):
         settings = (self.gamma_shape, self.gamma_categories)
-        if self._gamma_settings != settings:
-            self.rates = gamma_rates(*settings)
+        if self.rate_mixture == "gamma" and self._gamma_settings != settings:
+            self.variable_rates = gamma_rates(*settings)
+            self.variable_weights = np.full(
+                self.gamma_categories, 1.0 / self.gamma_categories
+            )
             self._gamma_settings = settings
+        self.rates, self.weights = effective_mixture(
+            self.variable_rates, self.variable_weights, self.invariant_fraction
+        )
+        matrix_settings = (
+            self.model,
+            self.kappa,
+            self.omega,
+            self.codon_frequencies,
+            tuple(self.exchangeabilities),
+        )
+        if self._matrix_settings == matrix_settings:
+            return
         if self.model in CODON_MODELS:
             self.q, self.pi = codon_matrix(
                 self.model,
@@ -318,6 +356,7 @@ class SequenceLikelihood:
         self.eigenvalues[-1] = 0.0
         self.left = eigenvectors / rootpi[:, None]
         self.right = eigenvectors.T * rootpi[None, :]
+        self._matrix_settings = matrix_settings
 
     def _transitions(self, lengths, rate, derivatives):
         # The eigenbasis is shared by all edges. Keep expm1 for the short-edge
@@ -380,7 +419,11 @@ class SequenceLikelihood:
 
     def _evaluate(self, lengths, derivatives):
         lengths = np.asarray(lengths, dtype=float)
-        if not np.isfinite(lengths).all() or np.any(lengths <= 0):
+        if (
+            lengths.shape != (len(self.edges),)
+            or not np.isfinite(lengths).all()
+            or np.any(lengths <= 0)
+        ):
             raise ValueError(
                 "Sequence likelihood requires finite positive branch lengths."
             )
@@ -391,28 +434,48 @@ class SequenceLikelihood:
             else None
         )
         for i, rate in enumerate(self.rates):
-            category_values[i] = self._category(
-                lengths, rate, gradients[i] if gradients is not None else None
-            )
-        # Retain the same gradient reduction order even for a single rate.
-        total = (
-            category_values[0]
-            if len(self.rates) == 1
-            else logsumexp(category_values, axis=0)
+            if rate == 0:
+                # An invariant column can only be explained by one common state.
+                common = np.bitwise_and.reduce(self.patterns, axis=0)
+                allowed = (
+                    common[:, None] >> np.arange(len(self.pi), dtype=common.dtype)
+                ) & 1
+                with np.errstate(divide="ignore"):
+                    category_values[i] = np.log(allowed @ self.pi)
+                if gradients is not None:
+                    gradients[i].fill(0.0)
+            else:
+                category_values[i] = self._category(
+                    lengths, rate, gradients[i] if gradients is not None else None
+                )
+        category_values += np.log(self.weights)[:, None]
+        total = logsumexp(category_values, axis=0)
+        nll = -float(total @ self.counts)
+        if gradients is None:
+            return nll, None, None, None
+        weighted = np.exp(category_values - total) * self.counts
+        by_category = np.einsum("kp,kep->ke", weighted, gradients)
+        return (
+            nll,
+            -by_category.sum(axis=0),
+            weighted.sum(axis=1),
+            by_category @ lengths,
         )
-        nll = -float((total - np.log(len(self.rates))) @ self.counts)
-        if not derivatives:
-            return nll, None
-        posterior = np.exp(category_values - total)
-        gradient = np.einsum("kp,kep,p->e", posterior, gradients, self.counts)
-        return nll, -gradient
+
+    def site_parameters(self):
+        return dict(
+            rate_mixture=self.rate_mixture,
+            invariant_fraction=self.invariant_fraction,
+            free_rates=self.variable_rates if self.rate_mixture == "free" else None,
+            free_weights=self.variable_weights if self.rate_mixture == "free" else None,
+        )
 
     def negative_log_likelihood(self, lengths):
         """Evaluate nuisance-parameter trials without branch derivatives."""
         return self._evaluate(lengths, False)[0]
 
     def value_gradient(self, lengths):
-        return self._evaluate(lengths, True)
+        return self._evaluate(lengths, True)[:2]
 
     def bootstrap(self, rng):
         count, fit = self.bootstrap_sampler()
@@ -433,6 +496,7 @@ class SequenceLikelihood:
             gamma_shape=self.gamma_shape,
             gamma_categories=self.gamma_categories,
             matrix=self.raw_matrix[:, columns],
+            **self.site_parameters(),
             exchangeabilities=self.exchangeabilities,
         )
         result.fit_settings = getattr(self, "fit_settings", {})

@@ -50,6 +50,7 @@ from nwkit.discrete_asr_models import parameter_kinds as _structured_parameter_k
 from nwkit.discrete_asr_models import parameter_labels as _structured_parameter_labels
 from nwkit.optimization import deterministic_multistart
 from nwkit.rooting_state import require_rooted
+from nwkit.site_rates import normalized_log_mixture
 from nwkit.util import (
     assign_branch_ids,
     get_node_class,
@@ -2099,10 +2100,7 @@ def compute_mk_mixture_marginals(
             )
         )
         log_rates = np.concatenate((np.zeros(1), np.cumsum(np.exp(gap_parameters))))
-        weights = np.exp(weight_logits - float(np.max(weight_logits)))
-        weights /= float(weights.sum())
-        category_rates = np.exp(log_rates - float(np.max(log_rates)))
-        category_rates /= float(weights @ category_rates)
+        category_rates, weights = normalized_log_mixture(log_rates, weight_logits)
         return category_rates, weights, None
 
     def unpack(parameters):
