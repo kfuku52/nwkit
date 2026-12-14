@@ -58,7 +58,7 @@ def reference_mixture(likelihood, lengths, rates, weights):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=["gtr", "lg", "gy94"])
-    parser.add_argument("mixture", choices=["G4", "R4", "R8"])
+    parser.add_argument("mixture", choices=["G1", "G4", "R4", "R8"])
     parser.add_argument("tips", type=int, choices=[64, 256, 2048])
     parser.add_argument("sites", type=int)
     parser.add_argument("--threads", type=int, default=1)
@@ -85,14 +85,17 @@ def main():
     rates /= rates @ weights
     free = args.mixture.startswith("R")
     options = dict(model=args.model, matrix=matrix, gamma_categories=k)
-    if args.compare:
+    # The archived reference before native mixtures needs a separate
+    # weighted reduction. Newer checkouts can serve as baselines directly.
+    legacy = args.write_reference and not hasattr(SequenceLikelihood, "site_parameters")
+    if not legacy:
         options.update(sequence_threads=args.threads)
         if free:
             options.update(rate_mixture="free", free_rates=rates, free_weights=weights)
     likelihood = SequenceLikelihood(chronology, None, **options)
 
     def evaluate():
-        if args.write_reference and free:
+        if legacy and free:
             return reference_mixture(likelihood, lengths, rates, weights)
         return likelihood.value_gradient(lengths)
 

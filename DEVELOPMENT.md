@@ -14,7 +14,7 @@ python -m pip install -c constraints-dev.txt -e '.[dev,image]'
 Install C and C++17 compilers and Python development headers before the editable
 build. Pip installs Cython >=3.1 and SciPy (for the Cython BLAS interface) in
 its isolated build environment. Rerun `python -m pip install --no-deps -e .`
-after editing a `.pyx` file or `nwkit/site_pruning.hpp`, changing compiler
+after editing a `.pyx` file, `nwkit/site_pruning.hpp` or `nwkit/sequence_workers.hpp`, changing compiler
 options or switching Python versions. Both extensions must
 match the interpreter running the checkout. A regular wheel installation can
 be tested from outside the checkout to avoid importing the source directory.
@@ -400,6 +400,22 @@ RSS. The comparison checks negative log likelihood and every branch gradient
 to the comparison command to measure category parallelism. Peak RSS includes
 the interpreter, native memory pools and the warmup. Repeat whole processes
 when comparing peak memory.
+
+For the native multicore comparison, use a compiled `c7a1103` checkout as
+the baseline. Both checkouts support FreeRate. In the same single-threaded
+BLAS environment, compare one, four and eight threads in separate processes.
+`G1` is a single homogeneous rate. Replace it with `R4` or `R8` to exercise
+the combined category and subtree scheduler.
+
+```sh
+old=/path/to/compiled/c7a1103
+work=$(mktemp -d)
+python tools/benchmark_radte_sites.py gy94 G1 256 256 --checkout "$old" --write-reference "$work"
+for n in 1 4 8; do
+  python tools/benchmark_radte_sites.py gy94 G1 256 256 --checkout "$old" --threads "$n" --compare "$work"
+  python tools/benchmark_radte_sites.py gy94 G1 256 256 --threads "$n" --compare "$work"
+done
+```
 
 ### Command benchmarks
 
