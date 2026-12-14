@@ -135,20 +135,25 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
     )
     add(
         "substitution_model",
-        choices=[
-            "jc69",
-            "hky",
-            "gtr",
-            "f81",
-            "poisson",
-            "lg",
-            "lg-f",
-            "gy94",
-            "ecmk07",
-            "ecmrest",
-        ],
+        type=str.lower,
+        metavar="MODEL",
         default=None,
-        help="Default detects DNA (native GTR, MCMCTree HKY) or protein (LG). Choose explicitly for ambiguous alphabets.",
+        help="JC69, HKY, GTR, F81, Poisson, LG, LG-F, GY94, ECMK07, ECMrest. "
+        "Native site models include GTR+R4, LG+I+R6, GY94+F3X4+G4. "
+        "Default detects DNA (native GTR, MCMCTree HKY) or protein (LG).",
+    )
+    add(
+        "free_rate_rates",
+        help="Fix +R variable rates, comma-separated. Also supply --free-rate-weights.",
+    )
+    add(
+        "free_rate_weights",
+        help="Fix +R positive weights, comma-separated. Also supply --free-rate-rates.",
+    )
+    add(
+        "invariant_fraction",
+        type=finite_float,
+        help="Fix the +I fraction in [0,1). Default estimates it.",
     )
     add(
         "kappa",

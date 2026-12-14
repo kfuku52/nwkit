@@ -23,6 +23,7 @@ from nwkit.radte_sequence import (
     build_quadratic,
 )
 from nwkit.radte_sequence_fit import default_sequence_model, fit_sequence_model
+from nwkit.radte_site_model import native_model_options, site_metadata
 from nwkit.radte_studentized import studentized_intervals
 from nwkit.radte_uncertainty import (
     ProfileApproximationError,
@@ -123,7 +124,16 @@ def validate_options(args):
         raise ValueError("IQ-TREE controls require --sequence-engine iqtree.")
     if getattr(args, "sequence_engine", None) and args.backend != "native":
         raise ValueError("--sequence-engine requires --backend native.")
+    native_controls = ("free_rate_rates", "free_rate_weights", "invariant_fraction")
+    if args.backend != "native" or getattr(args, "sequence_engine", None) == "iqtree":
+        if "+" in (args.substitution_model or "") or any(
+            getattr(args, name, None) is not None for name in native_controls
+        ):
+            raise ValueError(
+                "Native site modifiers require native sequence inference. For IQ-TREE use --iqtree-model."
+            )
     sequence_options = [
+        *native_controls,
         "sequence_engine",
         "iqtree_model",
         "iqtree_executable",
@@ -292,14 +302,10 @@ def prepare_sequence_likelihood(c, args):
         exact, metadata = prepare_iqtree(c, args)
         metadata["alignment_sha256"] = sha256_file(args.alignment)
         return exact, metadata
-    metadata = dict(
-        model=args.substitution_model or default_sequence_model(args.alignment),
-        kappa=args.kappa if args.kappa is not None else 2.0,
-        gamma_shape=args.gamma_shape if args.gamma_shape is not None else 1.0,
-        gamma_categories=args.gamma_categories
-        if args.gamma_categories is not None
-        else 4,
+    options = native_model_options(
+        args, args.substitution_model or default_sequence_model(args.alignment)
     )
+    metadata = dict(model=options["model"])
     if args.kappa is not None and metadata["model"] not in {"hky", "gy94"}:
         raise ValueError("--kappa applies only to HKY or GY94.")
     codon = metadata["model"] in CODON_MODELS
@@ -310,9 +316,8 @@ def prepare_sequence_likelihood(c, args):
     ):
         raise ValueError("Codon controls require a codon substitution model.")
     if codon:
-        metadata.update(
+        options.update(
             omega=args.omega if args.omega is not None else 0.5,
-            codon_frequencies=args.codon_frequencies,
             genetic_code=args.genetic_code if args.genetic_code is not None else 1,
         )
     exchange = None
@@ -324,9 +329,7 @@ def prepare_sequence_likelihood(c, args):
         exchange = np.array(
             [float(value) for value in args.gtr_exchangeabilities.split(",")]
         )
-    exact = SequenceLikelihood(
-        c, args.alignment, exchangeabilities=exchange, **metadata
-    )
+    exact = SequenceLikelihood(c, args.alignment, exchangeabilities=exchange, **options)
     initial_lengths = np.array([n.dist for n in c.edges])
     metadata["prefit"] = fit_sequence_model(
         exact,
@@ -334,14 +337,16 @@ def prepare_sequence_likelihood(c, args):
         fit_kappa=metadata["model"] in {"hky", "gy94"} and args.kappa is None,
         fit_omega=metadata["model"] == "gy94" and args.omega is None,
         fit_gtr=metadata["model"] == "gtr" and exchange is None,
-        fit_gamma=args.gamma_shape is None,
+        fit_gamma=exact.rate_mixture == "gamma" and args.gamma_shape is None,
+        fit_free=exact.rate_mixture == "free" and options["free_rates"] is None,
+        fit_invariant=exact.invariant_fraction is not None
+        and getattr(args, "invariant_fraction", None) is None,
         maxiter=args.maxiter,
     )
     metadata.update(
         kappa=exact.kappa,
-        gamma_shape=exact.gamma_shape,
+        **site_metadata(exact),
         frequencies=exact.pi.tolist(),
-        gamma_rates=exact.rates.tolist(),
         exchangeabilities=exact.exchangeabilities.tolist()
         if exact.model == "gtr"
         else None,
@@ -350,6 +355,7 @@ def prepare_sequence_likelihood(c, args):
     if codon:
         metadata.update(
             omega=exact.omega if exact.model == "gy94" else None,
+            genetic_code=exact.genetic_code,
             codon_frequencies=exact.codon_frequencies,
             branch_length_unit="nucleotide_changes_per_codon",
             alignment_codon_sites=int(exact.raw_matrix.shape[1]),

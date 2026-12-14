@@ -109,3 +109,94 @@ def test_freerate_optimization_and_resampling(tmp_path):
     np.testing.assert_allclose(sample.weights, likelihood.weights)
     np.testing.assert_allclose(sample.rates, likelihood.rates)
     assert sample.fit_settings["fit_free"] and sample.fit_settings["fit_invariant"]
+
+
+def test_native_model_cli_roundtrip(tmp_path):
+    import json
+
+    from nwkit.cli import main
+    from tests.test_radte import cli_inputs
+
+    inputs = cli_inputs(tmp_path)
+    alignment = write_alignment(
+        tmp_path, simulated_alignment(small_chronology(), sites=5000)
+    )
+    common = ["radte", *inputs, "--reconcile", "lca", "--rate-sd", "0.4"]
+    args = [
+        *common,
+        "--alignment",
+        str(alignment),
+        "--substitution-model",
+        "JC69+I+R2",
+        "--invariant-fraction",
+        "0.1",
+        "--free-rate-rates",
+        "3,1",
+        "--free-rate-weights",
+        "2,1",
+        "--out-prefix",
+        str(tmp_path / "first"),
+    ]
+    main(args)
+    manifest = json.loads((tmp_path / "first.manifest.json").read_text())
+    model = manifest["sequence_model"]
+    assert model["rate_mixture"] == "free" and not model["free_rate_estimated"]
+    np.testing.assert_allclose(model["category_weights"], [0.1, 0.3, 0.6])
+    assert np.dot(model["category_weights"], model["category_rates"]) == pytest.approx(
+        1
+    )
+    summary = tmp_path / "first.likelihood.json"
+    assert json.loads(summary.read_text())["metadata"] == model
+    main(
+        [
+            *common,
+            "--likelihood-summary",
+            str(summary),
+            "--out-prefix",
+            str(tmp_path / "second"),
+        ]
+    )
+    replay = json.loads((tmp_path / "second.manifest.json").read_text())
+    assert replay["objective"] == pytest.approx(manifest["objective"], abs=1e-7)
+    saved = summary.read_bytes()
+    with pytest.raises(ValueError, match="--gamma-categories"):
+        main([*args, "--gamma-categories", "4"])
+    assert summary.read_bytes() == saved
+
+
+@pytest.mark.parametrize(
+    "model,base,k,frequency",
+    [
+        ("GTR+R4", "gtr", 4, None),
+        ("LG+I+R6", "lg", 6, None),
+        ("GY94+F3X4+R", "gy94", 4, "f3x4"),
+        ("ECMK07+R10", "ecmk07", 10, None),
+        ("LG+F+G2+I", "lg-f", 2, None),
+        ("JC69+I", "jc69", 1, None),
+    ],
+)
+def test_native_model_syntax(model, base, k, frequency):
+    from argparse import Namespace
+
+    from nwkit.radte_site_model import native_model_options
+
+    args = Namespace(
+        kappa=None, gamma_shape=None, gamma_categories=None, codon_frequencies=None
+    )
+    options = native_model_options(args, model)
+    assert (
+        options["model"],
+        options["gamma_categories"],
+        options["codon_frequencies"],
+    ) == (base, k, frequency)
+    assert (options["invariant_fraction"] is not None) == ("+I" in model)
+
+
+def test_iqtree_accepts_multidigit_categories():
+    from nwkit.radte_iqtree import model_tokens
+
+    for tag in ["R10", "G12", "R100"]:
+        assert model_tokens("GTR+" + tag)[-1][0] == tag
+    for tag in ["R1", "G0", "R01", "R2+G3"]:
+        with pytest.raises(ValueError):
+            model_tokens("GTR+" + tag)

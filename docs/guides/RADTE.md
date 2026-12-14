@@ -82,6 +82,49 @@ nwkit radte --gene-tree family.nwk --species-tree species.nwk \
   --uncertainty bootstrap --bootstrap-replicates 100 --out-prefix results/family
 ```
 
+### Native site-rate mixtures
+
+Append a site model to any native DNA, protein or codon model in
+`--substitution-model`. The following arguments extend the alignment example above.
+
+| Model string | Site rates |
+|---|---|
+| `GTR+R4` | Four estimated rates and weights (FreeRate) |
+| `LG+I+R6` | Invariant sites and six variable classes |
+| `GY94+F3X4+R4` | Four classes shared across codon sites |
+| `ECMK07+R4` | Four classes, retaining the native nucleotide-change unit |
+| `HKY+I+G4` | Invariant sites and four equal-probability gamma categories |
+| `JC69+I` | One variable rate and invariant sites |
+
+A bare base model retains four gamma categories. Use `--gamma-categories 1`
+for a homogeneous model. `+R` and `+G` each default to four categories.
+Specify 2–1024 variable classes explicitly with `+Rk` or `+Gk`. Choose one
+distribution and omit `--gamma-categories` with a rate suffix. `--gamma-shape`
+fixes gamma shape only. Use `LG+F` for empirical protein frequencies, or append
+`+F`, `+FQ`, `+F1X4` or `+F3X4` to a codon model instead of
+`--codon-frequencies`. The IQ-TREE engine retains its own `--iqtree-model` syntax.
+
+For a fixed mixture supply both `--free-rate-rates 0.2,0.8,1.3,2` and
+`--free-rate-weights 0.2,0.3,0.4,0.1`. Rates must be nonnegative with at least
+one positive value and weights must be positive. With `+I` specify
+`--invariant-fraction 0.15` to fix the invariant probability in [0,1).
+The lists describe variable sites only. Weights sum to one after normalization.
+With invariant fraction *p*, variable weights are multiplied by 1−*p* and
+rates divided by 1−*p*, keeping the expected rate across **all** sites at one.
+A site draws its category once for the whole tree.
+
+The unclocked prefit estimates unfixed parameters. FreeRate uses two starting
+mixtures and jointly optimizes log rate and weight ratios relative to the last
+variable class, bounded at ±16. Fitted invariant probability uses a logit from
+−18 to log(99). These are local optima. Dating and conditional intervals hold
+the mixture fixed. Bootstrap fits re-estimate the same free parameters.
+The manifest and quadratic summary metadata include effective `category_rates`
+and `category_weights`, the invariant fraction, ordered variable-only
+`free_rates` and `free_weights` for replay, and prefit boundary diagnostics.
+Inspect `indistinguishable_categories` before interpreting individual classes.
+Tied rates and a zero variable rate alongside invariant sites can leave
+individual weights unidentified.
+
 ### Codon alignments
 
 Select `--substitution-model gy94`, `ecmk07`, or `ecmrest` explicitly for CDS.

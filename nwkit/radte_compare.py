@@ -47,6 +47,11 @@ def _validate_runs(runs):
         "kappa",
         "gamma_shape",
         "gamma_categories",
+        "free_rate_rates",
+        "free_rate_weights",
+        "invariant_fraction",
+        "sequence_engine",
+        "iqtree_model",
         "gtr_exchangeabilities",
     )
     for mode, data in runs.items():

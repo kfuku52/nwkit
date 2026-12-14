@@ -66,7 +66,10 @@ def model_tokens(model):
         if (
             kind not in {"F", "I", "G", "R"}
             or kind in seen
-            or (kind in {"G", "R"} and not re.fullmatch(r"[GR][2-9][0-9]*", name))
+            or (
+                kind in {"G", "R"}
+                and not re.fullmatch(r"[GR](?:[2-9]|[1-9][0-9]+)", name)
+            )
             or (kind == "I" and name != "I")
             or (kind == "F" and name not in {"F", "FQ", "F1X4", "F3X4"})
         ):
