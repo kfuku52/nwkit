@@ -649,3 +649,25 @@ def test_profile_domain_retains_minimum_age_gap_at_calibration():
     profile_intervals(fit, problem)
     assert fit.interval_status == "conditional-profile-calibration-limited"
     assert fit.interval_upper[problem.free[0]] == 0.5 - chronology.min_duration
+
+
+def test_scalar_restart_respects_updated_bounds_and_minimum_duration():
+    from scipy.optimize import linprog
+
+    from nwkit.radte_model import _age_start_vertex
+
+    for max_age, gap in [(30, 1e-10), (35, 1e-10), (35, 0.01)]:
+        chronology = replace(small_chronology(max_age=max_age), min_duration=gap)
+        problem = DatingProblem(chronology)
+        bounds, _ = problem.bounds_and_constraint()
+        for direction in [0.5, -1.2, 2.0]:
+            reference = linprog(
+                [direction],
+                A_ub=-problem.free_constraints,
+                b_ub=-problem.constraint_lower,
+                bounds=list(zip(bounds.lb, bounds.ub, strict=True)),
+                method="highs",
+            )
+            assert reference.success
+            actual = _age_start_vertex(problem, bounds, np.array([direction]))
+            assert actual == reference.x[0]

@@ -47,6 +47,7 @@ def test_codon_likelihood_gradient_and_normalization(tmp_path, model, frequency)
     )
     lengths = np.array([n.dist for n in c.edges])
     value, gradient = likelihood.value_gradient(lengths)
+    assert likelihood.negative_log_likelihood(lengths) == value
     assert np.isfinite(value)
     np.testing.assert_allclose(
         gradient,

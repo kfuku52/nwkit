@@ -16,6 +16,7 @@ from scipy.optimize import minimize
 from scipy.special import logsumexp
 from scipy.stats import gamma
 
+from nwkit._kernels import dna_branch_gradient, scale_site_partials
 from nwkit.fasta import iter_fasta
 from nwkit.radte_codon import (
     CODON_MODELS,
@@ -247,7 +248,7 @@ class SequenceLikelihood:
             )
         self.raw_matrix = matrix
         self.patterns, self.counts = _site_patterns(matrix, self.states)
-        self.rates = gamma_rates(gamma_shape, gamma_categories)
+        self._gamma_settings = None
         self.kappa, self.gamma_shape, self.gamma_categories = (
             kappa,
             gamma_shape,
@@ -272,9 +273,23 @@ class SequenceLikelihood:
             ).astype(float)
         self.postorder = list(chronology.gene.traverse(strategy="postorder"))
         self.preorder = list(chronology.gene.traverse())
+        # Compile the fixed binary topology once. Reversing postorder visits
+        # every parent before its children for the outside pass.
+        self._tip_partials = [self.tip_data.get(node) for node in self.edges] + [None]
+        self._forks = [
+            (
+                self.edge_id.get(node, len(self.edges)),
+                *(self.edge_id[c] for c in node.children),
+            )
+            for node in self.postorder
+            if not node.is_leaf
+        ]
 
     def update_parameters(self):
-        self.rates = gamma_rates(self.gamma_shape, self.gamma_categories)
+        settings = (self.gamma_shape, self.gamma_categories)
+        if self._gamma_settings != settings:
+            self.rates = gamma_rates(*settings)
+            self._gamma_settings = settings
         if self.model in CODON_MODELS:
             self.q, self.pi = codon_matrix(
                 self.model,
@@ -304,77 +319,100 @@ class SequenceLikelihood:
         self.left = eigenvectors / rootpi[:, None]
         self.right = eigenvectors.T * rootpi[None, :]
 
+    def _transitions(self, lengths, rate, derivatives):
+        # The eigenbasis is shared by all edges. Keep expm1 for the short-edge
+        # probabilities, and exp for the derivatives on long branches.
+        exponent = self.eigenvalues * lengths[:, None] * rate
+        matrices = (self.left * np.expm1(exponent)[:, None, :]) @ self.right
+        matrices += np.eye(len(self.pi))
+        np.maximum(matrices, 0.0, out=matrices)
+        if not derivatives:
+            return matrices, None
+        slopes = np.exp(exponent) * self.eigenvalues * rate
+        return matrices, (self.left * slopes[:, None, :]) @ self.right
+
     def transition(self, length, rate):
-        powers = np.exp(self.eigenvalues * length * rate)
-        # expm1 preserves off-diagonal probabilities on very short branches.
-        p = (
-            np.eye(len(self.pi))
-            + (self.left * np.expm1(self.eigenvalues * length * rate)) @ self.right
-        )
-        dp = (self.left * (powers * self.eigenvalues * rate)) @ self.right
-        return np.maximum(p, 0), dp
+        p, dp = self._transitions(np.array([length]), rate, True)
+        return p[0], dp[0]
 
-    def _category(self, lengths, rate):
-        partials, messages, transition, derivatives, scales = {}, {}, {}, {}, {}
-        for node in self.postorder:
-            if node.is_leaf:
-                partials[node] = self.tip_data[node]
-                scales[node] = np.zeros(len(self.counts))
+    def _category(self, lengths, rate, gradient):
+        transition, derivatives = self._transitions(lengths, rate, gradient is not None)
+        partials = self._tip_partials.copy()
+        scales = [np.zeros(len(self.counts))] * len(partials)
+        norm = np.empty(len(self.counts))
+        messages = [None] * len(self.edges)
+        for node, first, second in self._forks:
+            left = partials[first] @ transition[first].T
+            right = partials[second] @ transition[second].T
+            if gradient is not None:
+                messages[first], messages[second] = left, right
             else:
-                value = np.ones_like(next(iter(self.tip_data.values())))
-                scale = np.zeros(len(self.counts))
-                for child in node.children:
-                    p, dp = self.transition(lengths[self.edge_id[child]], rate)
-                    transition[child], derivatives[child] = p, dp
-                    messages[child] = partials[child] @ p.T
-                    value *= messages[child]
-                    scale += scales.pop(child)
-                norm = value.max(axis=1)
-                if np.any(norm <= 0):
-                    raise ValueError(
-                        "Sequence likelihood underflow: incompatible zero-length branches."
-                    )
-                value /= norm[:, None]
-                partials[node] = value
-                scales[node] = scale + np.log(norm)
-        root = self.chronology.gene
-        log_likelihood = np.log(partials[root] @ self.pi) + scales[root]
-        outside = {root: np.broadcast_to(self.pi, partials[root].shape)}
-        gradient = np.zeros((len(self.edges), len(self.counts)))
-        for node in self.preorder:
-            if node.is_leaf:
-                continue
-            parent_outside = outside.pop(node)
-            first, second = node.children
-            for child, sibling in [(first, second), (second, first)]:
-                context = parent_outside * messages[sibling]
-                denominator = np.sum(context * messages[child], axis=1)
-                numerator = np.sum(
-                    context * (partials[child] @ derivatives[child].T), axis=1
-                )
-                gradient[self.edge_id[child]] = numerator / denominator
-                # The outside message is only read when visiting a parent.
-                if not child.is_leaf:
-                    value = context @ transition[child]
-                    value /= value.max(axis=1)[:, None]
-                    outside[child] = value
-        return log_likelihood, gradient
+                partials[first] = partials[second] = None
+            value = left * right
+            scale_site_partials(value, norm)
+            partials[node] = value
+            scales[node] = scales[first] + scales[second]
+            scales[node] += np.log(norm, out=norm)
+            scales[first] = scales[second] = None
+        # The extra slot after the edge indices belongs to the root.
+        log_likelihood = np.log(partials[-1] @ self.pi) + scales[-1]
+        if gradient is None:
+            return log_likelihood
 
-    def value_gradient(self, lengths):
+        outside = {len(self.edges): self.pi}
+        for node, first, second in reversed(self._forks):
+            parent_outside = outside.pop(node)
+            for child, sibling in ((first, second), (second, first)):
+                context = parent_outside * messages[sibling]
+                derivative = partials[child] @ derivatives[child].T
+                if len(self.pi) == 4:
+                    dna_branch_gradient(
+                        context, messages[child], derivative, gradient[child]
+                    )
+                else:
+                    denominator = np.sum(context * messages[child], axis=1)
+                    gradient[child] = np.sum(context * derivative, axis=1) / denominator
+                if self._tip_partials[child] is None:
+                    value = context @ transition[child]
+                    scale_site_partials(value, norm)
+                    outside[child] = value
+        return log_likelihood
+
+    def _evaluate(self, lengths, derivatives):
+        lengths = np.asarray(lengths, dtype=float)
         if not np.isfinite(lengths).all() or np.any(lengths <= 0):
             raise ValueError(
                 "Sequence likelihood requires finite positive branch lengths."
             )
-        category_values, gradients = zip(
-            *(self._category(lengths, r) for r in self.rates), strict=True
+        category_values = np.empty((len(self.rates), len(self.counts)))
+        gradients = (
+            np.empty((len(self.rates), len(self.edges), len(self.counts)))
+            if derivatives
+            else None
         )
-        category_values = np.array(category_values)
-        total = logsumexp(category_values, axis=0)
+        for i, rate in enumerate(self.rates):
+            category_values[i] = self._category(
+                lengths, rate, gradients[i] if gradients is not None else None
+            )
+        # Retain the same gradient reduction order even for a single rate.
+        total = (
+            category_values[0]
+            if len(self.rates) == 1
+            else logsumexp(category_values, axis=0)
+        )
+        nll = -float((total - np.log(len(self.rates))) @ self.counts)
+        if not derivatives:
+            return nll, None
         posterior = np.exp(category_values - total)
-        gradient = np.einsum(
-            "kp,kep,p->e", posterior, np.asarray(gradients), self.counts
-        )
-        return -float((total - np.log(len(self.rates))) @ self.counts), -gradient
+        gradient = np.einsum("kp,kep,p->e", posterior, gradients, self.counts)
+        return nll, -gradient
+
+    def negative_log_likelihood(self, lengths):
+        """Evaluate nuisance-parameter trials without branch derivatives."""
+        return self._evaluate(lengths, False)[0]
+
+    def value_gradient(self, lengths):
+        return self._evaluate(lengths, True)
 
     def bootstrap(self, rng):
         count, fit = self.bootstrap_sampler()

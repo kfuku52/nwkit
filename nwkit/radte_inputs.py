@@ -12,10 +12,10 @@ import pandas as pd
 
 from nwkit.clade_index import CladeIndex
 from nwkit.reconcile import (
+    _iter_reconciliation_rows,
     _parsed_species_labels,
     _report_unmatched_species,
     _validate_rooted_binary_tree,
-    build_reconciliation_table,
 )
 from nwkit.util import read_tree
 
@@ -86,7 +86,6 @@ def species_ages(tree, bounds_path=None):
                 age_max=age,
             )
         )
-    frame = pd.DataFrame(rows)
     if bounds_path:
         bounds = _read_tsv(bounds_path)
         if not {"node", "age_min", "age_max"}.issubset(bounds.columns):
@@ -94,6 +93,7 @@ def species_ages(tree, bounds_path=None):
         names = _unique_names(tree)
         if bounds.node.duplicated().any():
             raise ValueError("Duplicate species bounds node.")
+        by_id = {row["species_event_id"]: row for row in rows}
         for record in bounds.to_dict("records"):
             if record["node"] not in names:
                 raise ValueError(f"Unknown species bounds node: {record['node']}")
@@ -105,11 +105,8 @@ def species_ages(tree, bounds_path=None):
                 raise ValueError(
                     "RADTE currently requires contemporaneous tips at age zero."
                 )
-            frame.loc[
-                frame.species_event_id == index.clade_id_for_node(node),
-                ["age_min", "age_max"],
-            ] = [lo, hi]
-    return frame, index, height
+            by_id[index.clade_id_for_node(node)].update(age_min=lo, age_max=hi)
+    return pd.DataFrame(rows), index, height
 
 
 def _notung_events(path, gene, species, table):
@@ -169,11 +166,14 @@ def _notung_events(path, gene, species, table):
     # The Notung #D list is authoritative, including an empty list.
     table.loc[table.event_type != "leaf", "event_type"] = "speciation"
     table["upper_species_event_id"] = ""
-    for gene_id, low_id, up_id in records:
-        mask = table.gene_clade_id == gene_id
-        table.loc[
-            mask, ["event_type", "species_event_id", "upper_species_event_id"]
-        ] = ["duplication", low_id, up_id]
+    if records:
+        overrides = {gene_id: (low_id, up_id) for gene_id, low_id, up_id in records}
+        ids = table.gene_clade_id
+        selected = ids.isin(overrides)
+        table.loc[selected, "event_type"] = "duplication"
+        table.loc[selected, ["species_event_id", "upper_species_event_id"]] = [
+            overrides[key] for key in ids[selected]
+        ]
     table["event_source"] = "notung"
     return table
 
@@ -264,14 +264,21 @@ def read_inputs(args):
     if args.reconciliation:
         table = _read_tsv(args.reconciliation)
     else:
-        table = build_reconciliation_table(
-            gene, species, labels, event_source="nhx" if args.generax_nhx else "lca"
+        table = pd.DataFrame(
+            _iter_reconciliation_rows(
+                gene,
+                species,
+                labels,
+                event_source="nhx" if args.generax_nhx else "lca",
+                tree_id="",
+                events_only=True,
+            )
         )
     if args.notung_parsable:
         table = _notung_events(args.notung_parsable, gene, species, table)
     if {"gene_clade_id", "species_event_id"}.issubset(table.columns):
         gene_index, species_index = CladeIndex(gene), CladeIndex(species)
-        placements = table.set_index("gene_clade_id")["species_event_id"].to_dict()
+        placements = dict(zip(table.gene_clade_id, table.species_event_id, strict=True))
         species_leaves = {str(n.name): n for n in species.leaves()}
         for tip in gene.leaves():
             if placements.get(
@@ -365,11 +372,7 @@ def _validate_species_placements(gene, by_id, gene_index, sp_by_id, sp_index):
                 )
 
 
-def build_chronology(gene, species, events, bounds_path=None, max_age=None):
-    _validate_rooted_binary_tree(gene, "--gene-tree")
-    sp_table, sp_index, scale = species_ages(species, bounds_path)
-    gene_index = CladeIndex(gene)
-    nodes = list(gene.traverse())
+def _chronology_events(events, nodes, gene_index):
     required = {
         "gene_clade_id",
         "parent_gene_clade_id",
@@ -380,12 +383,29 @@ def build_chronology(gene, species, events, bounds_path=None, max_age=None):
         raise ValueError(f"Reconciliation requires columns: {sorted(required)}")
     if events.gene_clade_id.duplicated().any():
         raise ValueError("Duplicate gene clade in reconciliation.")
-    by_id = events.set_index("gene_clade_id").to_dict("index")
+    # Reconciliation exports include large taxon lists and coverage details.
+    # Only placements, event types and their boundaries enter the chronology.
+    fields = required | {
+        "event_source",
+        "upper_species_event_id",
+        "collapsed_event_boundary",
+    }
+    columns = [key for key in events.columns if key in fields]
+    by_id = {row["gene_clade_id"]: row for row in events[columns].to_dict("records")}
     if set(by_id) != {gene_index.clade_id_for_node(n) for n in nodes}:
         raise ValueError("Reconciliation must cover exactly the supplied gene tree.")
+    return by_id
+
+
+def build_chronology(gene, species, events, bounds_path=None, max_age=None):
+    _validate_rooted_binary_tree(gene, "--gene-tree")
+    sp_table, sp_index, scale = species_ages(species, bounds_path)
+    gene_index = CladeIndex(gene)
+    nodes = list(gene.traverse())
+    by_id = _chronology_events(events, nodes, gene_index)
     sp_by_id = {sp_index.clade_id_for_node(n): n for n in species.traverse()}
     _validate_species_placements(gene, by_id, gene_index, sp_by_id, sp_index)
-    bounds = sp_table.set_index("species_event_id").to_dict("index")
+    bounds = {row["species_event_id"]: row for row in sp_table.to_dict("records")}
     groups = ["S:" + sid for sid in bounds]
     node_keys, rows = [], []
     lo_by_key = {"S:" + sid: rec["age_min"] / scale for sid, rec in bounds.items()}

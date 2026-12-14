@@ -337,3 +337,19 @@ def test_reconciliation_rejects_mapping_keys_that_collide_as_strings():
             species_tree,
             {1: "A", "1": "A", 2: "B"},
         )
+
+
+@pytest.mark.parametrize("source", ["lca", "nhx"])
+def test_dating_events_match_full_reconciliation(source):
+    from nwkit.reconcile import _iter_reconciliation_rows
+
+    gene = Tree(GENE_TREE_WITH_TWO_COPIES, parser=1)
+    species = Tree(SPECIES_TREE, parser=1)
+    for node in gene.traverse():
+        node.props["D"] = "Y" if node.is_root else "N"
+    gene.children[0].props["NWKIT_COLLAPSED_EVENT_BOUNDARY"] = "Y"
+    args = gene, species, _species_mapping(gene), source, "family"
+    full = build_reconciliation_table(*args)
+    events = list(_iter_reconciliation_rows(*args, events_only=True))
+    assert events == full[list(events[0])].to_dict("records")
+    assert events[1]["collapsed_event_boundary"] == "yes"

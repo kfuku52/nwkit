@@ -1,5 +1,6 @@
 """Profile and bootstrap uncertainty for the explicitly conditional RADTE model."""
 
+from copy import copy
 from dataclasses import replace
 from functools import partial
 
@@ -156,7 +157,10 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
             )
         }
 
+        fixed_profile = None
+
         def evaluate(age, group=group, cache=cache, feasible_ends=feasible_ends):
+            nonlocal fixed_profile
             if age in cache:
                 return cache[age][2]
             nearest = min(cache, key=lambda value: abs(value - age))
@@ -169,17 +173,26 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
             lo[group] = hi[group] = age
             constrained = replace(c, lower=lo, upper=hi, initial=initial)
             constrained.initial[group] = age
-            extra = {}
-            if getattr(problem, "marginal", False):
-                extra["quadrature_points"] = problem.quadrature_points
-                extra["shared_structure"] = problem.shared_structure
-            profile = type(problem)(
-                constrained,
-                rho=problem.rho,
-                likelihood=problem.likelihood,
-                rate_sd=problem.rate_sd,
-                **extra,
-            )
+            if fixed_profile is not None:
+                # With no free parameters only the fixed ages change. Keep a
+                # separate problem for every trial and all feasibility checks.
+                profile = copy(fixed_profile)
+                profile.chronology = constrained
+                profile.fixed = lo
+            else:
+                extra = {}
+                if getattr(problem, "marginal", False):
+                    extra["quadrature_points"] = problem.quadrature_points
+                    extra["shared_structure"] = problem.shared_structure
+                profile = type(problem)(
+                    constrained,
+                    rho=problem.rho,
+                    likelihood=problem.likelihood,
+                    rate_sd=problem.rate_sd,
+                    **extra,
+                )
+                if profile.likelihood is None and not len(profile.free):
+                    fixed_profile = profile
             start = np.concatenate([initial[profile.free], nuisance])
             phase = "profile"
             try:

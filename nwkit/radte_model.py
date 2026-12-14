@@ -6,6 +6,7 @@ tree-only estimate of rate variance (an empirical-Bayes MAP, not MCMC).
 """
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 from scipy import sparse
@@ -112,6 +113,7 @@ class DatingProblem:
         self.fixed = chronology.lower.copy()
         self.precision, self.logdet = rate_precision(chronology, rho)
         self.observation_indices = np.arange(len(chronology.edges))
+        self._omit_root = omit_root_observations
         if omit_root_observations:
             missing = np.array(
                 [
@@ -215,10 +217,12 @@ class DatingProblem:
         return (duration, *self._log_rate_statistics(duration))
 
     def _log_rate_statistics(self, duration):
-        log_rates = (self.log_observed - np.log(duration))[self.observation_indices]
+        log_rates = self.log_observed - np.log(duration)
+        if self._omit_root:
+            log_rates = log_rates[self.observation_indices]
         mean = float(self.qones @ log_rates / self.mean_precision)
         residual = log_rates - mean
-        qres = self.precision @ residual
+        qres = self.precision @ residual if self.rho else residual
         sse = float(residual @ qres)
         return mean, residual, qres, max(0.0, sse)
 
@@ -240,9 +244,11 @@ class DatingProblem:
             return float(1e12 * (1 + violation @ violation)), grad
         if self.likelihood is None:
             _, _, qres, sse = self._log_rate_statistics(duration)
-            gradient = self.observation_gradient_design @ (
-                -qres / duration[self.observation_indices]
-            )
+            if not derivatives:
+                return 0.5 * sse, None
+            if self._omit_root:
+                duration = duration[self.observation_indices]
+            gradient = self.observation_gradient_design @ (-qres / duration)
             # Profiling the normal mean and variance makes minimizing SSE
             # equivalent to maximizing the marginal log-rate likelihood.
             return 0.5 * sse, np.asarray(gradient)
@@ -286,12 +292,8 @@ class DatingProblem:
                 lower.extend([-30.0] * len(self.observed))
                 upper.extend([30.0] * len(self.observed))
                 extras += len(self.observed)
-        matrix = sparse.hstack(
-            [
-                self.free_constraints,
-                sparse.csr_matrix((len(self.constraint_lower), extras)),
-            ]
-        ).toarray()
+        matrix = np.zeros((len(self.constraint_lower), len(self.free) + extras))
+        matrix[:, : len(self.free)] = self.free_constraints.toarray()
         constraint = LinearConstraint(matrix, self.constraint_lower, np.inf)
         return Bounds(lower, upper), constraint
 
@@ -329,6 +331,44 @@ class DatingOptimizationError(ValueError):
         self.attempts = attempts
 
 
+@lru_cache(maxsize=32)
+def _single_age_vertex(direction, lower, upper, coefficients, limits):
+    """Reuse scalar LP endpoints for identical chronology constraints across refits.
+
+    A positive rescaling of the objective cannot change which endpoint is
+    selected. Keep HiGHS for the endpoint itself, including its treatment of
+    minimum-duration gaps close to feasibility tolerance.
+    """
+    result = linprog(
+        [direction],
+        A_ub=-np.asarray(coefficients)[:, None],
+        b_ub=-np.asarray(limits),
+        bounds=[(lower, upper)],
+        method="highs",
+    )
+    return float(result.x[0]) if result.success else None
+
+
+def _age_start_vertex(problem, bounds, direction):
+    lower, upper = bounds.lb[: len(direction)], bounds.ub[: len(direction)]
+    if len(direction) == 1 and direction[0] != 0:
+        return _single_age_vertex(
+            float(np.sign(direction[0])),
+            lower[0],
+            upper[0],
+            tuple(problem.free_constraints.toarray().ravel()),
+            tuple(problem.constraint_lower),
+        )
+    result = linprog(
+        direction,
+        A_ub=-problem.free_constraints,
+        b_ub=-problem.constraint_lower,
+        bounds=list(zip(lower, upper, strict=True)),
+        method="highs",
+    )
+    return result.x if result.success else None
+
+
 def solve_problem(
     problem, *, starts=3, maxiter=2000, seed=1, initial=None, initial_parameters=None
 ):
@@ -362,22 +402,12 @@ def solve_problem(
     for attempt in range(starts):
         start = x0.copy()
         if attempt and len(problem.free):
-            vertex = linprog(
-                rng.normal(size=len(problem.free)),
-                A_ub=-problem.free_constraints,
-                b_ub=-problem.constraint_lower,
-                bounds=list(
-                    zip(
-                        bounds.lb[: len(problem.free)],
-                        bounds.ub[: len(problem.free)],
-                        strict=True,
-                    )
-                ),
-                method="highs",
+            vertex = _age_start_vertex(
+                problem, bounds, rng.normal(size=len(problem.free))
             )
-            if vertex.success:
+            if vertex is not None:
                 start[: len(problem.free)] = (
-                    0.7 * x0[: len(problem.free)] + 0.3 * vertex.x
+                    0.7 * x0[: len(problem.free)] + 0.3 * vertex
                 )
         if (
             attempt

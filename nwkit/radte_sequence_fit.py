@@ -107,9 +107,9 @@ def fit_sequence_model(
             plus[j] += 1e-4
             minus[j] -= 1e-4
             assign(plus)
-            above = likelihood.value_gradient(branch_lengths)[0]
+            above = likelihood.negative_log_likelihood(branch_lengths)
             assign(minus)
-            below = likelihood.value_gradient(branch_lengths)[0]
+            below = likelihood.negative_log_likelihood(branch_lengths)
             gradient[count + j] = (above - below) / 2e-4
         assign(x[count:])
         return nll, gradient

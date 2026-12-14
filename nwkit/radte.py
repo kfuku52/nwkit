@@ -476,17 +476,11 @@ def dated_newick(c, fit, args=None):
     from nwkit.util import write_tree
 
     output = copy_tree_iteratively(c.gene)
-    by_id = dict(
-        zip(c.events.gene_clade_id, fit.ages[c.group_by_node] * c.scale, strict=True)
-    )
-    index = CladeIndex(output)
-    for node in output.traverse():
-        node.dist = (
-            0.0
-            if node is output
-            else by_id[index.clade_id_for_node(node.up)]
-            - by_id[index.clade_id_for_node(node)]
-        )
+    # The copy preserves child order. Match source nodes to their copies
+    # directly instead of recomputing all descendant clade hashes.
+    ages = dict(zip(c.nodes, fit.ages[c.group_by_node] * c.scale, strict=True))
+    for source, node in zip(c.gene.traverse(), output.traverse(), strict=True):
+        node.dist = 0.0 if source is c.gene else ages[source.up] - ages[source]
     # ETE's default six significant figures can destroy equality of shared
     # ages along paths. Preserve all double precision in time branch lengths.
     parser = {
@@ -553,44 +547,26 @@ def result_tables(c, fit, *, bound_policy="hard"):
     nodes["within_original_bounds"] = (
         nodes.estimated_age >= nodes.age_min - c.scale * 1e-8
     ) & (nodes.estimated_age <= nodes.age_max + c.scale * 1e-8)
-    rows = []
-    for group, members in nodes[nodes.event_type == "speciation"].groupby(
-        "shared_age_id", sort=True
-    ):
-        ages = members.estimated_age.to_numpy()
-        rows.append(
-            dict(
-                shared_age_id=group,
-                species_name=members.species_name.iloc[0],
-                member_count=len(members),
-                estimated_age=ages[0],
-                max_member_age_difference=float(np.ptp(ages)),
-                interval_lower=members.interval_lower.iloc[0],
-                interval_upper=members.interval_upper.iloc[0],
-                interval_status=fit.interval_status,
-            )
-        )
-    groups = pd.DataFrame(
-        rows,
-        columns=[
-            "shared_age_id",
-            "species_name",
-            "member_count",
-            "estimated_age",
-            "max_member_age_difference",
-            "interval_lower",
-            "interval_upper",
-            "interval_status",
-        ],
-    )
+    speciation = nodes[nodes.event_type == "speciation"]
+    grouped = speciation.groupby("shared_age_id", sort=True)
+    fields = [
+        "species_name",
+        "estimated_age",
+        "interval_lower",
+        "interval_upper",
+        "interval_status",
+    ]
+    groups = grouped[fields].first()
+    groups.insert(1, "member_count", grouped.size())
+    ages = grouped["estimated_age"]
+    groups.insert(3, "max_member_age_difference", ages.max() - ages.min())
+    groups = groups.reset_index()
     species = c.species_table.copy()
     group_ids = {key: i for i, key in enumerate(c.groups)}
-    species["estimated_age"] = [
-        fit.ages[group_ids["S:" + sid]] * c.scale for sid in species.species_event_id
-    ]
     species_indices = np.array(
         [group_ids["S:" + sid] for sid in species.species_event_id]
     )
+    species["estimated_age"] = fit.ages[species_indices] * c.scale
     species["interval_lower"] = (
         np.nan
         if fit.interval_lower is None
@@ -602,7 +578,7 @@ def result_tables(c, fit, *, bound_policy="hard"):
         else fit.interval_upper[species_indices] * c.scale
     )
     species["interval_status"] = fit.interval_status
-    represented = set(nodes.loc[nodes.event_type == "speciation", "shared_age_id"])
+    represented = set(groups["shared_age_id"])
     species["estimation_status"] = [
         "represented-gene-event" if "S:" + sid in represented else "calibration-only"
         for sid in species.species_event_id

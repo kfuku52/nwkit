@@ -8,6 +8,41 @@ import math
 import numpy as np
 
 
+def scale_site_partials(double[:, ::1] values, double[::1] maxima):
+    """Scale each site in place, keeping its maximum for the pruning log scale."""
+    cdef Py_ssize_t i, j
+    cdef double norm
+    with nogil:
+        for i in range(values.shape[0]):
+            norm = values[i, 0]
+            for j in range(1, values.shape[1]):
+                norm = max(norm, values[i, j])
+            if norm <= 0.0:
+                raise ValueError(
+                    "Sequence likelihood underflow: incompatible zero-length branches."
+                )
+            maxima[i] = norm
+            for j in range(values.shape[1]):
+                values[i, j] /= norm
+
+
+def dna_branch_gradient(
+    const double[:, ::1] context, const double[:, ::1] message,
+    const double[:, ::1] derivative, double[::1] gradient,
+):
+    """Fuse the two four-state contractions without temporary site matrices."""
+    cdef Py_ssize_t i, j
+    cdef double numerator, denominator, weight
+    with nogil:
+        for i in range(context.shape[0]):
+            numerator = denominator = 0.0
+            for j in range(4):
+                weight = context[i, j]
+                numerator += weight * derivative[i, j]
+                denominator += weight * message[i, j]
+            gradient[i] = numerator / denominator
+
+
 def contrast_parameters(
     const Py_ssize_t[:, ::1] children, double[::1] variances,
 ):

@@ -79,7 +79,8 @@ def test_pruning_gradient_matches_finite_difference(tmp_path, model):
     alignment = write_alignment(tmp_path, sequences)
     likelihood = SequenceLikelihood(c, alignment, model=model)
     lengths = np.array([n.dist for n in c.edges])
-    _, gradient = likelihood.value_gradient(lengths)
+    value, gradient = likelihood.value_gradient(lengths)
+    assert likelihood.negative_log_likelihood(lengths) == value
     numeric = approx_fprime(lengths, lambda x: likelihood.value_gradient(x)[0], 1e-7)
     np.testing.assert_allclose(gradient, numeric, atol=5e-5, rtol=5e-5)
     # Direct matrix exponential is an independent check of the eigen routine.
@@ -337,3 +338,31 @@ def test_extremely_short_branches_have_finite_likelihood(tmp_path):
     likelihood = SequenceLikelihood(c, alignment, model="jc69", gamma_categories=1)
     value, gradient = likelihood.value_gradient(np.full(len(c.edges), 1e-20))
     assert np.isfinite(value) and np.isfinite(gradient).all()
+
+
+def test_substitution_trials_preserve_scores_after_gamma_updates(tmp_path):
+    c = small_chronology()
+    alignment = write_alignment(tmp_path, simulated_alignment(c, sites=550))
+    likelihood = SequenceLikelihood(c, alignment, model="hky")
+    lengths = np.geomspace(1e-15, 2.0, len(c.edges))
+    for shape, categories, kappa in [
+        (0.8, 1, 1.2),
+        (0.8, 4, 1.2),
+        (0.8, 4, 2.1),
+        (1.5, 4, 2.1),
+    ]:
+        likelihood.gamma_shape = shape
+        likelihood.gamma_categories = categories
+        likelihood.kappa = kappa
+        likelihood.update_parameters()
+        reference = SequenceLikelihood(
+            c,
+            alignment,
+            model="hky",
+            gamma_shape=shape,
+            gamma_categories=categories,
+            kappa=kappa,
+        )
+        value, gradient = reference.value_gradient(lengths)
+        assert likelihood.negative_log_likelihood(lengths) == value
+        np.testing.assert_array_equal(likelihood.value_gradient(lengths)[1], gradient)

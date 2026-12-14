@@ -567,6 +567,22 @@ def _yes_no(value):
     return "yes" if value else "no"
 
 
+def _event_record(
+    node, mapped_species_node, event_source, event_type, gene_clades, species_clades
+):
+    """Clade placements and event labels needed by both dating and full exports."""
+    return {
+        "gene_clade_id": gene_clades.clade_id_for_node(node),
+        "parent_gene_clade_id": _parent_clade_id(node, gene_clades),
+        "species_event_id": _optional_clade_id(mapped_species_node, species_clades),
+        "event_type": event_type,
+        "event_source": event_source,
+        "collapsed_event_boundary": _yes_no(
+            property_is_true(node.props.get(COLLAPSED_EVENT_BOUNDARY_PROP, "N"))
+        ),
+    }
+
+
 def _reconciliation_row(
     node,
     tree_id,
@@ -597,27 +613,27 @@ def _reconciliation_row(
         else species_clades.mask_by_node[mapped_species_node]
     )
     row = {
+        **_event_record(
+            node,
+            mapped_species_node,
+            event_source,
+            event_type,
+            gene_clades,
+            species_clades,
+        ),
         "tree_id": tree_id,
         "gene_branch_id": gene_branch_ids[node],
-        "gene_clade_id": gene_clades.clade_id_for_node(node),
         "parent_gene_branch_id": _parent_branch_id(node, gene_branch_ids),
-        "parent_gene_clade_id": _parent_clade_id(node, gene_clades),
         "node_class": get_node_class(node),
         "gene_name": _node_name(node),
         "lineage_id": gene_branch_ids[lineage_root],
         "lineage_clade_id": gene_clades.clade_id_for_node(lineage_root),
-        "event_type": event_type,
-        "event_source": event_source,
         "event_status": event_status,
-        "collapsed_event_boundary": _yes_no(
-            property_is_true(node.props.get(COLLAPSED_EVENT_BOUNDARY_PROP, "N"))
-        ),
         "transfer_source_species": transfer_source,
         "transfer_destination_species": transfer_destination,
         "species_branch_id": _optional_node_value(
             mapped_species_node, species_branch_ids.get(mapped_species_node)
         ),
-        "species_event_id": _optional_clade_id(mapped_species_node, species_clades),
         "species_node_class": _optional_node_class(mapped_species_node),
         "species_name": _node_name(mapped_species_node),
         "mapping_status": mapping_status,
@@ -670,6 +686,8 @@ def _iter_reconciliation_rows(
     species_label_by_gene_leaf,
     event_source,
     tree_id,
+    *,
+    events_only=False,
 ):
     _validate_rooted_binary_tree(gene_tree, "--infile")
     _validate_rooted_binary_tree(species_tree, "--species-tree")
@@ -678,12 +696,8 @@ def _iter_reconciliation_rows(
     species_label_by_gene_leaf = _normalized_species_mapping(
         gene_tree, species_label_by_gene_leaf
     )
-    gene_branch_ids = assign_branch_ids(gene_tree)
-    species_branch_ids = assign_branch_ids(species_tree)
     gene_clades = CladeIndex(gene_tree)
     species_clades = CladeIndex(species_tree)
-    # The same species masks occur in event, descendant and coverage fields.
-    species_csv = cache(species_clades.csv_for_mask)
     species_lca = LcaIndex(species_tree)
     species_leaf_by_name = {str(leaf.name): leaf for leaf in species_tree.leaves()}
     species_nodes_by_name, ambiguous_species_names = _named_species_nodes(species_tree)
@@ -714,6 +728,21 @@ def _iter_reconciliation_rows(
         species_nodes_by_name,
         ambiguous_species_names,
     )
+    if events_only:
+        for node in gene_tree.traverse():
+            yield _event_record(
+                node,
+                species_node_by_gene_node[node],
+                event_source,
+                event_type_by_node[node],
+                gene_clades,
+                species_clades,
+            )
+        return
+    gene_branch_ids = assign_branch_ids(gene_tree)
+    species_branch_ids = assign_branch_ids(species_tree)
+    # The same species masks occur in event, descendant and coverage fields.
+    species_csv = cache(species_clades.csv_for_mask)
     lineage_root_by_node = _lineage_roots(gene_tree, event_type_by_node)
     species_depths = {
         node: species_lca.depth[index]
