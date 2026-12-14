@@ -6,14 +6,17 @@ from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from fractions import Fraction
-from itertools import combinations, pairwise
+from itertools import pairwise
 from typing import Any
 
+import numpy as np
 import requests
 from ete4 import Tree
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from nwkit._kernels import mad_exact_pair_sums, mad_pair_sums
+from nwkit.clade_index import names_from_mask
 from nwkit.clade_mapping import (
     canonical_split,
     find_root_split_candidates,
@@ -1093,80 +1096,42 @@ def _mad_subtree_masks(tree, tips, all_tips):
 def _mad_tree_index(all_nodes, node_index_by_id, use_float_arithmetic):
     node_count = len(all_nodes)
     parent_indices = [0] * node_count
-    zero = 0.0 if use_float_arithmetic else Fraction(0)
-    root_distances_by_index = [zero] * node_count
-    for node in all_nodes:
-        node_index = node_index_by_id[id(node)]
+    edge_lengths = [0.0 if node.is_root else float(node.dist) for node in all_nodes]
+    depth_denominator = 1
+    if not use_float_arithmetic:
+        # All branch lengths are binary floats. With a common power-of-two
+        # denominator, path sums and edge objectives need only integer arithmetic.
+        ratios = [length.as_integer_ratio() for length in edge_lengths]
+        depth_denominator = max(den for _, den in ratios)
+        edge_lengths = [num * (depth_denominator // den) for num, den in ratios]
+    root_distances_by_index = [0] * node_count
+    for node_index, node in enumerate(all_nodes):
         if node.is_root:
-            parent_indices[node_index] = node_index
             continue
         parent_index = node_index_by_id[id(node.up)]
         parent_indices[node_index] = parent_index
-        float_edge_length = float(node.dist)
-        edge_length: float | Fraction = float_edge_length
-        if not use_float_arithmetic:
-            edge_length = Fraction.from_float(float_edge_length)
         root_distances_by_index[node_index] = (
-            root_distances_by_index[parent_index] + edge_length
+            root_distances_by_index[parent_index] + edge_lengths[node_index]
         )
-    parent_minima = [parent_indices]
-    half_span = 1
-    while 2 * half_span <= node_count:
-        previous = parent_minima[-1]
-        parent_minima.append(
-            [
-                min(previous[start], previous[start + half_span])
-                for start in range(len(previous) - half_span)
-            ]
+    # Store the preorder range-minimum table in one contiguous buffer.
+    parent_minima = np.empty((node_count.bit_length(), node_count), dtype=np.intp)
+    parent_minima[0] = parent_indices
+    for level in range(1, len(parent_minima)):
+        half_span = 1 << (level - 1)
+        width = node_count - 2 * half_span + 1
+        previous = parent_minima[level - 1]
+        np.minimum(
+            previous[:width],
+            previous[half_span : half_span + width],
+            out=parent_minima[level, :width],
         )
-        half_span *= 2
     return {
         "parent_indices": parent_indices,
         "root_distances": root_distances_by_index,
         "parent_minima": parent_minima,
-        "zero": zero,
+        "edge_lengths": edge_lengths,
+        "depth_denominator": depth_denominator,
     }
-
-
-def _mad_lowest_common_ancestor_index(first_index, second_index, tree_index):
-    if first_index == second_index:
-        return first_index
-    if first_index > second_index:
-        first_index, second_index = second_index, first_index
-    # In preorder the interval (first, second] is inside the LCA's subtree
-    # and contains one of its immediate children. Its least parent index is
-    # therefore the LCA. Two overlapping blocks cover the queried interval.
-    level = (second_index - first_index).bit_length() - 1
-    minima = tree_index["parent_minima"][level]
-    left = minima[first_index + 1]
-    right = minima[second_index - (1 << level) + 1]
-    return left if left < right else right
-
-
-def _iter_mad_pair_records(
-    tips, node_index_by_id, tree_index, depths, depth_denominator
-):
-    effective_node_indices = [node_index_by_id[id(tip)] for tip in tips]
-    for first_index, second_index in combinations(range(len(tips)), 2):
-        first_node_index = effective_node_indices[first_index]
-        second_node_index = effective_node_indices[second_index]
-        ancestor_index = _mad_lowest_common_ancestor_index(
-            first_node_index, second_node_index, tree_index
-        )
-        pair_distance = (
-            depths[first_node_index]
-            + depths[second_node_index]
-            - (2 * depths[ancestor_index])
-        )
-        if pair_distance <= 0:
-            raise ValueError("MAD rooting requires at least 3 effective leaves.")
-        yield (
-            first_node_index,
-            second_node_index,
-            ancestor_index,
-            pair_distance,
-            pair_distance / depth_denominator,
-        )
 
 
 def _mad_pair_distance_extrema(tree, tips, node_index_by_id, root_distances):
@@ -1197,8 +1162,8 @@ def _mad_pair_distance_extrema(tree, tips, node_index_by_id, root_distances):
             farthest = high + child_high - 2 * depth
             if nearest <= 0:
                 raise ValueError("MAD rooting requires at least 3 effective leaves.")
-            minimum_pair_distance = min(minimum_pair_distance, float(nearest))
-            maximum_pair_distance = max(maximum_pair_distance, float(farthest))
+            minimum_pair_distance = min(minimum_pair_distance, nearest)
+            maximum_pair_distance = max(maximum_pair_distance, farthest)
             depth_bounds = min(low, child_low), max(high, child_high)
         if depth_bounds is not None:
             pending[node] = depth_bounds
@@ -1212,25 +1177,27 @@ def _mad_objective_data(
     minimum_pair_distance, maximum_pair_distance = _mad_pair_distance_extrema(
         tree, tips, node_index_by_id, root_distances
     )
+    depth_denominator = tree_index["depth_denominator"]
+    minimum_pair_distance /= depth_denominator
+    maximum_pair_distance /= depth_denominator
     weight_distance_scale = math.sqrt(minimum_pair_distance) * math.sqrt(
         maximum_pair_distance
     )
-    weight_scale_number = (
-        weight_distance_scale
-        if use_float_arithmetic
-        else Fraction.from_float(weight_distance_scale)
-    )
-    depth_denominator = 1
-    depths = root_distances
-    weight_shift = None
-    if not use_float_arithmetic:
-        # All exact depths are sums of binary floats, so every denominator
-        # divides the largest one. Use a shared unit for integer pair depths.
-        depth_denominator = max(depth.denominator for depth in root_distances)
-        depths = [
-            depth.numerator * (depth_denominator // depth.denominator)
-            for depth in root_distances
-        ]
+    node_count = len(all_nodes)
+    pair_count = len(tips) * (len(tips) - 1) // 2
+    tip_indices = np.array([node_index_by_id[id(tip)] for tip in tips], dtype=np.intp)
+    levels = bytes([0] + [i.bit_length() - 1 for i in range(1, node_count)])
+    minima = tree_index["parent_minima"]
+    if use_float_arithmetic:
+        cut_weights, numerator_constants, root_objective = mad_pair_sums(
+            tip_indices,
+            minima,
+            levels,
+            np.asarray(root_distances),
+            weight_distance_scale,
+        )
+        normalizer: float | Fraction = pair_count * weight_distance_scale**2
+    else:
         # The smallest ratio's binary exponent bounds every denominator.
         # Squaring doubles the exponent of their common denominator.
         smallest_ratio = weight_distance_scale / maximum_pair_distance
@@ -1240,61 +1207,21 @@ def _mad_objective_data(
             weight_shift = 2 * max(0, significand_bits - exponent)
         else:
             weight_shift = 2 * (significand_bits - sys.float_info.min_exp)
-    node_count = len(all_nodes)
-    zero = tree_index["zero"]
-    if weight_shift is not None:
-        zero = 0
-    cut_weights = [zero] * node_count
-    numerator_constants = [zero] * node_count
-    numerator_depths = [zero] * node_count
-    root_objective = zero
-    for (
-        first,
-        second,
-        ancestor,
-        pair_distance_number,
-        pair_distance,
-    ) in _iter_mad_pair_records(
-        tips, node_index_by_id, tree_index, depths, depth_denominator
-    ):
-        weight_ratio = weight_distance_scale / pair_distance
-        if weight_shift is None:
-            weight = weight_ratio * weight_ratio
-        else:
-            numerator, denominator = weight_ratio.as_integer_ratio()
-            shift = weight_shift - 2 * (denominator.bit_length() - 1)
-            weight = (numerator * numerator) << shift
-        cut_weights[first] += weight
-        cut_weights[second] += weight
-        cut_weights[ancestor] -= 2 * weight
-        first_constant = weight * (pair_distance_number - 2 * depths[first])
-        second_constant = weight * (pair_distance_number - 2 * depths[second])
-        numerator_constants[first] += first_constant
-        numerator_constants[second] += second_constant
-        numerator_constants[ancestor] -= first_constant + second_constant
-        depth_coefficient = 2 * weight
-        numerator_depths[first] += depth_coefficient
-        numerator_depths[second] += depth_coefficient
-        numerator_depths[ancestor] -= 2 * depth_coefficient
-        root_difference = depths[first] - depths[second]
-        root_objective += weight * root_difference * root_difference
-
-    if weight_shift is not None:
-        # Convert only the accumulated totals back to rational values before
-        # evaluating the objective along the tree.
-        weight_denominator = 1 << weight_shift
-        constant_denominator = weight_denominator * depth_denominator
-        root_objective = Fraction(
-            root_objective, constant_denominator * depth_denominator
+        cut_weights, numerator_constants, root_objective = mad_exact_pair_sums(
+            tip_indices,
+            minima,
+            levels,
+            root_distances,
+            weight_distance_scale,
+            depth_denominator,
+            weight_shift,
         )
-        cut_weights = [Fraction(value, weight_denominator) for value in cut_weights]
-        numerator_constants = [
-            Fraction(value, constant_denominator) for value in numerator_constants
-        ]
-        numerator_depths = [
-            Fraction(value, weight_denominator) for value in numerator_depths
-        ]
-        zero = tree_index["zero"]
+        # Objective units are weight units times squared depth units.
+        normalizer = (
+            pair_count
+            * (1 << weight_shift)
+            * (Fraction.from_float(weight_distance_scale) * depth_denominator) ** 2
+        )
 
     parent_indices = tree_index["parent_indices"]
     for node in tree.traverse(strategy="postorder"):
@@ -1304,22 +1231,19 @@ def _mad_objective_data(
         parent_index = parent_indices[node_index]
         cut_weights[parent_index] += cut_weights[node_index]
         numerator_constants[parent_index] += numerator_constants[node_index]
-        numerator_depths[parent_index] += numerator_depths[node_index]
 
-    objectives_by_index = [zero] * node_count
+    objectives_by_index = [0] * node_count
     objectives_by_index[node_index_by_id[id(tree)]] = root_objective
-    numerators_by_index = [zero] * node_count
+    numerators_by_index = [0] * node_count
     for node in tree.traverse(strategy="preorder"):
         if node.is_root:
             continue
         node_index = node_index_by_id[id(node)]
         parent_index = parent_indices[node_index]
-        float_edge_length = float(node.dist)
-        edge_length: float | Fraction = float_edge_length
-        if not use_float_arithmetic:
-            edge_length = Fraction.from_float(float_edge_length)
+        edge_length = tree_index["edge_lengths"][node_index]
+        # Every depth coefficient is exactly twice its cut weight.
         numerator = numerator_constants[node_index] + (
-            numerator_depths[node_index] * root_distances[node_index]
+            2 * cut_weights[node_index] * root_distances[node_index]
         )
         numerators_by_index[node_index] = numerator
         objectives_by_index[node_index] = (
@@ -1331,28 +1255,8 @@ def _mad_objective_data(
         "cut_weights": cut_weights,
         "numerators": numerators_by_index,
         "objectives": objectives_by_index,
-        "weight_scale": weight_scale_number,
+        "normalizer": normalizer,
     }
-
-
-def _mad_candidate_key(node, all_subtree_masks, all_tips_by_name):
-    side_name_mask = all_subtree_masks[node]
-    all_leaf_mask = (1 << len(all_tips_by_name)) - 1
-    other_name_mask = all_leaf_mask ^ side_name_mask
-    side_indices = tuple(
-        index for index in range(len(all_tips_by_name)) if side_name_mask & (1 << index)
-    )
-    other_indices = tuple(
-        index
-        for index in range(len(all_tips_by_name))
-        if other_name_mask & (1 << index)
-    )
-    key = (
-        (side_indices, other_indices)
-        if (len(side_indices), side_indices) <= (len(other_indices), other_indices)
-        else (other_indices, side_indices)
-    )
-    return key, side_indices
 
 
 def _select_mad_candidates(
@@ -1368,84 +1272,89 @@ def _select_mad_candidates(
     return_all_ties,
 ):
     candidate_records = []
-    best_candidate = None
+    best_record = None
+    best_key = None
     evaluated_edges = 0
-    pair_count = len(tips) * (len(tips) - 1) // 2
-    zero = tree_index["zero"]
+    normalizer = objective_data["normalizer"]
     all_effective_mask = (1 << len(tips)) - 1
+
+    names = tuple(str(tip.name) for tip in all_tips_by_name)
+    all_mask = (1 << len(names)) - 1
+
+    def candidate_key(record):
+        # A split's first canonical side determines its complement. When
+        # sizes tie the first side contains the lexicographically first tip.
+        mask = all_subtree_masks[record[1]]
+        twice_size = 2 * mask.bit_count()
+        if twice_size > len(names) or (twice_size == len(names) and not mask & 1):
+            mask ^= all_mask
+        return names_from_mask(mask, names)
 
     def completed_candidate(record):
         score, node, root_distance, edge_length = record
-        candidate_key, side_indices = _mad_candidate_key(
-            node,
-            all_subtree_masks,
-            all_tips_by_name,
-        )
         return {
             "score": score,
             "node": node,
             "root_distance": root_distance,
             "edge_length": edge_length,
-            "side_names": frozenset(
-                str(all_tips_by_name[index].name) for index in side_indices
-            ),
-            "key": candidate_key,
+            "side_names": frozenset(names_from_mask(all_subtree_masks[node], names)),
         }
 
     for node in tree.traverse():
         if node.is_root:
             continue
-        float_edge_length = float(node.dist)
-        edge_length: float | Fraction = float_edge_length
-        if not use_float_arithmetic:
-            edge_length = Fraction.from_float(float_edge_length)
+        node_index = node_index_by_id[id(node)]
+        edge_length = tree_index["edge_lengths"][node_index]
         side_mask = effective_subtree_masks[node]
         if edge_length == 0 or side_mask in (0, all_effective_mask):
             continue
-        node_index = node_index_by_id[id(node)]
         cut_weight = objective_data["cut_weights"][node_index]
         numerator = objective_data["numerators"][node_index]
         denominator = 2 * cut_weight
-        root_distance = zero if denominator == 0 else numerator / denominator
-        root_distance = min(max(root_distance, zero), edge_length)
-        objective = (
-            objective_data["objectives"][node_index]
-            - 4 * root_distance * numerator
-            + 4 * root_distance * root_distance * cut_weight
-        )
-        normalized = objective / (pair_count * objective_data["weight_scale"] ** 2)
-        score = math.sqrt(max(0.0, float(normalized)))
-        record = (
-            score,
-            node,
-            float(root_distance),
-            float(edge_length),
-        )
+        objective = objective_data["objectives"][node_index]
+        if use_float_arithmetic:
+            root_distance = 0.0 if denominator == 0 else numerator / denominator
+            root_distance = min(max(root_distance, 0.0), edge_length)
+            objective = (
+                objective
+                - 4 * root_distance * numerator
+                + 4 * root_distance * root_distance * cut_weight
+            )
+        else:
+            # At either endpoint the objective is already known. At the
+            # interior minimum of Q - 4Nx + 4Wx² it is Q - N²/W.
+            if denominator == 0 or numerator <= 0:
+                root_distance = 0.0
+            elif numerator >= denominator * edge_length:
+                root_distance = float(node.dist)
+                parent_index = tree_index["parent_indices"][node_index]
+                objective = objective_data["objectives"][parent_index]
+            else:
+                root_distance = numerator / (
+                    denominator * tree_index["depth_denominator"]
+                )
+                objective = Fraction(objective * cut_weight - numerator**2, cut_weight)
+        score = math.sqrt(max(0.0, float(objective / normalizer)))
+        record = (score, node, root_distance, float(node.dist))
         evaluated_edges += 1
         if return_all_ties:
             candidate_records.append(record)
             continue
-        is_tied = best_candidate is not None and math.isclose(
-            score,
-            best_candidate["score"],
-            rel_tol=10**-12,
-            abs_tol=10**-15,
-        )
-        is_improvement = best_candidate is None or (
-            score < best_candidate["score"] and not is_tied
-        )
-        if not is_improvement and not is_tied:
-            continue
-        completed = completed_candidate(record)
-        if is_improvement:
-            best_candidate = completed
-        elif best_candidate is not None and completed["key"] < best_candidate["key"]:
-            best_candidate = completed
+        if best_record is not None and math.isclose(
+            score, best_record[0], rel_tol=10**-12, abs_tol=10**-15
+        ):
+            if best_key is None:
+                best_key = candidate_key(best_record)
+            key = candidate_key(record)
+            if key < best_key:
+                best_record, best_key = record, key
+        elif best_record is None or score < best_record[0]:
+            best_record, best_key = record, None
 
     if not return_all_ties:
-        if best_candidate is None:
+        if best_record is None:
             raise ValueError("MAD rooting could not identify a candidate root edge.")
-        return [best_candidate], evaluated_edges
+        return [completed_candidate(best_record)], evaluated_edges
     if not candidate_records:
         raise ValueError("MAD rooting could not identify a candidate root edge.")
     minimum_score = min(record[0] for record in candidate_records)
@@ -1460,9 +1369,8 @@ def _select_mad_candidates(
             abs_tol=10**-15,
         )
     )
-    tied = [completed_candidate(record) for record in tied_records]
-    tied.sort(key=lambda candidate: candidate["key"])
-    return tied, evaluated_edges
+    ordered = sorted(tied_records, key=candidate_key)
+    return [completed_candidate(record) for record in ordered], evaluated_edges
 
 
 def _finish_mad_rooting(tree, best, branch_length_scale, annotation_backup):
@@ -1488,12 +1396,9 @@ def _finish_mad_rooting(tree, best, branch_length_scale, annotation_backup):
     return tree
 
 
-def _mad_evaluation_candidate(candidate, all_tips_by_name, branch_length_scale):
-    first_side_indices, second_side_indices = candidate["key"]
-    split = (
-        frozenset(str(all_tips_by_name[index].name) for index in first_side_indices),
-        frozenset(str(all_tips_by_name[index].name) for index in second_side_indices),
-    )
+def _mad_evaluation_candidate(candidate, all_names, branch_length_scale):
+    side = candidate["side_names"]
+    split = canonical_split(side, all_names - side)
     edge_length = float(candidate["edge_length"])
     root_distance = float(candidate["root_distance"])
     if candidate["side_names"] == split[0]:
@@ -1552,6 +1457,7 @@ def mad_rooting(tree, _return_evaluation=False):
     )
     if not _return_evaluation:
         return rooted
+    all_names = frozenset(str(tip.name) for tip in all_tips_by_name)
     evaluation = RootingEvaluation(
         method="mad",
         selection_basis="optimized",
@@ -1560,7 +1466,7 @@ def mad_rooting(tree, _return_evaluation=False):
         candidates=tuple(
             _mad_evaluation_candidate(
                 candidate,
-                all_tips_by_name,
+                all_names,
                 prepared["branch_length_scale"],
             )
             for candidate in best_candidates

@@ -11,8 +11,18 @@ python -m pip install -U pip
 python -m pip install -c constraints-dev.txt -e '.[dev,image]'
 ```
 
-The image extra needs a native Cairo installation; see the installation notes
-in the [README](README.md). Runtime dependency ranges are intentionally separate
+Install a C compiler and Python development headers before the editable build.
+Pip installs Cython >=3.1 in its isolated build environment. Rerun
+`python -m pip install --no-deps -e .` after editing `nwkit/_kernels.pyx`,
+changing compiler options or switching Python versions. The extension must
+match the interpreter running the checkout. A regular wheel installation can
+be tested from outside the checkout to avoid importing the source directory.
+
+The `test` and `dev` extras include Matplotlib and Pillow. The `image` extra
+adds CairoSVG and needs native Cairo. See the [installation notes](README.md#optional-graphics).
+To check the base install, install the wheel in a fresh environment and run
+the [quick start](docs/guides/QUICK_START.md) outside the checkout before
+installing any extras. Runtime dependency ranges are intentionally separate
 from `constraints-dev.txt`; do not add upper bounds without a demonstrated
 incompatibility.
 
@@ -22,6 +32,7 @@ Before reusing an environment, run its Python and check imports, not just
 ```sh
 python -c 'import sys; assert sys.version_info >= (3, 10); print(sys.version)'
 python -m pip check
+python -c 'import nwkit._kernels; print(nwkit._kernels.__file__)'
 python -c 'from ete4 import Tree; import numpy, scipy.linalg, scipy.sparse.linalg, pandas, matplotlib, PIL; assert len(list(Tree("(A:1,B:1);", parser=1).leaves())) == 2'
 python -m nwkit --version
 ```
@@ -336,6 +347,26 @@ option meanings when changing these boundaries.
 
 ## Measure actual behavior before and after
 
+For the Cython paths, follow the [kernel and PGLS comparison](docs/validation/CYTHON_KERNELS.md).
+It includes serial and threaded runs and checks the returned arrays byte for
+byte. For any benchmark that imports a checkout at 0.48.0 or later, build its
+extension in place first using the editable installation above.
+
+Use the model suite for patristic distances, Gaussian processes, Mk fitting,
+native SHIFT, WGD count transitions and RADTE. Build both extensions with the
+same Python and compiler, and use one BLAS thread as in the kernel comparison.
+The suite checks output digests after a warmup and each of seven timed runs.
+The optional `--peak` reports the median of three separate `tracemalloc` peaks
+in MiB. These exclude untracked native allocations and thread stacks.
+
+```sh
+work=$(mktemp -d)
+python tools/benchmark_kernels.py --models --peak --checkout /path/to/old/source \
+    --output "$work/before.json"
+python tools/benchmark_kernels.py --models --peak --baseline "$work/before.json" \
+    --output "$work/after.json"
+```
+
 The benchmark runner imports the selected checkout in a fresh process for each
 repetition and uses one BLAS/OpenMP thread. `--baseline` can point at an archived
 source tree; it does not need an installed baseline package or a Git checkout.
@@ -344,11 +375,20 @@ source tree; it does not need an installed baseline package or a Git checkout.
 python tools/benchmark.py --case version --baseline /path/to/old/source
 python tools/benchmark.py --case help --baseline /path/to/old/source
 python tools/benchmark.py --case regress-help --baseline /path/to/old/source
+python tools/benchmark.py --case root-mad --tips 1024 --repeat 6 --baseline /path/to/old/source
+python tools/benchmark.py --case root-mad-short --tips 1024 --repeat 6 --baseline /path/to/old/source
+python tools/benchmark.py --case subtree --tips 128 --repeat 6 --baseline /path/to/old/source
+python tools/benchmark.py --case reconcile --tips 1024 --repeat 6 --baseline /path/to/old/source
 python tools/benchmark.py --case gaussian --tips 512 --repeat 3 --baseline /path/to/old/source
 python tools/benchmark.py --case asr-mixture --tips 128 --repeat 3 --baseline /path/to/old/source
 python tools/benchmark.py --case asr-threshold --tips 64 --repeat 3 --baseline /path/to/old/source
 python tools/benchmark.py --case glmm-poisson --tips 512 --repeat 3 --baseline /path/to/old/source
 ```
+
+The gene-tree cases use a shuffled, balanced family with up to 128 species.
+`root-mad-short` sets one terminal length to 1e-8 to exercise exact arithmetic.
+Compare the median after discarding the first run per checkout. The runner checks
+the full tree or TSV output digest on every run.
 
 JSON output includes wall time, process peak RSS, and comparable outputs. CLI
 time includes command-module imports and parsing; Gaussian time covers fitting

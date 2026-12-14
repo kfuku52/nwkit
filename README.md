@@ -21,6 +21,10 @@ Packaged releases of NWKIT are available from [Bioconda](https://anaconda.org/bi
 conda install bioconda::nwkit
 ```
 
+The `nwkit` package includes drawing support. Once Bioconda publishes the
+split recipe, use `conda install bioconda::nwkit-core` in a fresh environment
+for analysis without graphics. Both packages provide the same `nwkit` command.
+
 #### Verify the installation by displaying the available options
 
 ```
@@ -33,7 +37,9 @@ trait processing in your environment.
 
 #### (For advanced users) Install the development version from GitHub
 
-Use a fresh environment with Python 3.10 or newer and Git on `PATH`:
+Use a fresh environment with Python 3.10 or newer, Git and a C compiler.
+Starting with 0.48.0, pip installs Cython in the isolated build environment.
+Prebuilt wheels and conda packages include the compiled extension.
 
 ```sh
 python -m venv nwkit-env
@@ -44,27 +50,42 @@ nwkit --version
 
 This installs the current default branch, which can differ from a tagged or
 Bioconda release. To install the checkout whose documentation you are reading,
-run `python -m pip install .` from its repository root instead.
+run `python -m pip install -e .` from its repository root.
+
+Large Brownian covariance matrices use up to four threads by default.
+Set `NWKIT_COVARIANCE_THREADS=1` to use one thread for this step. See the
+[measurements and workload limits](docs/validation/CYTHON_KERNELS.md).
 
 On Windows, activate with `nwkit-env\Scripts\Activate.ps1` in PowerShell.
 If pip builds ETE4 4.4.0 from source on Windows, it needs the
 [source-path workaround used by CI](DEVELOPMENT.md#ci-coverage).
 
+#### Optional graphics
+
+The base pip install supports analysis and TSV/Newick output without graphics.
+Install the `plot` extra for `draw`, `rootcompare`, `radte-compare`,
+`--figure-out`, or `--map-figure-out`. It includes Matplotlib and Pillow.
+Raster validation and processing in `nwkit image` need only Pillow.
+
+```sh
+python -m pip install "nwkit[plot] @ git+https://github.com/kfuku52/nwkit.git"
+# From a checkout
+python -m pip install -e ".[plot]"
+```
+
 #### Optional SVG rasterization support
 
-Raster-image validation and processing use Pillow, which is installed with
-NWKIT. The optional CairoSVG integration also needs the native Cairo library.
-Install that library first (for example, `brew install cairo libffi` on macOS
-or `sudo apt-get install libcairo2 libffi-dev` on Debian/Ubuntu), then install
-NWKIT and its image extra from GitHub:
+The `image` extra includes `plot` and CairoSVG. Install native Cairo first
+(for example, `brew install cairo libffi` on macOS or
+`sudo apt-get install libcairo2 libffi-dev` on Debian/Ubuntu).
 
-```
-pip install "nwkit[image] @ git+https://github.com/kfuku52/nwkit.git"
+```sh
+python -m pip install "nwkit[image] @ git+https://github.com/kfuku52/nwkit.git"
 ```
 
-From an existing source checkout, use `pip install -e ".[image]"`. If NWKIT
-was installed from Bioconda, install the native Cairo library and then run
-`pip install CairoSVG` in the same environment. These steps enable SVG
+From an existing source checkout, use `pip install -e ".[image]"`. For the
+Bioconda `nwkit` package, add `conda install -c conda-forge cairosvg`.
+These steps enable SVG
 normalization, trimming, and resizing with [`nwkit image`](docs/guides/IMAGE.md),
 as well as rendering SVG tip images with `nwkit draw`.
 
@@ -141,6 +162,7 @@ minimal worked example, in
 - [`table2nwk`](https://github.com/kfuku52/nwkit/wiki/nwkit-table2nwk): Converting a parent-child table into a Newick tree
 - [`transfer`](https://github.com/kfuku52/nwkit/wiki/nwkit-transfer): Transferring information between trees
 - [`validate`](https://github.com/kfuku52/nwkit/wiki/nwkit-validate): Validating one or more Newick trees and reporting structural issues
+- [`wgd-detection`](docs/guides/WGD_COUNT.md#relative-detection-from-conserved-orthogroups) estimates relative per-copy detection from held-out orthogroups.
 - [`wgd-count`](https://github.com/kfuku52/nwkit/wiki/nwkit-wgd-count): Experimental native DL/WGM gene-count candidates, model adequacy and branch-burst diagnostics, fixed-event sensitivity, and resumable search-wide bootstrap
 - [`wgd-tree`](https://github.com/kfuku52/nwkit/wiki/nwkit-wgd-tree): Fixed-topology DL/WGD likelihood and conditional node assignments, with optional fixed background doublings
 

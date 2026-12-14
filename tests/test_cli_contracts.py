@@ -22,6 +22,14 @@ CASES = {
         "--species-parser",
         "taxonomic",
     ],
+    "wgd-detection": [
+        "--counts-out",
+        "{fit_counts}",
+        "--report-out",
+        "{detection_report}",
+        "--panel-fraction",
+        "0.5",
+    ],
     "wgd-count": [
         "--counts",
         "{counts}",
@@ -164,6 +172,7 @@ TABLE_COLUMNS = {
     "gene-tree-search": "candidate_id",
     "mul-reconcile": "score",
     "ksrate": "corrected_ks",
+    "wgd-detection": "detection_probability",
     "wgd-count": "count_support",
     "wgd-tree": "conditional_wgd_probability",
     "dtt": "relative_disparity",
@@ -251,6 +260,8 @@ def test_command_parser_reaches_its_real_handler(
     paths = {
         "tree": tree,
         "counts": counts,
+        "fit_counts": tmp_path / "fit.tsv",
+        "detection_report": tmp_path / "detection.tsv",
         "count_model": count_model,
         "ks": ks,
         "folds": folds,
@@ -309,6 +320,8 @@ def test_command_parser_reaches_its_real_handler(
         table = tmp_path / "tree.tsv"
         main(["nwk2table", "-i", str(tree), "-o", str(table)])
         arguments += ["-i", str(table)]
+    elif command == "wgd-detection":
+        arguments += ["-i", str(counts)]
     elif command != "regress":
         arguments += ["-i", str(tree)]
     arguments += ["-o", str(output)]
@@ -349,3 +362,118 @@ print(json.dumps(sorted(set(sys.modules) & {'numpy', 'pandas', 'scipy', 'ete4', 
         capture_output=True,
     )
     assert json.loads(result.stdout.splitlines()[-1]) == []
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["root", "--method", "mad", "--infile", "(A:1,B:1,C:1);"],
+        ["reconcile", "--infile", "(A_a_1,B_b_1);", "--species-tree", "(A_a,B_b);"],
+        ["info", "--infile", "(A,B);"],
+    ],
+)
+def test_tree_console_skips_unused_statistics_and_restores_imports(arguments):
+    import subprocess
+    import sys
+
+    code = """import sys
+from nwkit.cli import main
+assert main() is None
+assert 'scipy.stats' not in sys.modules
+assert 'pandas' not in sys.modules
+from scipy.stats import chi2
+assert 0 < chi2.cdf(1, 2) < 1
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, *arguments], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_tree_backend_import_failure_removes_temporary_finder(monkeypatch):
+    import importlib
+    import sys
+
+    from nwkit.cli import _preload_tree_backend
+
+    before = list(sys.meta_path)
+
+    def fail(name):
+        assert name == "ete4"
+        raise ImportError("broken ete4 installation")
+
+    with monkeypatch.context() as patch:
+        patch.delitem(sys.modules, "ete4", raising=False)
+        patch.delitem(sys.modules, "scipy.stats", raising=False)
+        patch.setattr(importlib, "import_module", fail)
+        with pytest.raises(ImportError, match="broken ete4 installation"):
+            _preload_tree_backend()
+    assert sys.meta_path == before
+
+
+def test_non_graphical_analysis_without_plot_packages(tmp_path):
+    import subprocess
+    import sys
+
+    traits = tmp_path / "traits.tsv"
+    traits.write_text("leaf_name\tx\nA\t1\nB\t1.4\nC\t2\nD\t\n")
+    code = """import sys
+for module in ("matplotlib", "PIL", "cairosvg"):
+    sys.modules[module] = None
+
+from types import SimpleNamespace
+from ete4 import Tree
+from nwkit.cli import main
+from nwkit.radte_compare import comparison_table
+from nwkit.reconciliation_html import _svg
+from nwkit.root_compare import evaluate_root_compare_methods
+
+tree = "((A:1,B:1):1,(C:1,D:1):1);"
+result = evaluate_root_compare_methods(Tree(tree), ["midpoint"], SimpleNamespace(), False)
+assert result[0].status == "ok"
+main(["reconcile", "-i", "(A_a_1,B_b_1);", "--species-tree", "(A_a,B_b);"])
+main(["asr", "-i", tree, "--trait", sys.argv[1], "--state-column", "x",
+      "--trait-type", "continuous", "--model", "BM", "--output", "summary",
+      "-o", sys.argv[2]])
+"""
+    output = tmp_path / "asr.tsv"
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(traits), str(output)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(pd.read_csv(output, sep="\t")) == 7
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["draw"],
+        ["rootcompare", "--figure-out", "tree.pdf"],
+        ["asr", "--trait", "traits.tsv", "--map-figure-out", "map.pdf"],
+        ["pca", "--trait", "traits.tsv", "--columns", "x,y", "--figure-out", "pca.pdf"],
+        ["radte-compare", *CASES["radte-compare"], "--out-prefix", "result"],
+    ],
+)
+def test_missing_plot_extra_fails_before_reading_inputs(
+    arguments, monkeypatch, tmp_path
+):
+    import sys
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "matplotlib", None)
+    with pytest.raises(
+        RuntimeError, match=r"nwkit\[plot\].*pip install.*conda install"
+    ):
+        main(arguments)
+    assert not list(tmp_path.iterdir())
+
+
+def test_missing_pillow_before_image_processing(monkeypatch, tmp_path):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    with pytest.raises(RuntimeError, match="pip install Pillow"):
+        main(["image", "--out-dir", str(tmp_path / "media"), "--max-edge", "128"])
+    assert not list(tmp_path.iterdir())

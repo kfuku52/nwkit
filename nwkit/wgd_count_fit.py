@@ -3,6 +3,7 @@
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
+from functools import partial
 from multiprocessing import get_context
 from multiprocessing.managers import SyncManager
 from queue import Empty
@@ -31,6 +32,7 @@ class CountFit:
     boundary: bool
     message: str
     event: MultiplicationEvent | None = None
+    relaxed: dict[str, Any] | None = None
 
     @property
     def aic(self):
@@ -41,9 +43,9 @@ class CountFit:
 class ScanCandidate:
     node: int
     event_fit: CountFit
-    burst_fit: CountFit
+    burst_fit: CountFit | None
     improvement: float
-    burst_aic_difference: float
+    burst_aic_difference: float | None
     p_value: float | None = None
     p_value_mc_se: float | None = None
 
@@ -240,13 +242,14 @@ def _fit_at_bound(
     multiplicity=2,
     initial=None,
     max_iterations=200,
+    executor=None,
 ):
     bounds, unpack, pack = _fit_coordinates(model, node, fraction, multiplicity)
     groups = model.num_groups
 
-    def objective(parameters):
+    def objective(parameters, worker=model):
         rates, root_mean, event = unpack(parameters)
-        value = model.log_likelihood(rates, root_mean, max_count, event)
+        value = worker.log_likelihood(rates, root_mean, max_count, event)
         if not np.isfinite(value):
             raise ValueError("Count optimizer encountered a nonfinite likelihood.")
         return -value
@@ -267,17 +270,28 @@ def _fit_at_bound(
         starts.append(parameters)
     if initial is not None:
         starts.insert(0, pack(initial))
-    results = [
-        minimize(
-            objective,
+
+    def search(start):
+        evaluate = (
+            objective
+            if executor is None
+            else partial(objective, worker=model._independent_transition_cache())
+        )
+        return minimize(
+            evaluate,
             start,
             method="L-BFGS-B",
             jac="3-point",
             bounds=bounds,
             options={"maxiter": max_iterations, "ftol": 0.0, "gtol": 1e-5},
         )
-        for start in starts
-    ]
+
+    # Starts are independent. Keep their original order for ties, and
+    # verify stationarity and state truncation on the main model.
+    if executor is not None:
+        model._observation_profiles()
+    mapper = map if executor is None else executor.map
+    results = list(mapper(search, starts))
     valid, messages = [], []
     closest = None
 
@@ -450,6 +464,7 @@ def fit_counts(
     max_states: int = 256,
     state_tolerance: float = 1e-7,
     max_iterations: int = 200,
+    _executor=None,
 ) -> CountFit:
     """Fit and independently check per-family truncation error at twice the bound."""
     if not np.isfinite(state_tolerance) or state_tolerance <= 0:
@@ -469,6 +484,7 @@ def fit_counts(
             multiplicity=multiplicity,
             initial=initial,
             max_iterations=max_iterations,
+            executor=_executor,
         )
         error = model.convergence(fit.rates, fit.root_mean, bound, fit.event)
         if error <= state_tolerance:
@@ -495,6 +511,8 @@ def _burst_model(model, node):
         branch_groups=assignments,
         ascertainment=model.ascertainment,
         fixed_events=model.fixed_events,
+        copy_number_cap=model.copy_number_cap,
+        copy_number_cap_mode=model.copy_number_cap_mode,
     )
 
 
@@ -722,26 +740,7 @@ def _parallel_scan(
             future.cancel()
 
 
-def scan_counts(
-    model: CountLikelihood,
-    *,
-    nodes: tuple[int, ...] | None = None,
-    fractions: tuple[float, ...] = (0.25, 0.5, 0.75),
-    multiplicity: int = 2,
-    max_states: int = 256,
-    state_tolerance: float = 1e-7,
-    max_iterations: int = 200,
-    background: CountFit | None = None,
-    compare_bursts: bool = True,
-    workers: int = 1,
-    completed: tuple[ScanCandidate, ...] = (),
-    on_candidate=None,
-    completed_components: dict[int, dict[int, CountFit]] | None = None,
-    on_component=None,
-) -> CountScan:
-    """Scan one event at a time; multiple simultaneous events are not inferred."""
-    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
-        raise ValueError("Count scan workers must be a positive integer.")
+def _scan_nodes(model, nodes, fractions):
     if not fractions or any(not np.isfinite(f) or not 0 <= f <= 1 for f in fractions):
         raise ValueError("Event fractions need a nonempty finite grid in [0, 1].")
     if nodes is None:
@@ -765,6 +764,30 @@ def scan_counts(
         raise ValueError(
             "Candidate nodes must uniquely identify positive-length non-root branches without fixed events."
         )
+    return nodes
+
+
+def scan_counts(
+    model: CountLikelihood,
+    *,
+    nodes: tuple[int, ...] | None = None,
+    fractions: tuple[float, ...] = (0.25, 0.5, 0.75),
+    multiplicity: int = 2,
+    max_states: int = 256,
+    state_tolerance: float = 1e-7,
+    max_iterations: int = 200,
+    background: CountFit | None = None,
+    compare_bursts: bool = True,
+    workers: int = 1,
+    completed: tuple[ScanCandidate, ...] = (),
+    on_candidate=None,
+    completed_components: dict[int, dict[int, CountFit]] | None = None,
+    on_component=None,
+) -> CountScan:
+    """Scan one event at a time; multiple simultaneous events are not inferred."""
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError("Count scan workers must be a positive integer.")
+    nodes = _scan_nodes(model, nodes, fractions)
     options: dict[str, Any] = dict(
         max_states=max_states,
         state_tolerance=state_tolerance,
@@ -828,6 +851,8 @@ def scan_counts(
             model.branch_groups,
             model.ascertainment,
             model.fixed_events,
+            model.copy_number_cap,
+            model.copy_number_cap_mode,
         )
         with ProcessPoolExecutor(
             max_workers=workers,
@@ -873,7 +898,15 @@ def scan_counts(
 
 
 def _model_from_data(
-    tree, counts, detection, rate_scales, groups, ascertainment, fixed_events=()
+    tree,
+    counts,
+    detection,
+    rate_scales,
+    groups,
+    ascertainment,
+    fixed_events=(),
+    copy_number_cap=0,
+    copy_number_cap_mode="clip",
 ):
     return CountLikelihood(
         tree,
@@ -883,6 +916,8 @@ def _model_from_data(
         branch_groups=groups,
         ascertainment=ascertainment,
         fixed_events=fixed_events,
+        copy_number_cap=copy_number_cap,
+        copy_number_cap_mode=copy_number_cap_mode,
     )
 
 
@@ -895,11 +930,21 @@ def _bootstrap_scan_statistic(
     ascertainment,
     options,
     fixed_events=(),
+    copy_number_cap=0,
+    copy_number_cap_mode="clip",
     *,
     saved=None,
 ):
     simulated = _model_from_data(
-        tree, counts, detection, rate_scales, groups, ascertainment, fixed_events
+        tree,
+        counts,
+        detection,
+        rate_scales,
+        groups,
+        ascertainment,
+        fixed_events,
+        copy_number_cap,
+        copy_number_cap_mode,
     )
     if saved is None:
         result = scan_counts(simulated, **options)
@@ -1099,7 +1144,9 @@ def calibrate_scan(
             model.branch_groups,
             model.ascertainment,
             options,
-            *([model.fixed_events] if model.fixed_events else []),
+            model.fixed_events,
+            model.copy_number_cap,
+            model.copy_number_cap_mode,
         )
 
     statistics = [None] * draws if checkpoint is None else checkpoint.statistics

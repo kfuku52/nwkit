@@ -20,10 +20,10 @@ enable bootstrap and add
 `--bootstrap-checkpoint`, reusing the completed observed fits. The fit
 checkpoint binds the tree, counts, fitting settings, and numerical runtime.
 Both checkpoint types also bind NWKIT's Python sources except the standalone
-tree drawing modules and the version-only package declaration. A drawing-only
-release permits reuse. Changes to shared helpers or fitting code require a
-fresh checkpoint. Checkpoints from the
-earlier whole-package fingerprint can be resumed with their original installation.
+tree drawing modules and the version-only package declaration. From 0.48.0,
+they also bind the SHA-256 of the compiled `nwkit._kernels` extension.
+Changes to shared helpers, fitting code or the extension binary require a
+fresh checkpoint. Resume earlier runs in their original installation.
 
 With `--bootstrap-checkpoint`, successful background and position fits in
 unfinished draws are also saved in a sibling `*.partial.sqlite3` file.
@@ -56,6 +56,47 @@ misspecified local-SSD pilot, the branch-burst AIC gate still admitted condition
 WGD support in 1/12 datasets. This is not calibrated protection against SSD, and
 the pilot does not establish population error rates.
 
+## Relative detection from conserved orthogroups
+
+For a sensitivity analysis, reserve a random panel from the **unfiltered**
+OrthoFinder table before root-clade filtering or subsampling. Use the same
+remaining families for both fits. The estimator requires no target species list.
+
+```sh
+nwkit wgd-detection -i Orthogroups.GeneCount.tsv --seed 71 --panel-fraction 0.2 \
+  --panel-out calibration.tsv --counts-out fit.tsv --report-out coverage.tsv -o detection.tsv
+nwkit wgd-count -i species.nwk --counts fit.tsv -o reference.tsv
+nwkit wgd-count -i species.nwk --counts fit.tsv --detection-tsv detection.tsv -o sensitivity.tsv
+```
+
+Input starts with `Orthogroup` (optional trailing `Total` must match) or
+`family_id`, then at least three unique species columns of complete,
+nonnegative integer counts. Use exact tip names. Supply an optional
+`--counts eligible.tsv` to restrict the fit to an existing subset, for
+example one satisfying `--ascertainment root-clades` in both subsequent
+commands. Species and per-family counts must agree before capping.
+Without this option all remaining rows enter the fit. At least two must
+remain and each needs an observed copy.
+
+The split reserves the floor of the fraction times the number of raw
+families (default fraction 0.2, seed 1), permuting sorted IDs with PCG64.
+It excludes **all** reserved IDs from the fit, even those that fail the
+conservation criteria. Each focal tip uses families present in at least
+90% of the other tips and single-copy in at least 80% of those other tips.
+Inspect `panel_size` and `coverage` (fraction present) for each tip.
+Small panels can be unstable. Repeat with other seeds to check sensitivity.
+
+If every marker was truly present and copies are independently detected
+with probability p, the observed count generating function H satisfies
+H(1 − 1/p) = 0. The estimator searches for the first sign crossing from
+p = 1 down to 0.55, reports the root as `uncalibrated`, then divides by
+the median across tips and caps at one. Empty panels or unresolved roots
+stop estimation. The median assumes a relatively complete reference
+cohort. Common deficits are invisible, and true lineage losses, isoforms,
+correlated expression and grouping errors can distort the proxy. This is
+an exploratory relative estimate. The count likelihood and bootstrap treat
+it as fixed. Keep checkpoints separate for each dataset, split and condition.
+
 ## Inputs
 
 The rooted species tree needs unique named tips and all non-root lengths,
@@ -67,11 +108,23 @@ Rows have unique nonempty family IDs and nonnegative integer counts. Missing
 markers follow `--missing-values`; absence of a gene is `0`, unavailable data is
 missing. Every included family must have at least one observed copy.
 
-`--copy-number-cap 100` replaces individual counts above 100 with 100.
-The same transformation is applied to bootstrap and adequacy draws after
-detection. Families, zero counts and missing cells are retained. The fit
-treats counts at the cap as exact counts. Model JSON records the cap and the
-number of input cells clipped. The default `0` disables clipping.
+The default `--copy-number-cap 0` retains all counts. With a positive cap,
+choose the observation rule before fitting.
+
+- `--copy-number-cap 100` uses `--copy-number-cap-mode clip` by default.
+  Values above 100 enter the likelihood as exactly 100.
+- `--copy-number-cap 100 --copy-number-cap-mode censored` treats both 100
+  and 851 as “at least 100”. For a detected tip count Y and cap C, the final
+  observation category has probability P(Y ≥ C). Smaller counts remain exact.
+  The terminal kernel sums this tail without truncating it at the ancestral
+  state bound. Ancestral and pulse states still require the doubling check.
+
+The observation rule applies after detection, including in bootstrap refits
+and adequacy draws. Both modes preserve families, zeros and missing cells.
+Model JSON records the cap, mode and number of values reduced (`num_clipped_cells`,
+strictly above C). In censored mode `num_censored_cells` includes equality.
+Changing modes requires a fresh fit. Heavy censoring can leave expansion rates
+poorly constrained. Inspect boundary and convergence diagnostics.
 
 ```text
 family_id	A	B	C
@@ -253,3 +306,99 @@ importance of rate heterogeneity and event-search calibration illustrated by
 [Zwaenepoel and Van de Peer (2020)](https://doi.org/10.1093/molbev/msaa111).
 This command is an independent, limited implementation, not a claim of software
 or inferential equivalence to those studies.
+
+## Partially pooled branch rates
+
+Use `--rate-model relaxed --bootstrap 0` to compare a branch-variable
+background with that same background plus a genome pulse. The mean log rates
+are grouped into internal and terminal branches by default. A
+`--rate-groups-tsv` can specify other groups. Each positive-length branch has
+two normally distributed log-rate deviations. All groups share a bivariate
+covariance, regularized by one prior branch with log-rate standard deviation
+0.5. Zero-length branches have identity transitions.
+
+The background uses empirical Bayes updates from a Gaussian approximation
+around the fitted rate mode. The covariance of this approximation uses the
+full family-score cross-product plus prior precision. With a numeric
+`--family-gamma-shape` the background starts from that value and estimates
+the shape. Use `none` for homogeneous family rates. The background's group
+means, covariance, and gamma shape are shared across the pulse scan. Root
+mean, branch rates, and retention are fitted for each candidate. Retention is
+evaluated at each specified branch position. The approximate marginal
+likelihood integrates the log-rate deviations with the Fisher-curvature
+Laplace approximation. Model JSON also reports convergence of the
+hyperparameter updates and the fitted branch rates.
+
+The count table adds `comparison`, the two approximate marginal log
+likelihoods, and `delta_marginal_aic` (pulse minus background). Negative values
+favor the pulse. `likelihood_ratio_statistic` records twice the marginal
+likelihood gain in this mode. The branch-burst columns are unavailable.
+These scores are exploratory and the position grid is unpenalized.
+`--fit-checkpoint` saves the in-progress background every ten optimizer
+iterations as well as completed background updates and position fits. Increase
+`--max-iterations` or `--relaxed-hyper-iterations` to resume after the
+corresponding limit. Candidate fitting starts after the background
+hyperparameters converge. A separate background job can run with
+`--background-only`; then use the same fit checkpoint for the scan.
+Checkpoint matching allows different compute nodes with the same numerical
+build, Python and package versions, processor architecture, and explicit
+numerical environment settings. NWKIT lists mismatched fields on rejection.
+Relaxed checkpoints also check the compiled extension. Keep the original
+checkpoint and start a separate scan if the build or runtime has changed.
+`--scan-workers` limits parallel WGD positions, gamma categories in background
+fitting, and the two independent starts of the initial shared-rate fit.
+The starts are considered in the same order as in a serial fit and use the
+same convergence checks. Set BLAS threads to one when using multiple workers.
+`--background-adequacy-draws` checks the observed counts against simulations
+conditional on the fitted branch rates.
+
+### Memory and concurrency
+
+Use `--memory-gb` to plan memory use across concurrent relaxed fits and
+`--scan-workers` to bound the number of workers. The memory setting is an estimate
+in GiB. Allow headroom for latent state expansion and numerical-library
+allocations. `--family-batch-size` limits the families in each block; zero
+automatically selects a block size. Large worker pools map read-only observations from one temporary local copy.
+The blocks contribute to the same
+likelihood, gradient, Fisher information and independent convergence checks.
+The observation cap and its censored tail probability are separate from the
+latent state bound. Batching includes all input families.
+
+### Joint pulse selection
+
+Add `--max-joint-events N` (N ≥ 2) to the relaxed count scan. NWKIT starts
+from the best single pulse if it improves marginal AIC. It then tries adding
+one pulse on each remaining candidate branch, at each position on the grid.
+Every fit re-estimates the branch rates, root mean, and retention of all its
+inferred pulses together. NWKIT checks each accepted pulse by dropping it
+and refitting, and continues checking additions and removals until marginal
+AIC stops improving or the event limit prevents further additions. The
+background rate hyperparameters and the locations of accepted pulses stay
+fixed during subsequent fits. Supplied fixed events remain fixed and are
+outside the inferred event limit.
+
+The single-pulse columns remain available. The joint columns record selection,
+joint retention and position, and how much marginal AIC increases when the
+pulse is removed and the remaining model is refitted. The model JSON
+`joint_selection` records the final model, selected pulses, and whether
+the event limit was reached. The search is stepwise and can miss combinations
+that improve the fit only when added together. The position grid and search
+over event sets are unpenalized. Use the scores as exploratory evidence.
+
+With `--joint-search screened`, the first refits in each forward round cover
+the top `--joint-screen-branches` branches from each of two rankings. One ranking
+uses the one-sided score for retention at zero under the current model, and the
+other uses the single-pulse marginal AIC. The shortlist includes every grid
+position for each of those branches. If no shortlisted fit improves marginal
+AIC, NWKIT checks the remaining additions. A successful shortlist can miss a
+better addition and change subsequent rounds. The initial single-pulse scan
+and removal fits still cover all eligible branches or selected pulses,
+respectively. The default `--joint-search exhaustive` checks all additions
+in every round.
+
+`--scan-workers` also parallelizes the joint candidate fits. The same
+`--fit-checkpoint` carries completed joint fits across retries; the
+usual input, source, and runtime checks apply. In large relaxed scans or when
+`--memory-gb` is active, newly fitted joint trials are saved in a companion
+`<fit-checkpoint>.joint.sqlite3` file. Keep it alongside the JSON to reuse
+those trials.

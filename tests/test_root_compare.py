@@ -442,7 +442,7 @@ def test_auto_layout_switches_to_equal_angle_above_daylight_limit(monkeypatch):
     def fake_draw_tree(**kwargs):
         captured.update(kwargs)
 
-    monkeypatch.setattr(root_compare_mod, "_draw_tree", fake_draw_tree)
+    monkeypatch.setattr("nwkit.draw._draw_tree", fake_draw_tree)
 
     root_compare_mod._draw_root_comparison(
         tree,

@@ -58,6 +58,8 @@ OUTPUT_ARGUMENTS = frozenset(
         "map_figure_out",
         "report",
         "report_out",
+        "counts_out",
+        "panel_out",
         "sets_out",
         "tree_out",
         "model_out",

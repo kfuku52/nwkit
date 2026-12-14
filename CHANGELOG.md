@@ -4,9 +4,118 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
-## 0.47.15 (2026-12-07)
+## 0.49.2 (2026-12-14)
 
 - Dependabot dependency update (automated metadata).
+
+## [0.49.1] - 2026-12-13
+
+- Skip the Bioconda Python 3.10 build on Linux aarch64 where a compatible
+  ETE4 package is unavailable. Other platforms and pip retain Python 3.10 support.
+
+## [0.49.0] - 2026-12-13
+
+- Move Matplotlib and Pillow out of the base pip installation. Install the
+  `plot` extra for figures or `image` for figures and SVG rasterization.
+  The Bioconda recipe adds a lightweight `nwkit-core` package and keeps
+  drawing support in `nwkit`.
+
+## [0.48.1] - 2026-12-13
+
+- Reduce startup time for tree commands, accelerate MAD rooting and clade
+  identification, and stream reconciliation tables to TSV.
+- Speed up tip distances, Gaussian covariance and whitening, sparse draws,
+  Mk likelihoods, native SHIFT screening and simulations, WGD count
+  transitions and RADTE sequence processing. Keep the original installation
+  for replaying earlier SHIFT models and resuming WGD checkpoints.
+- Add model benchmarks with output checks and optional peak allocation
+  measurements. Include the C standard library in generated Bioconda recipes.
+
+## [0.48.0] - 2026-12-12
+
+- Compile shared tree and numerical routines with Cython. These cover clade
+  names, path distances, Gaussian covariance, multivariate ASR geometry,
+  tree whitening, DTT simulations and large WGD count transitions.
+  [Benchmarks](docs/validation/CYTHON_KERNELS.md) include a fitted κ regression.
+- Compute independent rows of large unit-loading covariance matrices with
+  up to four threads by default. Set `NWKIT_COVARIANCE_THREADS=1` for serial use.
+- Require a C compiler for source installs. Pip installs Cython at build time.
+  Build platform wheels and generate a Bioconda recipe for the release sdist.
+- Include the compiled extension in native SHIFT replay and WGD checkpoint
+  fingerprints. Keep the original installation to resume older analyses.
+- Recognize version-only declarations with Windows line endings during replay
+  checks. In RADTE joint sequence fits, enforce the existing minimum duration
+  directly in the optimizer bounds when one endpoint has a fixed age.
+
+## [0.47.24] - 2026-12-12
+
+- Add experimental `wgd-detection` to estimate relative per-copy detection
+  from held-out conserved orthogroups and prepare matched count inputs
+  for sensitivity analyses with `wgd-count`.
+
+## [0.47.23] - 2026-12-12
+
+- Speed up relaxed WGD scores and finite differences by grouping identical
+  family observations on either side of an edge. Defer independent score
+  confirmation until state doubling passes.
+- Keep transition caches and their memory accounting private to each family
+  block. Restore fitted parameters after numerical score checks.
+- Correct optimizer diagnostics for joint candidates and fits that converge
+  at the initial point of a wider state space.
+
+## [0.47.22] - 2026-12-12
+
+- Speed up relaxed WGD fits by reusing branch messages and work buffers
+  for gradients and independent finite differences in joint pulse searches.
+- Reuse the ordinary likelihood during state doubling and cached subtrees for
+  root-mean perturbations when the represented root states stay the same.
+
+## [0.47.21] - 2026-12-08
+
+- Batch relaxed WGD likelihood and score calculations, share large count inputs
+  across workers, and size concurrent fits from a memory target.
+- Add optional screening of joint WGD additions and incremental checkpoints
+  for large searches. Use analytic ascertainment scores for supported roots.
+
+## [0.47.20] - 2026-12-08
+
+- Add optional joint WGD pulse selection with relaxed branch rates. Refit
+  retained pulses together, test removals, and checkpoint completed fits.
+
+## [0.47.19] - 2026-12-08
+
+- Run independent starts of the relaxed WGD shared-rate initialization in
+  parallel when scan workers are available. Log its elapsed wall time.
+- Reduce count pruning allocations and compute only the transition columns
+  required by the observed exact tip counts.
+
+## [0.47.18] - 2026-12-08
+
+- Add right-censored tip copy counts to the WGD count scan, with analytic
+  scores and the same observation rule in bootstrap and adequacy draws.
+- Evaluate the censored tail directly. For wide copy-count ranges, use the
+  geometric recurrence over all ancestral counts in each step.
+
+## [0.47.17] - 2026-12-07
+
+- Resume WGD count scans across nodes using the same numerical build and report
+  the exact fields on incompatible checkpoints. Reuse verified relaxed count
+  fits from 0.47.16 under the matching runtime.
+- Refine disputed relaxed WGD convergence scores with fourth-order finite
+  differences at two step sizes and retain successful positions across failures
+  in serial as well as parallel scans.
+
+## [0.47.16] - 2026-12-07
+
+- Use analytic edge scores, parallel gamma categories and Fisher preconditioning
+  in the relaxed WGD count fit. Verify the final gradient independently and
+  resume unfinished background modes after increasing an iteration budget.
+
+## [0.47.15] - 2026-12-06
+
+- Compare a WGD pulse with a duplication–loss background that partially pools
+  branch rates. The relaxed count scan estimates family-rate heterogeneity and
+  checkpoints background updates and completed candidate positions.
 
 ## [0.47.14] - 2026-12-02
 

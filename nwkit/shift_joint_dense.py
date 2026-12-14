@@ -10,6 +10,7 @@ from functools import cached_property
 import numpy as np
 from scipy.linalg import cho_solve, cholesky, solve_triangular
 
+from nwkit._kernels import shift_regimes
 from nwkit.shift_joint_model import (
     NativeJointFit,
     _joint_observed_design,
@@ -81,16 +82,14 @@ def design_derivative(tree, layout, alpha):
     slopes = np.exp(-alpha * tree.times)
     values = np.zeros((len(tree.times), q))
     derivative = values.copy()
-    parents = np.asarray(tree.compiled.parents)
-    for indices in tree.levels:
-        inherited = values[parents[indices], 1:]
-        derivative[indices, 1:] = slopes[indices, None] * (
-            derivative[parents[indices], 1:] - tree.times[indices, None] * inherited
-        )
-        values[indices, 1:] = slopes[indices, None] * inherited
-        shifted = indices[labels[indices] != 0]
-        values[shifted, labels[shifted]] += weights[shifted]
-        derivative[shifted, labels[shifted]] += dweights[shifted]
+    shift_regimes(
+        np.asarray(tree.compiled.parents, dtype=np.intp),
+        np.asarray(labels, dtype=np.intp),
+        slopes,
+        weights,
+        values,
+        gradient=(tree.times, dweights, derivative),
+    )
     return derivative[list(tree.compiled.leaf_indices)]
 
 

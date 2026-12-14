@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 
@@ -69,6 +71,16 @@ def test_background_fit_time_units_and_truncation_diagnostic():
     assert (
         json.loads(json.dumps(_fit_json(fit)))["nuisance_bound_reached"] == fit.boundary
     )
+
+
+def test_parallel_background_starts_match_serial_fit():
+    from nwkit.wgd_count import _fit_json
+
+    data = model([[1, 1, 1], [1, 2, 1], [1, 1, 0], [2, 2, 2]] * 8)
+    serial = fit_counts(data, max_states=64)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        parallel = fit_counts(data, max_states=64, _executor=executor)
+    assert _fit_json(parallel) == _fit_json(serial)
 
 
 def test_calibration_uses_maximum_and_repeats_null_fit(monkeypatch):
@@ -594,3 +606,25 @@ def test_scan_canonicalizes_zero_event_and_checks_split_bound(
             max_states=16,
             background=background,
         )
+
+
+def test_right_censored_bootstrap_and_branch_models_keep_observation_rule(monkeypatch):
+    import nwkit.wgd_count_fit as fitting
+
+    data = CountLikelihood(
+        model([[1, 1, 1]]).tree,
+        [[1, 1, 1], [2, 1, 1], [851, 3, 1], [1, 1, 2]] * 4,
+        copy_number_cap=3,
+        copy_number_cap_mode="censored",
+    )
+    observed = scan_counts(data, nodes=(1,), fractions=(0.5,), max_states=128)
+    assert fitting._burst_model(data, 1).copy_number_cap_mode == "censored"
+
+    def refit(simulated, **kwargs):
+        assert simulated.copy_number_cap_mode == "censored"
+        assert simulated.copy_number_cap == 3
+        assert np.max(simulated.counts) <= 3
+        return observed
+
+    monkeypatch.setattr(fitting, "scan_counts", refit)
+    assert len(calibrate_scan(data, observed, 2, 123).bootstrap_statistics) == 2

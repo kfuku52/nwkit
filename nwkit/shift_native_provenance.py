@@ -39,13 +39,18 @@ def _digest(value):
 def native_implementation():
     import scipy
 
-    sources = {}
+    from nwkit import _kernels
+
+    # Bind replay to the loaded extension, including compiler arithmetic.
+    sources = {
+        "_kernels": hashlib.sha256(Path(_kernels.__file__).read_bytes()).hexdigest()
+    }
     for path in sorted(Path(__file__).parent.glob("*.py")):
         if path.name in _DRAWING_SOURCES:
             continue
         contents = path.read_bytes()
         if path.name == "__init__.py" and re.fullmatch(
-            rb'__version__ = "[0-9]+\.[0-9]+\.[0-9]+"\n?', contents
+            rb'__version__ = "[0-9]+\.[0-9]+\.[0-9]+"(?:\r?\n)?', contents
         ):
             continue
         sources[path.name] = hashlib.sha256(contents).hexdigest()

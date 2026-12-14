@@ -10,19 +10,20 @@ from nwkit.cli import main
 from tests.test_wgd_count import command, inputs
 
 
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
 def test_drawing_release_preserves_only_compatible_source_identity(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, newline
 ):
     monkeypatch.setattr(
         provenance, "__file__", str(tmp_path / "shift_native_provenance.py")
     )
     init = tmp_path / "__init__.py"
-    init.write_text('__version__ = "1.0.0"\n')
+    init.write_bytes(b'__version__ = "1.0.0"' + newline)
     model = tmp_path / "wgd_count_fit.py"
     model.write_text("rate = 1\n")
     original = provenance.native_implementation_sha256()
     (tmp_path / "draw.py").write_text("line_width = 2\n")
-    init.write_text('__version__ = "1.0.1"\n')
+    init.write_bytes(b'__version__ = "1.0.1"' + newline)
     assert provenance.native_implementation_sha256() == original
     model.write_text("rate = 2\n")
     assert provenance.native_implementation_sha256() != original

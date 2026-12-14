@@ -5,7 +5,8 @@ import pytest
 
 from nwkit import shift_native_screen as screen
 from nwkit.shift_native_fit import fit_native_layout
-from nwkit.shift_native_model import ShiftLayout
+from nwkit.shift_native_model import ShiftLayout, ShiftTree
+from nwkit.util import read_tree
 from tests.test_shift_native_path import data_fixture
 
 
@@ -43,3 +44,31 @@ def test_selected_descendant_columns_keep_requested_order():
     np.testing.assert_array_equal(
         actual, whole[:, [branches.index(b) for b in selected]]
     )
+
+
+@pytest.mark.parametrize("alpha", [0.0, 0.75, 1000.0])
+def test_rounded_times_keep_nested_branch_durations_across_blocks(alpha, monkeypatch):
+    tree = ShiftTree.build(
+        read_tree("(((a:1.000000001,b:1):1,c:2):1,d:3);", "auto", True, quiet=True)
+    )
+    assert not tree.exact_ultrametric
+    branches = tuple(reversed(tree.branch_ids[1:]))
+    design, _ = screen.descendant_design(tree, branches)
+    expected = np.zeros_like(design)
+    for column, branch in enumerate(branches):
+        node = tree.indices_by_branch[branch]
+        for row in np.flatnonzero(design[:, column]):
+            child = tree.compiled.leaf_indices[row]
+            path = []
+            while child != node:
+                path.append(child)
+                child = tree.compiled.parents[child]
+            duration = tree.times[node]
+            for child in reversed(path):
+                duration += tree.times[child]
+            expected[row, column] = screen._normalized_ou_duration(
+                alpha, np.array([duration])
+            )[0]
+    monkeypatch.setattr(screen, "_DURATION_BLOCK_ENTRIES", 8)
+    actual = screen._effect_design(tree, design, alpha, iter(branches))
+    np.testing.assert_array_equal(actual, expected)

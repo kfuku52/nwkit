@@ -5,13 +5,17 @@ space. Callers must check convergence as the maximum count is increased.
 """
 
 import math
-from collections import OrderedDict
+from collections import ChainMap, OrderedDict
+from copy import copy
 from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
 from scipy.special import gammaln, logsumexp
 from scipy.stats import binom, gamma
+
+from nwkit._kernels import censored_columns, log_geometric_transition
+from nwkit._kernels import geometric_transition as _geometric_transition
 
 _LOG_PRUNING_WORKSPACE_BYTES = 1024**2
 _PULSE_BATCH_ENTRIES = 4096
@@ -26,6 +30,7 @@ _WIDE_PRUNING_MIN_STATES = 256
 _PRUNING_UPSCALE = 2.0**500
 _PRUNING_DOWNSCALE = 2.0**-1000
 _CLOSED_FORM_MIN_COUNT = 32
+_CENSORED_RECURRENCE_MIN_CAP = 96
 _MIN_NORMAL_FLOAT = float(np.finfo(float).tiny)
 
 
@@ -146,7 +151,12 @@ def _probability_transition(duplication, loss, time, max_count, max_tip_count=No
     a, b, survival, geometric_success = _birth_death_probabilities(
         duplication, loss, time
     )
-    coefficient = survival * geometric_success
+    return _offspring_transition(
+        a, b, survival * geometric_success, max_count, max_tip_count
+    )
+
+
+def _offspring_transition(a, b, coefficient, max_count, max_tip_count):
     if coefficient == 1 and a == b == 0:
         return np.eye(max_count + 1, max_tip_count + 1)
     if max_count >= _GEOMETRIC_RECURRENCE_MIN_COUNT:
@@ -158,27 +168,6 @@ def _probability_transition(duplication, loss, time, max_count, max_tip_count=No
     result[0, 0] = 1.0
     for count in range(1, max_count + 1):
         result[count] = np.convolve(result[count - 1], one)[: max_tip_count + 1]
-    return result
-
-
-def _geometric_transition(
-    extinction, geometric_ratio, coefficient, max_count, max_tip_count
-):
-    from scipy.signal import lfilter
-
-    # Convolution with the geometric tail obeys g[j] = c*p[j-1] + b*g[j-1].
-    # Evaluate it in C for each ancestral count, without subtractive cancellation.
-    if max_tip_count == 0:
-        first_column = np.full(max_count + 1, extinction)
-        first_column[0] = 1.0
-        return np.cumprod(first_column)[:, None]
-    result = np.zeros((max_count + 1, max_tip_count + 1))
-    result[0, 0] = 1.0
-    numerator, denominator = (coefficient,), (1.0, -geometric_ratio)
-    for count in range(1, max_count + 1):
-        previous = result[count - 1]
-        result[count] = extinction * previous
-        result[count, 1:] += lfilter(numerator, denominator, previous[:-1])
     return result
 
 
@@ -201,51 +190,73 @@ def _birth_death_log_transition(duplication, loss, time, max_count, max_tip_coun
         return _one_way_log_transition(
             max_count, max_tip_count, log_a, log_b, log_survival, log_success
         )
-    result = np.full(shape, -np.inf)
-    result[0, 0] = 0.0
-    result[1:, 0] = np.arange(1, max_count + 1) * log_a
-    log_one = log_survival + log_success
-    positive = np.full(max_count, -np.inf)
-    block_size = _LOG_BRANCH_BLOCK_SIZE
-    blocked = max_count >= 8 * block_size and -log_a * (block_size - 1) <= 1024
-    if blocked:
-        terms = np.full(
-            ((max_count + block_size - 1) // block_size, block_size), -np.inf
+    return _log_geometric_transition(
+        log_a, log_b, log_survival, log_success, max_count, max_tip_count
+    )
+
+
+def _log_geometric_transition(
+    log_a, log_b, log_survival, log_success, max_count, max_tip_count
+):
+    return log_geometric_transition(
+        log_a,
+        log_b,
+        log_survival + log_success,
+        max_count,
+        max_tip_count,
+        _LOG_BRANCH_BLOCK_SIZE,
+    )
+
+
+def _censored_transition(duplication, loss, time, bound, cap, detection, *, log):
+    """Observed tip kernel. Column C integrates all detected counts >= C.
+
+    Binomial thinning of a zero-inflated geometric law is again in that
+    family. For n ancestors, first crossing C at ancestor n requires j<C
+    previous observations and at least C-j from the last ancestor. Summing
+    these disjoint crossings avoids both truncation and 1-CDF cancellation.
+    """
+    if log:
+        a, b, survival, success = _birth_death_log_probabilities(
+            duplication, loss, time
         )
-        offsets = log_a * np.arange(block_size)
-        carry_distances = log_a + offsets
-    for descendants in range(1, max_tip_count + 1):
-        # For n ancestors and k descendants, the last ancestor produces
-        # exactly one copy with probability d, or a positive geometric tail
-        # with continuation b. Its positive contribution obeys
-        # d*P[n-1,k-1] + b*positive[n,k-1]. Its extinction adds a*P[n-1,k].
-        positive = np.logaddexp(
-            log_one + result[:-1, descendants - 1], log_b + positive
-        )
-        if blocked:
-            # Remove the geometric weight only within short blocks, keeping
-            # the shift bounded. Combine completed blocks without subtraction.
-            terms.ravel()[:max_count] = positive
-            column_blocks = np.logaddexp.accumulate(terms - offsets, axis=1) + offsets
-            carry = column_blocks[:-1, -1].copy()
-            _weighted_log_prefix(carry, log_a * block_size)
-            column_blocks[1:] = np.logaddexp(
-                column_blocks[1:], carry[:, None] + carry_distances
-            )
-            column = column_blocks.ravel()[:max_count]
-        else:
-            column = positive.copy()
-            _weighted_log_prefix(column, log_a)
-        result[1:, descendants] = column
+        if detection < 1:
+            p, missed = np.log(detection), np.log1p(-detection)
+            denom = np.logaddexp(p, missed + success)
+            a = np.logaddexp(a, survival + missed + success - denom)
+            survival += p - denom
+            b += p - denom
+            success -= denom
+        result = _log_geometric_transition(a, b, survival, success, bound, cap)
+        weights = np.full(cap, survival)
+        weights[:-1] += b * np.arange(cap - 1, 0, -1)
+        crossings = logsumexp(result[:-1, :cap] + weights, axis=1)
+        result[1:, cap] = np.logaddexp.accumulate(crossings)
+    else:
+        a, b, survival, success = _birth_death_probabilities(duplication, loss, time)
+        if detection < 1:
+            denom = detection + (1 - detection) * success
+            a += survival * (1 - detection) * success / denom
+            survival *= detection / denom
+            b *= detection / denom
+            success /= denom
+        weights = survival * b ** np.arange(cap - 1, -1, -1)
+        if cap >= _CENSORED_RECURRENCE_MIN_CAP:
+            return _censored_recurrence(a, b, survival * success, bound, cap, weights)
+        result = _offspring_transition(a, b, survival * success, bound, cap)
+        result[1:, cap] = np.cumsum(result[:-1, :cap] @ weights)
     return result
 
 
-def _weighted_log_prefix(terms, log_weight):
-    # Double the accumulated span at each step without exponentiating.
-    shift = 1
-    while shift < len(terms):
-        terms[shift:] = np.logaddexp(terms[shift:], shift * log_weight + terms[:-shift])
-        shift *= 2
+def _censored_recurrence(extinction, continuation, coefficient, bound, cap, weights):
+    by_count = np.zeros((cap + 1, bound + 1))
+    if extinction == continuation == 0.0 and coefficient == 1.0:
+        np.fill_diagonal(by_count[:cap], 1.0)
+        by_count[cap, cap:] = 1.0
+        return by_count.T.copy()
+    censored_columns(extinction, continuation, coefficient, by_count[:cap])
+    by_count[cap, 1:] = np.cumsum(weights @ by_count[:cap, :-1])
+    return by_count.T.copy()
 
 
 def _one_way_log_transition(
@@ -353,7 +364,7 @@ def _log_matrix_product(left, right):
     return result
 
 
-def _log_pulse_factors(before, after, event):
+def _log_pulse_factors(before, after, event, *, observed_after=False):
     size = len(before)
     if event.retention in (0.0, 1.0):
         # The intermediate count is deterministic. Only include states whose
@@ -364,7 +375,7 @@ def _log_pulse_factors(before, after, event):
             result = np.full_like(after, -np.inf)
             result[:limit] = after[::multiplier]
             return (result,)
-        if event.fraction == 1:
+        if event.fraction == 1 and not observed_after:
             result = np.full_like(before, -np.inf)
             result[:, ::multiplier] = before[:, :limit]
             return (result,)
@@ -378,7 +389,7 @@ def _log_pulse_factors(before, after, event):
     pulse = kernel(event.retention, event.multiplicity, size)
     if event.fraction == 0:
         return pulse, after
-    if event.fraction == 1:
+    if event.fraction == 1 and not observed_after:
         return before, pulse
     return before, pulse, after
 
@@ -437,6 +448,14 @@ def root_probabilities(mean: float, max_count: int) -> np.ndarray:
     result = np.zeros(max_count + 1)
     result[1:] = (1.0 / mean) * (1.0 - 1.0 / mean) ** np.arange(max_count)
     return result
+
+
+def _root_support(prior):
+    """Omit exact zeros in wide probability pruning, never in log pruning."""
+    if len(prior) < _WIDE_PRUNING_MIN_STATES:
+        return slice(None)
+    support = np.flatnonzero(prior)
+    return slice(support[0], support[-1] + 1)
 
 
 def _union_survival(probabilities):
@@ -721,6 +740,7 @@ class CountLikelihood:
         ascertainment: str = "observed",
         fixed_events: tuple[MultiplicationEvent, ...] = (),
         copy_number_cap: int = 0,
+        copy_number_cap_mode: str = "clip",
     ):
         self.tree = tree
         self.fixed_events = tuple(fixed_events)
@@ -729,6 +749,19 @@ class CountLikelihood:
             counts, len(tree.tip_names), copy_number_cap
         )
         self.copy_number_cap = copy_number_cap
+        if copy_number_cap_mode not in ("clip", "censored"):
+            raise ValueError("Copy-number cap mode must be clip or censored.")
+        if copy_number_cap_mode == "censored" and not copy_number_cap:
+            raise ValueError("Right censoring requires a positive --copy-number-cap.")
+        self.copy_number_cap_mode = copy_number_cap_mode
+        # Only affected tips need a tail column. Their detection process is
+        # integrated on the terminal edge, so pruning uses direct indices.
+        self._censored_tips = {
+            node: column
+            for column, node in enumerate(tree.tip_nodes)
+            if copy_number_cap_mode == "censored"
+            and np.any(self.counts[:, column] == copy_number_cap)
+        }
         self.detection = (
             np.ones(len(tree.tip_names))
             if detection is None
@@ -805,7 +838,7 @@ class CountLikelihood:
             bool(self.subtree_missing[node].any()) for node in range(len(tree.parents))
         )
         self._transition_cache: OrderedDict[
-            tuple[bool, float, float, float, int, int | None], np.ndarray
+            tuple[bool, float, float, float, int, int | None, float | None], np.ndarray
         ] = OrderedDict()
         self._transition_cache_bytes = 0
         self._profile_counts = None
@@ -817,17 +850,73 @@ class CountLikelihood:
             tuple[tuple[int, bytes, bytes], dict[int, np.ndarray]] | None
         ) = None
 
+    def _independent_transition_cache(self):
+        """Give a concurrent likelihood its own mutable transition cache."""
+        worker = copy(self)
+        worker._transition_cache = OrderedDict()
+        worker._transition_cache_bytes = 0
+        return worker
+
+    def _subset_rows(self, rows):
+        """Create a private view of family data for one bounded evaluation."""
+        # A shared OrderedDict with a copied byte counter makes eviction
+        # depend on other blocks and permits concurrent mutation by workers.
+        subset = self._independent_transition_cache()
+        subset.counts = self.counts[rows]
+        ids, index = np.unique(self.pattern_index[rows], return_inverse=True)
+        subset.patterns = self.patterns[ids]
+        subset.pattern_index = index.ravel()
+        subset.subtree_missing = {
+            node: missing[rows] for node, missing in self.subtree_missing.items()
+        }
+        subset._profile_counts = None
+        subset._profile_layout = None
+        subset._emission_cache = None
+        return subset
+
+    def _tip_detection(self, node):
+        column = self._censored_tips.get(node)
+        return None if column is None else self.detection[column]
+
     def _cached_transition(
-        self, duplication, loss, time, max_count, *, log=False, max_tip_count=None
+        self,
+        duplication,
+        loss,
+        time,
+        max_count,
+        *,
+        log=False,
+        max_tip_count=None,
+        censor_detection=None,
     ):
         # Optimizer perturbations leave many branch groups unchanged. Cache
         # exact keys only, with bounds on both matrix payload and entry count.
-        key = (log, float(duplication), float(loss), time, max_count, max_tip_count)
+        if censor_detection is not None:
+            max_tip_count = self.copy_number_cap
+        key = (
+            log,
+            float(duplication),
+            float(loss),
+            time,
+            max_count,
+            max_tip_count,
+            censor_detection,
+        )
         cached = self._transition_cache.get(key)
         if cached is not None:
             self._transition_cache.move_to_end(key)
             return cached
-        if log:
+        if censor_detection is not None:
+            matrix = _censored_transition(
+                duplication,
+                loss,
+                time,
+                max_count,
+                self.copy_number_cap,
+                censor_detection,
+                log=log,
+            )
+        elif log:
             matrix = _birth_death_log_transition(
                 duplication, loss, time, max_count, max_tip_count
             )
@@ -857,6 +946,8 @@ class CountLikelihood:
         _kernel=None,
         _pulse=None,
         _tip_bounds=None,
+        _reuse_matrices=None,
+        _changed_branch=None,
     ):
         rates = np.asarray(rates, dtype=float)
         if (
@@ -875,30 +966,52 @@ class CountLikelihood:
         matrices = {}
         cache = {}
         tip_bounds = _tip_bounds or {}
-        for node, time in enumerate(self.tree.lengths[1:], 1):
+        nodes = (
+            range(1, len(self.tree.lengths))
+            if _reuse_matrices is None
+            else (_changed_branch,)
+        )
+        for node in nodes:
+            time = self.tree.lengths[node]
             duplication, loss = rates[self.branch_groups[node]] * scale
             tip_bound = tip_bounds.get(node)
-            key = (float(duplication), float(loss), time, tip_bound)
+            detection = self._tip_detection(node)
             pulse_event = (
                 event
                 if event is not None and event.node == node
                 else self._fixed_by_node.get(node)
             )
-            if pulse_event is None or (
-                pulse_event.retention == 0 and not _split_zero_event
+            if (
+                pulse_event is not None
+                and pulse_event.retention == 0
+                and not _split_zero_event
             ):
-                if key not in cache:
-                    cache[key] = kernel(
-                        duplication, loss, time, max_count, max_tip_count=tip_bound
+                pulse_event = None
+            # Detection and censoring apply only after the final edge segment.
+            duration = (
+                time if pulse_event is None else time * (1 - pulse_event.fraction)
+            )
+            key = (float(duplication), float(loss), duration, tip_bound, detection)
+            if key not in cache:
+                cache[key] = (
+                    kernel(
+                        duplication, loss, duration, max_count, max_tip_count=tip_bound
                     )
-                matrices[node] = cache[key]
+                    if detection is None
+                    else self._cached_transition(
+                        duplication,
+                        loss,
+                        duration,
+                        max_count,
+                        censor_detection=detection,
+                    )
+                )
+            after = cache[key]
+            if pulse_event is None:
+                matrices[node] = after
             else:
                 before = kernel(
                     duplication, loss, time * pulse_event.fraction, max_count
-                )
-                after_time = time * (1 - pulse_event.fraction)
-                after = kernel(
-                    duplication, loss, after_time, max_count, max_tip_count=tip_bound
                 )
                 pulse = (
                     _pulse
@@ -910,7 +1023,9 @@ class CountLikelihood:
                         pulse_event.retention, pulse_event.multiplicity, max_count
                     )
                 matrices[node] = before @ pulse @ after
-        return matrices
+        return (
+            matrices if _reuse_matrices is None else ChainMap(matrices, _reuse_matrices)
+        )
 
     def _fixed_pulse(self, event, max_count):
         kernel = (
@@ -951,72 +1066,99 @@ class CountLikelihood:
         self._profile_layout = representatives, child_profiles, indices[0]
         return self._profile_layout
 
-    def _prune(self, emissions, matrices, prior):
+    def _prune(
+        self, emissions, matrices, prior, *, reuse=None, save=False, changed=None
+    ):
         representatives, child_profiles, root_profiles = self._observation_profiles()
         size = len(self.tree.parents)
         likelihoods = [None] * size
         scales = [None] * size
-        root_states = slice(None)
-        if len(prior) >= _WIDE_PRUNING_MIN_STATES:
-            support = np.flatnonzero(prior)
-            # These states already have exactly zero mass in this arithmetic.
-            # Rare-family log pruning still uses the full positive prior.
-            root_states = slice(support[0], support[-1] + 1)
+        edge_parts = {} if reuse is None else reuse[2]
+        nodes: range | list[int] = range(size - 1, -1, -1)
+        dirty = set()
+        if reuse is not None:
+            likelihoods, scales = reuse[0].copy(), reuse[1].copy()
+            child = changed
+            path = []
+            while child > 0:
+                dirty.add(child)
+                child = self.tree.parents[child]
+                path.append(child)
+            nodes = path
+        root_states = _root_support(prior)
         root_prior = prior[root_states]
         with np.errstate(divide="ignore"):
-            for node in range(size - 1, -1, -1):
+            for node in nodes:
                 members = representatives[node]
                 if node in emissions:
                     likelihoods[node] = emissions[node][members]
                     continue
-                width = len(prior) if node else len(root_prior)
-                value = np.ones((len(members), width))
+                value = None
                 scale = np.zeros(len(members))
                 for child in self.children[node]:
                     profiles = child_profiles[child]
                     child_values = likelihoods[child]
-                    matrix = matrices[child]
-                    if node == 0:
-                        matrix = matrix[root_states]
-                    if child_values.ndim == 1:
-                        contribution = matrix.T[child_values[profiles]]
+                    if reuse is not None and child not in dirty:
+                        contribution = edge_parts[child].copy()
                     else:
-                        # Contract each distinct child profile once, then map
-                        # its contribution to all matching parent profiles.
-                        if len(prior) >= _WIDE_PRUNING_MIN_STATES:
-                            # Wide count spaces contain long probability tails.
-                            # Shift both inputs by powers of two to avoid most
-                            # subnormal products inside BLAS. Both operands are
-                            # bounded by one, and their dot product is at most
-                            # the number of states before rescaling.
-                            contracted = (child_values * _PRUNING_UPSCALE) @ (
-                                matrix.T * _PRUNING_UPSCALE
-                            )
-                            contracted *= _PRUNING_DOWNSCALE
+                        matrix = matrices[child]
+                        if node == 0:
+                            matrix = matrix[root_states]
+                        if child_values.ndim == 1:
+                            contribution = matrix.T[child_values[profiles]]
                         else:
-                            contracted = child_values @ matrix.T
-                        contribution = contracted[profiles]
+                            # Contract each distinct child profile once, then map
+                            # its contribution to all matching parent profiles.
+                            if len(prior) >= _WIDE_PRUNING_MIN_STATES:
+                                # Wide count spaces contain long probability tails.
+                                # Shift both inputs by powers of two to avoid most
+                                # subnormal products inside BLAS. Both operands are
+                                # bounded by one, and their dot product is at most
+                                # the number of states before rescaling.
+                                contracted = (child_values * _PRUNING_UPSCALE) @ (
+                                    matrix.T * _PRUNING_UPSCALE
+                                )
+                                contracted *= _PRUNING_DOWNSCALE
+                            else:
+                                contracted = child_values @ matrix.T
+                            contribution = contracted[profiles]
+                        if save:
+                            # Only the first factor becomes the mutable parent
+                            # product. Other complete messages stay read-only.
+                            edge_parts[child] = (
+                                contribution.copy()
+                                if value is None or self._subtree_has_missing[child]
+                                else contribution
+                            )
                     # An entirely missing subtree integrates to one over the
                     # unbounded process, including states past the bound.
                     missing = None
                     if self._subtree_has_missing[child]:
                         missing = self.subtree_missing[child][members]
                         contribution[missing] = 1.0
-                    value *= contribution
+                    # The contribution is private to this parent. Use it as
+                    # the first product without allocating an array of ones.
+                    if value is None:
+                        value = contribution
+                    else:
+                        value *= contribution
                     if (child_scale := scales[child]) is not None:
                         inherited_scale = child_scale[profiles]
                         if missing is not None:
                             inherited_scale[missing] = 0.0
                         scale += inherited_scale
-                    likelihoods[child] = scales[child] = None
+                    if not save and reuse is None:
+                        likelihoods[child] = scales[child] = None
                     normalizer = value.max(axis=1)
                     positive = normalizer > 0
                     np.divide(
                         value, normalizer[:, None], where=positive[:, None], out=value
                     )
                     scale += np.log(normalizer)
+                assert value is not None
                 likelihoods[node], scales[node] = value, scale
-            return (np.log(likelihoods[0] @ root_prior) + scales[0])[root_profiles]
+            logs = (np.log(likelihoods[0] @ root_prior) + scales[0])[root_profiles]
+            return (logs, (likelihoods, scales, edge_parts)) if save else logs
 
     def _log_transitions(
         self,
@@ -1028,6 +1170,7 @@ class CountLikelihood:
         _split_zero_event=False,
         factored=False,
         rows=None,
+        only_branch=None,
     ):
         matrices, cache = {}, {}
         tip_bounds = {}
@@ -1043,7 +1186,11 @@ class CountLikelihood:
                 if detection == 1 and count < max_count
             }
         rates = np.asarray(rates)
-        for node, time in enumerate(self.tree.lengths[1:], 1):
+        nodes = (
+            range(1, len(self.tree.lengths)) if only_branch is None else (only_branch,)
+        )
+        for node in nodes:
+            time = self.tree.lengths[node]
             duplication, loss = rates[self.branch_groups[node]] * scale
             pulse_event = (
                 event
@@ -1054,7 +1201,13 @@ class CountLikelihood:
                 pulse_event.retention == 0 and not _split_zero_event
             ):
                 tip_bound = tip_bounds.get(node)
-                key = (float(duplication), float(loss), time, tip_bound)
+                key = (
+                    float(duplication),
+                    float(loss),
+                    time,
+                    tip_bound,
+                    self._tip_detection(node),
+                )
                 if key not in cache:
                     cache[key] = self._cached_transition(
                         duplication,
@@ -1063,6 +1216,7 @@ class CountLikelihood:
                         max_count,
                         log=True,
                         max_tip_count=tip_bound,
+                        censor_detection=self._tip_detection(node),
                     )
                 matrices[node] = cache[key]
                 continue
@@ -1075,8 +1229,11 @@ class CountLikelihood:
                 time * (1 - pulse_event.fraction),
                 max_count,
                 log=True,
+                censor_detection=self._tip_detection(node),
             )
-            factors = _log_pulse_factors(before, after, pulse_event)
+            factors = _log_pulse_factors(
+                before, after, pulse_event, observed_after=node in self._censored_tips
+            )
             if factored:
                 matrices[node] = factors
                 continue
@@ -1086,7 +1243,9 @@ class CountLikelihood:
             matrices[node] = matrix
         return matrices
 
-    def _prune_log(self, matrices, root_mean, max_count, rows):
+    def _prune_log(
+        self, matrices, root_mean, max_count, rows, *, cache=None, changed=None
+    ):
         states = np.arange(max_count + 1)
         prior = np.full(max_count + 1, -np.inf)
         single_root_state = root_mean == 1
@@ -1094,55 +1253,89 @@ class CountLikelihood:
             prior[1:] = -np.log(root_mean) + np.arange(max_count) * np.log1p(
                 -1 / root_mean
             )
-        likelihoods = {}
-        exact_counts = {}
-        for column, node in enumerate(self.tree.tip_nodes):
-            counts = self.counts[rows, column]
-            missing = np.isnan(counts)
-            detection = self.detection[column]
-            if detection == 1:
-                exact_counts[node] = (
-                    np.where(missing, 0, counts).astype(np.intp),
-                    missing,
-                )
-                continue
-            distinct, inverse = np.unique(
-                np.where(missing, 0, counts), return_inverse=True
-            )
-            value = binom.logpmf(distinct[:, None], states[None, :], detection)[inverse]
-            value[missing] = 0.0
-            likelihoods[node] = value
-        for node in range(len(self.tree.parents) - 1, -1, -1):
+        if changed is None:
+            likelihoods: dict[int, np.ndarray] = {}
+            exact_counts: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+            edges: dict[int, np.ndarray] = {}
+            self._log_tip_messages(rows, states, likelihoods, exact_counts)
+            todo: range | list[int] = range(len(self.children) - 1, -1, -1)
+            dirty: set[int] = set()
+        else:
+            original, exact_counts, edges = cache
+            likelihoods = original.copy()
+            path = []
+            dirty = set()
+            while changed > 0:
+                dirty.add(changed)
+                changed = self.tree.parents[changed]
+                path.append(changed)
+            todo = path
+        for node in todo:
             if not self.children[node]:
                 continue
             single_state = node == 0 and single_root_state
             value = np.zeros((len(rows), 1 if single_state else max_count + 1))
             for child in self.children[node]:
-                edge = matrices[child]
-                factors = edge if isinstance(edge, tuple) else (edge,)
-                if single_state:
-                    factors = (factors[0][1:2], *factors[1:])
-                if (tip := exact_counts.pop(child, None)) is not None:
-                    counts, missing = tip
-                    contribution = factors[-1].T[counts]
+                if changed is not None and child not in dirty:
+                    contribution = edges[child]
                 else:
-                    contribution = _log_pruning_contribution(
-                        factors[-1], likelihoods.pop(child)
+                    contribution = self._log_edge_message(
+                        matrices[child],
+                        single_state,
+                        likelihoods.get(child),
+                        exact_counts.get(child),
+                        child,
+                        rows,
                     )
-                # Only these families need log arithmetic. Project their
-                # messages through the edge factors without composing a dense
-                # log transition for every pair of ancestral and tip states.
-                for factor in reversed(factors[:-1]):
-                    contribution = _log_pruning_contribution(factor, contribution)
-                if tip is not None:
-                    contribution[missing] = 0.0
-                if self._subtree_has_missing[child]:
-                    contribution[self.subtree_missing[child][rows]] = 0.0
+                if cache is None:
+                    likelihoods.pop(child, None)
+                elif changed is None:
+                    edges[child] = contribution
                 value += contribution
             likelihoods[node] = value
+        if cache is not None and changed is None:
+            cache.extend((likelihoods, exact_counts, edges))
         if single_root_state:
             return likelihoods[0][:, 0]
         return logsumexp(likelihoods[0] + prior[None, :], axis=1)
+
+    def _log_tip_messages(self, rows, states, likelihoods, exact_counts):
+        for column, node in enumerate(self.tree.tip_nodes):
+            counts = self.counts[rows, column]
+            missing = np.isnan(counts)
+            detection = self.detection[column]
+            if detection == 1 or node in self._censored_tips:
+                exact_counts[node] = (
+                    np.where(missing, 0, counts).astype(np.intp),
+                    missing,
+                )
+            else:
+                distinct, inverse = np.unique(
+                    np.where(missing, 0, counts), return_inverse=True
+                )
+                value = binom.logpmf(distinct[:, None], states[None, :], detection)[
+                    inverse
+                ]
+                value[missing] = 0.0
+                likelihoods[node] = value
+
+    def _log_edge_message(self, edge, single_state, values, tip, node, rows):
+        factors = edge if isinstance(edge, tuple) else (edge,)
+        if single_state:
+            factors = (factors[0][1:2], *factors[1:])
+        if tip is not None:
+            counts, missing = tip
+            contribution = factors[-1].T[counts]
+        else:
+            contribution = _log_pruning_contribution(factors[-1], values)
+        # Apply WGD factors without composing a dense log transition.
+        for factor in reversed(factors[:-1]):
+            contribution = _log_pruning_contribution(factor, contribution)
+        if tip is not None:
+            contribution[missing] = 0.0
+        if self._subtree_has_missing[node]:
+            contribution[self.subtree_missing[node][rows]] = 0.0
+        return contribution
 
     def _selection_logs(self, rates, scale, root_mean, event):
         rates = np.asarray(rates, dtype=float)
@@ -1342,7 +1535,7 @@ class CountLikelihood:
             values = self.counts[:, column]
             missing = np.isnan(values)
             probability = self.detection[column]
-            if probability == 1:
+            if probability == 1 or node in self._censored_tips:
                 # Exact tip counts select a transition column. The placeholder
                 # index for missing counts is replaced by one during pruning.
                 emissions[node] = np.where(missing, 0, values).astype(np.intp)
@@ -1354,44 +1547,155 @@ class CountLikelihood:
             emissions[node] = matrix
         return emissions
 
-    def family_log_likelihoods(
-        self, rates, root_mean, max_count, event=None, *, _split_zero_event=False
+    def _rare_observed(
+        self, rates, scale, mean, bound, event, rare, *, split_zero, cache, changed
     ):
-        if max_count < np.nanmax(self.counts):
-            raise ValueError("Maximum state count is below an observed count.")
-        prior = root_probabilities(root_mean, max_count)
+        same_rows = changed is not None and cache and np.array_equal(cache[0], rare)
+        only_branch = changed if same_rows else None
+        matrices = self._log_transitions(
+            rates,
+            scale,
+            bound,
+            event,
+            _split_zero_event=split_zero,
+            factored=True,
+            rows=rare,
+            only_branch=only_branch,
+        )
+        if same_rows:
+            messages = cache[1]
+            matrices = ChainMap(matrices, cache[2])
+        else:
+            messages = [] if changed is None and cache is not None else None
+        logs = self._prune_log(
+            matrices, mean, bound, rare, cache=messages, changed=only_branch
+        )
+        if changed is None and cache is not None:
+            cache.extend((rare, messages, matrices))
+        return logs
+
+    def _bounded_emissions(self, max_count):
         emissions = self._emissions(max_count)
         # With perfect detection a leaf message selects only the observed
         # columns. Keep all ancestral and pulse states at the original bound.
-        tip_bounds = (
-            {
-                node: count
-                for node, values in emissions.items()
-                if values.ndim == 1 and (count := int(values.max())) < max_count
+        tip_bounds = {
+            node: count
+            for node, values in emissions.items()
+            if values.ndim == 1 and (count := int(values.max())) < max_count
+        }
+        tip_maxima = getattr(self, "_full_tip_maxima", None)
+        if tip_maxima is not None:
+            tip_bounds = {
+                node: value
+                for node, value in tip_maxima.items()
+                if emissions[node].ndim == 1 and value < max_count
             }
-            if max_count >= _GEOMETRIC_RECURRENCE_MIN_COUNT
-            else None
-        )
+        return emissions, tip_bounds
+
+    def family_log_likelihoods(
+        self,
+        rates,
+        root_mean,
+        max_count,
+        event=None,
+        *,
+        _split_zero_event=False,
+        _cache=None,
+        _changed_branch=None,
+        _category_logs=None,
+        _transition_sets=None,
+        _root_messages=None,
+    ):
+        batch = getattr(self, "_family_batch_size", 0)
+        if (
+            batch
+            and len(self.counts) > batch
+            and _cache is None
+            and _category_logs is None
+            and _root_messages is None
+        ):
+            return np.concatenate(
+                [
+                    self._subset_rows(
+                        slice(start, start + batch)
+                    ).family_log_likelihoods(
+                        rates,
+                        root_mean,
+                        max_count,
+                        event,
+                        _split_zero_event=_split_zero_event,
+                    )
+                    for start in range(0, len(self.counts), batch)
+                ]
+            )
+        if max_count < np.nanmax(self.counts):
+            raise ValueError("Maximum state count is below an observed count.")
+        prior = root_probabilities(root_mean, max_count)
+        if _root_messages is not None:
+            # A different root mean can change the represented state range.
+            # Only reuse normalized subtrees with the same state support.
+            support, messages = _root_messages
+            if support != _root_support(prior):
+                _root_messages = None
+        if _root_messages is not None:
+            root_prior = prior[support]
+            root_profiles = self._observation_profiles()[2]
+        elif _changed_branch is not None:
+            emissions = {}
+            width = _cache[0][0][_changed_branch].shape[1]
+            tip_bounds = {_changed_branch: width - 1} if width <= max_count else {}
+        else:
+            emissions, tip_bounds = self._bounded_emissions(max_count)
         pulse = None
-        if event is not None and (event.retention != 0 or _split_zero_event):
+        if (
+            event is not None
+            and (event.retention != 0 or _split_zero_event)
+            and not _transition_sets
+            and _root_messages is None
+        ):
             # The event matrix only depends on retention and multiplicity, not
             # on the background branch rates or the family's rate category.
             pulse = multiplication_transition(
                 event.retention, event.multiplicity, max_count
             )
         observed_logs, selection_logs = [], []
-        for scale in self.rate_scales:
-            transitions = self.transitions(
-                rates,
-                scale,
-                max_count,
-                event,
-                _split_zero_event=_split_zero_event,
-                _kernel=self._cached_transition,
-                _pulse=pulse,
-                _tip_bounds=tip_bounds,
-            )
-            logs = self._prune(emissions, transitions, prior)
+        for category, scale in enumerate(self.rate_scales):
+            reuse = _cache[category] if _changed_branch is not None else None
+            if _root_messages is not None:
+                inside, scales = messages[category]
+                with np.errstate(divide="ignore"):
+                    logs = (np.log(inside @ root_prior) + scales)[root_profiles]
+            else:
+                if _transition_sets is not None and category in _transition_sets:
+                    transitions = _transition_sets[category]
+                else:
+                    transitions = self.transitions(
+                        rates,
+                        scale,
+                        max_count,
+                        event,
+                        _split_zero_event=_split_zero_event,
+                        _kernel=self._cached_transition,
+                        _pulse=pulse,
+                        _tip_bounds=tip_bounds,
+                        _reuse_matrices=reuse[0] if reuse is not None else None,
+                        _changed_branch=_changed_branch,
+                    )
+                    if _transition_sets is not None:
+                        _transition_sets[category] = transitions
+                if _cache is not None and reuse is None:
+                    logs, pruning = self._prune(
+                        emissions, transitions, prior, save=True
+                    )
+                    _cache.append((transitions, pruning, []))
+                else:
+                    logs = self._prune(
+                        emissions,
+                        transitions,
+                        prior,
+                        reuse=reuse[1] if reuse is not None else None,
+                        changed=_changed_branch,
+                    )
             # Scaling cannot recover a transition or latent-state contribution
             # that underflowed before normalization. Evaluate rare families in
             # the log semiring, with the same state bound and probability law.
@@ -1405,20 +1709,26 @@ class CountLikelihood:
             )
             rare = np.flatnonzero(logs < arithmetic_limit)
             if len(rare):
-                log_transitions = self._log_transitions(
+                cache = (
+                    _cache[category][2]
+                    if _cache is not None and _category_logs is None
+                    else None
+                )
+                logs[rare] = self._rare_observed(
                     rates,
                     scale,
+                    root_mean,
                     max_count,
                     event,
-                    _split_zero_event=_split_zero_event,
-                    factored=True,
-                    rows=rare,
-                )
-                logs[rare] = self._prune_log(
-                    log_transitions, root_mean, max_count, rare
+                    rare,
+                    split_zero=_split_zero_event,
+                    cache=cache,
+                    changed=_changed_branch,
                 )
             observed_logs.append(logs)
             selection_logs.append(self._selection_logs(rates, scale, root_mean, event))
+            if _category_logs is not None:
+                _category_logs.append((logs, selection_logs[-1], rare))
         scale_log = np.log(len(self.rate_scales))
         observed_log = (
             _logsum_probabilities(np.stack(observed_logs), axis=0) - scale_log
@@ -1439,19 +1749,34 @@ class CountLikelihood:
             self.family_log_likelihoods(rates, root_mean, max_count, event).sum()
         )
 
-    def convergence(self, rates, root_mean, max_count, event=None):
+    def convergence(
+        self,
+        rates,
+        root_mean,
+        max_count,
+        event=None,
+        *,
+        split_zero_events=False,
+        _lower=None,
+    ):
         """Per-family doubling error, including the q->0+ split-edge boundary."""
         # The positive-q limit has a truncated latent count at the pulse even
         # though q=0 uses the exact full-edge kernel. Evaluate the split kernel
         # at exactly zero, so no epsilon perturbation changes the probability law.
         checks = (
-            (False, True) if event is not None and event.retention == 0 else (False,)
+            (False, True)
+            if split_zero_events or (event is not None and event.retention == 0)
+            else (False,)
         )
         error = 0.0
         for split_zero in checks:
-            lower = self.family_log_likelihoods(
-                rates, root_mean, max_count, event, _split_zero_event=split_zero
-            )
+            # The ordinary bound was also evaluated for the reported likelihood.
+            # The split-edge limit at zero retention is a separate calculation.
+            lower = _lower
+            if lower is None or split_zero:
+                lower = self.family_log_likelihoods(
+                    rates, root_mean, max_count, event, _split_zero_event=split_zero
+                )
             upper = self.family_log_likelihoods(
                 rates, root_mean, 2 * max_count, event, _split_zero_event=split_zero
             )

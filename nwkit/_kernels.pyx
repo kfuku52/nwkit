@@ -1,0 +1,632 @@
+# cython: language_level=3, wraparound=False
+"""Numeric tree kernels. Callers own the arrays and parallel work partition."""
+
+from libc.float cimport DBL_MANT_DIG
+from libc.stdint cimport uint32_t, uint64_t
+from libc.math cimport exp, fma, frexp, isfinite, ldexp, log, log1p, sqrt
+import math
+import numpy as np
+
+
+cdef inline Py_ssize_t _lca(
+    Py_ssize_t a, Py_ssize_t b,
+    const Py_ssize_t[::1] depths, const Py_ssize_t[:, ::1] parents,
+) except -1 nogil:
+    cdef Py_ssize_t level, difference, x, y
+    if depths[a] < depths[b]:
+        a, b = b, a
+    difference = depths[a] - depths[b]
+    level = 0
+    while difference > 0:
+        if difference & 1:
+            a = parents[level, a]
+        difference >>= 1
+        level += 1
+    if a == b:
+        return a
+    for level in range(parents.shape[0] - 1, -1, -1):
+        x, y = parents[level, a], parents[level, b]
+        if x != y:
+            a, b = x, y
+    return parents[0, a]
+
+
+cdef inline Py_ssize_t _mad_ancestor(
+    Py_ssize_t first, Py_ssize_t second,
+    const Py_ssize_t[:, ::1] minima, const unsigned char[::1] levels,
+) except -1 nogil:
+    # The least parent index in (first, second] in preorder is the LCA.
+    # Two overlapping power-of-two blocks cover that interval.
+    cdef Py_ssize_t level, left, right
+    if first > second:
+        first, second = second, first
+    level = levels[second - first]
+    left = minima[level, first + 1]
+    right = minima[level, second - ((<Py_ssize_t>1) << level) + 1]
+    return min(left, right)
+
+
+def mad_pair_sums(
+    const Py_ssize_t[::1] tips, const Py_ssize_t[:, ::1] minima,
+    const unsigned char[::1] levels, const double[::1] depths, double scale,
+):
+    """Accumulate all effective pairs in tip-name order without a pair matrix."""
+    weights = np.zeros(depths.shape[0])
+    constants = np.zeros(depths.shape[0])
+    cdef double[::1] cut = weights, offset = constants
+    cdef Py_ssize_t i, j, a, b, ancestor
+    cdef double distance, ratio, weight, ca, cb, difference, objective = 0.0
+    with nogil:
+        for i in range(tips.shape[0]):
+            a = tips[i]
+            for j in range(i + 1, tips.shape[0]):
+                b = tips[j]
+                ancestor = _mad_ancestor(a, b, minima, levels)
+                distance = depths[a] + depths[b] - 2 * depths[ancestor]
+                if distance <= 0:
+                    raise ValueError("MAD rooting requires at least 3 effective leaves.")
+                ratio = scale / distance
+                weight = ratio * ratio
+                cut[a] += weight
+                cut[b] += weight
+                cut[ancestor] -= 2 * weight
+                ca = weight * (distance - 2 * depths[a])
+                cb = weight * (distance - 2 * depths[b])
+                offset[a] += ca
+                offset[b] += cb
+                offset[ancestor] -= ca + cb
+                difference = depths[a] - depths[b]
+                objective += weight * difference * difference
+    return weights.tolist(), constants.tolist(), objective
+
+
+def mad_exact_pair_sums(
+    const Py_ssize_t[::1] tips, const Py_ssize_t[:, ::1] minima,
+    const unsigned char[::1] levels, list depths, double scale,
+    object depth_denominator, int weight_shift,
+):
+    """Retain arbitrary-precision integer depths and weights for extreme ranges."""
+    cdef list cut = [0] * len(depths), offset = [0] * len(depths)
+    cdef Py_ssize_t i, j, a, b, ancestor
+    cdef double distance, ratio
+    cdef int shift, exponent, bits = <int>DBL_MANT_DIG
+    cdef object pair, weight, mantissa, ca, cb, difference, objective = 0
+    for i in range(tips.shape[0]):
+        a = tips[i]
+        for j in range(i + 1, tips.shape[0]):
+            b = tips[j]
+            ancestor = _mad_ancestor(a, b, minima, levels)
+            pair = depths[a] + depths[b] - 2 * depths[ancestor]
+            if pair <= 0:
+                raise ValueError("MAD rooting requires at least 3 effective leaves.")
+            distance = pair / depth_denominator
+            ratio = scale / distance
+            # Recover the full binary significand without reducing a ratio
+            # for every pair. The smallest ratio fixes the common exponent.
+            mantissa = <unsigned long long>ldexp(frexp(ratio, &exponent), bits)
+            shift = weight_shift + 2 * (exponent - bits)
+            weight = (mantissa * mantissa) << shift
+            cut[a] += weight
+            cut[b] += weight
+            cut[ancestor] -= 2 * weight
+            ca = weight * (pair - 2 * depths[a])
+            cb = weight * (pair - 2 * depths[b])
+            offset[a] += ca
+            offset[b] += cb
+            offset[ancestor] -= ca + cb
+            difference = depths[a] - depths[b]
+            objective += weight * difference * difference
+    return cut, offset, objective
+
+
+def ancestors(
+    const Py_ssize_t[::1] depths, const Py_ssize_t[:, ::1] parents,
+    const Py_ssize_t[:, :] left, const Py_ssize_t[:, :] right,
+    Py_ssize_t[:, ::1] result,
+):
+    cdef Py_ssize_t i, j
+    with nogil:
+        for i in range(result.shape[0]):
+            for j in range(result.shape[1]):
+                result[i, j] = _lca(left[i, j], right[i, j], depths, parents)
+
+
+def shared_variance(
+    const Py_ssize_t[::1] depths, const Py_ssize_t[:, ::1] parents,
+    const Py_ssize_t[::1] rows, const Py_ssize_t[::1] columns,
+    const double[::1] variances, double[:, ::1] result,
+):
+    """Write a disjoint block of rows, without a matrix of ancestor indices."""
+    cdef Py_ssize_t i, j
+    with nogil:
+        for i in range(result.shape[0]):
+            for j in range(result.shape[1]):
+                result[i, j] = variances[_lca(rows[i], columns[j], depths, parents)]
+
+
+def path_lengths(
+    const Py_ssize_t[::1] depths, const Py_ssize_t[:, ::1] parents,
+    const double[:, ::1] jumps, const Py_ssize_t[:, :] nodes,
+    const Py_ssize_t[:, :] origins, double[:, ::1] result,
+):
+    """Sum jumps in increasing order, retaining the Neumaier correction."""
+    cdef Py_ssize_t i, j, node, steps, level
+    cdef double total, correction, length, updated
+    with nogil:
+        for i in range(result.shape[0]):
+            for j in range(result.shape[1]):
+                node = nodes[i, j]
+                steps = depths[node] - depths[origins[i, j]]
+                total = correction = 0.0
+                level = 0
+                while steps > 0:
+                    if steps & 1:
+                        length = jumps[level, node]
+                        updated = total + length
+                        if total >= length:
+                            correction += (total - updated) + length
+                        else:
+                            correction += (length - updated) + total
+                        total = updated
+                        node = parents[level, node]
+                    level += 1
+                    steps >>= 1
+                result[i, j] = total + correction
+
+
+def patristic_rows(
+    list names, const Py_ssize_t[::1] tips, const Py_ssize_t[::1] offsets,
+    const Py_ssize_t[::1] neighbours, const double[::1] lengths,
+):
+    """Walk from each tip in input order, keeping only one row of scratch space."""
+    cdef Py_ssize_t n = offsets.shape[0] - 1
+    cdef Py_ssize_t[::1] stack = np.empty(n, dtype=np.intp)
+    cdef Py_ssize_t[::1] previous = np.empty(n, dtype=np.intp)
+    cdef double[::1] distance = np.empty(n)
+    cdef Py_ssize_t[::1] ordered = np.empty(tips.shape[0], dtype=np.intp)
+    cdef Py_ssize_t[::1] tip_id = np.full(n, -1, dtype=np.intp)
+    cdef Py_ssize_t i, j, node, other, edge, size, count
+    cdef dict result = {}, row
+    for i in range(tips.shape[0]):
+        tip_id[tips[i]] = i
+    for i in range(tips.shape[0]):
+        with nogil:
+            node = tips[i]
+            stack[0] = node
+            previous[node] = -1
+            distance[node] = 0.0
+            size, count = 1, 0
+            while size:
+                size -= 1
+                node = stack[size]
+                if tip_id[node] >= 0:
+                    ordered[count] = node
+                    count += 1
+                for edge in range(offsets[node], offsets[node + 1]):
+                    other = neighbours[edge]
+                    if other != previous[node]:
+                        previous[other] = node
+                        distance[other] = distance[node] + lengths[edge]
+                        stack[size] = other
+                        size += 1
+        row = {}
+        for j in range(count):
+            node = ordered[j]
+            row[names[tip_id[node]]] = distance[node]
+        result[names[i]] = row
+    return result
+
+
+def affine_covariance(
+    const Py_ssize_t[::1] depths, const Py_ssize_t[:, ::1] parents,
+    const Py_ssize_t[::1] indices, const double[::1] factors,
+    const double[::1] loadings, const double[::1] variances,
+    double[:, ::1] result,
+):
+    """Fill both triangles and signal when the log-space evaluation is needed."""
+    cdef Py_ssize_t i, j, a, b, ancestor
+    cdef double value, factor
+    with nogil:
+        for i in range(indices.shape[0]):
+            a = indices[i]
+            result[i, i] = variances[a]
+            for j in range(i + 1, indices.shape[0]):
+                b = indices[j]
+                if a == b:
+                    value = variances[a]
+                else:
+                    ancestor = _lca(a, b, depths, parents)
+                    factor = factors[ancestor]
+                    value = loadings[a] * loadings[b] * factor
+                    if not isfinite(value) or (value == 0 and factor > 0):
+                        with gil:
+                            return False
+                result[i, j] = result[j, i] = value
+    return True
+
+
+def propagate_affine(
+    const Py_ssize_t[:] parents, const double[:] slopes, double[::1] state,
+    Py_ssize_t start=0,
+):
+    """Propagate pre-drawn innovations in place, optionally skipping a fixed root."""
+    cdef Py_ssize_t i, parent
+    cdef double value
+    with nogil:
+        for i in range(start, state.shape[0]):
+            parent = parents[i]
+            value = 0.0 if parent < 0 else state[parent]
+            state[i] = slopes[i] * value + state[i]
+
+
+def whitening_coefficients(
+    const Py_ssize_t[::1] destinations, const Py_ssize_t[::1] first,
+    const Py_ssize_t[::1] second, const Py_ssize_t[::1] rows,
+    double[::1] precision, const double[:] slopes, const double[:] innovations,
+    double root_variance, double logdet,
+):
+    """Prepare rotations in postorder, preserving Python's correctly scaled hypot."""
+    cdef Py_ssize_t i, dest, n = destinations.shape[0]
+    cdef double left, right, norm, divisor, variance
+    # A platform C hypot can round differently from math.hypot. Optimizers
+    # compare nearby likelihoods, so use the original function for both norms.
+    cdef object norm2 = math.hypot
+    cosines, sines, scales = np.ones(n), np.zeros(n), np.empty(n)
+    cdef double[::1] c = cosines, s = sines, inv = scales
+    for i in range(n):
+        dest = destinations[i]
+        norm = precision[first[i]]
+        if rows[i] >= 0:
+            left, right = norm, precision[second[i]]
+            norm = norm2(left, right)
+            if norm:
+                c[i], s[i] = left / norm, right / norm
+        variance = root_variance if dest == 0 else innovations[dest]
+        divisor = norm2(1.0, norm * sqrt(variance))
+        logdet += 2 * log(divisor)
+        inv[i] = 1 / divisor
+        precision[dest] = norm * (slopes[dest] / divisor) if dest else norm
+    return cosines, sines, scales, logdet
+
+
+cdef inline double _logaddexp(double x, double y) noexcept nogil:
+    # The equality branch also handles two impossible states (-inf, -inf).
+    if x == y:
+        return x + 0.69314718055994530942
+    if x > y:
+        return x + log1p(exp(y - x))
+    return y + log1p(exp(x - y))
+
+
+def mk_parent(terms, Py_ssize_t rows, Py_ssize_t states):
+    """Combine child messages in order, without a characters x states² temporary."""
+    result = np.zeros((rows, states))
+    scales = np.empty(rows)
+    cdef double[:, ::1] output = result
+    cdef double[::1] maxima = scales
+    cdef const double[:, :] matrix, inside
+    cdef Py_ssize_t row, i, j
+    cdef double total, scale
+    for matrix, inside in terms:
+        with nogil:
+            for row in range(rows):
+                for i in range(states):
+                    total = matrix[i, 0] + inside[row, 0]
+                    for j in range(1, states):
+                        total = _logaddexp(total, matrix[i, j] + inside[row, j])
+                    output[row, i] += total
+    with nogil:
+        for row in range(rows):
+            scale = output[row, 0]
+            for i in range(1, states):
+                if output[row, i] > scale:
+                    scale = output[row, i]
+            maxima[row] = scale
+            if isfinite(scale):
+                for i in range(states):
+                    output[row, i] -= scale
+    return result, scales
+
+
+cdef int _weighted_log_prefix(double[::1] column, double weight) except -1 nogil:
+    # Walk backwards so the previous doubling step is still available.
+    cdef Py_ssize_t shift = 1, i
+    cdef double offset
+    while shift < column.shape[0]:
+        offset = shift * weight
+        for i in range(column.shape[0] - 1, shift - 1, -1):
+            column[i] = _logaddexp(column[i], offset + column[i - shift])
+        shift *= 2
+    return 0
+
+
+def log_geometric_transition(
+    double log_a, double log_b, double log_one,
+    Py_ssize_t bound, Py_ssize_t cap, Py_ssize_t block,
+):
+    """Log-domain offspring convolution, preserving the blocked prefix order."""
+    matrix = np.full((bound + 1, cap + 1), -np.inf)
+    cdef double[:, ::1] result = matrix
+    cdef double[::1] positive = np.full(bound, -np.inf)
+    cdef double[::1] column = np.empty(bound)
+    cdef bint blocked = bound >= 8 * block and -log_a * (block - 1) <= 1024
+    cdef double[::1] carry = np.empty((bound - 1) // block if blocked else 0)
+    cdef Py_ssize_t i, k, j, start, stop
+    cdef double prefix, offset
+    with nogil:
+        result[0, 0] = 0.0
+        for i in range(bound):
+            result[i + 1, 0] = (i + 1) * log_a
+        for k in range(1, cap + 1):
+            # The last ancestor either produces one copy or continues the
+            # positive geometric tail. Extinction adds a weighted prefix.
+            for i in range(bound):
+                positive[i] = _logaddexp(log_one + result[i, k - 1], log_b + positive[i])
+                column[i] = positive[i]
+            if blocked:
+                for j in range(carry.shape[0] + 1):
+                    start = j * block
+                    stop = min(start + block, bound)
+                    prefix = column[start]
+                    for i in range(start + 1, stop):
+                        offset = log_a * (i - start)
+                        prefix = _logaddexp(prefix, column[i] - offset)
+                        column[i] = prefix + offset
+                    if j < carry.shape[0]:
+                        carry[j] = column[stop - 1]
+                _weighted_log_prefix(carry, log_a * block)
+                for i in range(block, bound):
+                    offset = log_a + log_a * (i % block)
+                    column[i] = _logaddexp(column[i], carry[i // block - 1] + offset)
+            else:
+                _weighted_log_prefix(column, log_a)
+            for i in range(bound):
+                result[i + 1, k] = column[i]
+    return matrix
+
+
+def censored_columns(
+    double extinction, double continuation, double coefficient, double[:, ::1] by_count,
+):
+    """Fill the observed counts below the censoring threshold."""
+    cdef Py_ssize_t i, j, bound = by_count.shape[1] - 1
+    cdef double[::1] positive = np.zeros(bound)
+    with nogil:
+        by_count[0, 0] = 1.0
+        for i in range(1, bound + 1):
+            by_count[0, i] = by_count[0, i - 1] * extinction
+        for j in range(1, by_count.shape[0]):
+            for i in range(bound):
+                positive[i] = continuation * positive[i] + coefficient * by_count[j - 1, i]
+                by_count[j, i + 1] = positive[i] + extinction * by_count[j, i]
+
+
+def geometric_transition(double extinction, double ratio, double coefficient,
+                         Py_ssize_t bound, Py_ssize_t tip_bound):
+    """Geometric offspring convolution in ancestral-count order."""
+    matrix = np.empty((bound + 1, tip_bound + 1), dtype=np.float64)
+    cdef double[:, ::1] result = matrix
+    cdef Py_ssize_t i, j
+    cdef double tail
+    matrix[0] = 0.0
+    result[0, 0] = 1.0
+    with nogil:
+        for i in range(1, bound + 1):
+            result[i, 0] = extinction * result[i - 1, 0]
+            tail = 0.0
+            for j in range(1, tip_bound + 1):
+                tail = fma(coefficient, result[i - 1, j - 1], ratio * tail)
+                result[i, j] = extinction * result[i - 1, j] + tail
+    return matrix
+
+
+def rotate(
+    double[:, ::1] state, double[:, :] result,
+    const Py_ssize_t[::1] destinations, const Py_ssize_t[::1] first,
+    const Py_ssize_t[::1] second, const Py_ssize_t[::1] residual_rows,
+    const double[::1] cosine, const double[::1] sine, const double[::1] scales,
+):
+    """Apply whitening rotations in the supplied order without gathering row copies."""
+    cdef Py_ssize_t i, j, source1, source2, dest, row
+    cdef double c, s, scale, left, right
+    with nogil:
+        for i in range(destinations.shape[0]):
+            source1, source2 = first[i], second[i]
+            dest, row = destinations[i], residual_rows[i]
+            c, s, scale = cosine[i], sine[i], scales[i]
+            for j in range(state.shape[1]):
+                left, right = state[source1, j], state[source2, j]
+                state[dest, j] = (c * left + s * right) * scale
+                if row >= 0:
+                    result[row, j] = s * left - c * right
+
+
+def propagate(const Py_ssize_t[::1] parents, const double[::1] deviations,
+              double[:, ::1] states):
+    """Propagate pre-drawn Brownian increments in preorder."""
+    cdef Py_ssize_t i, j, parent
+    with nogil:
+        for i in range(1, states.shape[0]):
+            parent = parents[i]
+            for j in range(states.shape[1]):
+                states[i, j] = states[parent, j] + deviations[i] * states[i, j]
+
+
+def scalar_moments(const Py_ssize_t[::1] parents, const Py_ssize_t[::1] counts,
+                   double[:, ::1] means, double[:, ::1] sums):
+    """Merge child moments in input order, separately for each replicate."""
+    cdef Py_ssize_t n = parents.shape[0]
+    cdef Py_ssize_t[::1] first = np.full(n, -1, dtype=np.intp)
+    cdef Py_ssize_t[::1] sibling = np.empty(n, dtype=np.intp)
+    cdef Py_ssize_t node, child, parent, k
+    cdef double merged, size, total, delta
+    with nogil:
+        for node in range(n - 1, 0, -1):
+            parent = parents[node]
+            sibling[node] = first[parent]
+            first[parent] = node
+        for node in range(n - 1, -1, -1):
+            child = first[node]
+            if child < 0:
+                continue
+            merged = counts[child]
+            for k in range(means.shape[1]):
+                means[node, k] = 0.0 + means[child, k]
+                sums[node, k] = sums[child, k]
+            child = sibling[child]
+            while child >= 0:
+                size = counts[child]
+                total = merged + size
+                for k in range(means.shape[1]):
+                    delta = means[child, k] - means[node, k]
+                    sums[node, k] += sums[child, k] + delta * delta * merged * size / total
+                    means[node, k] += delta * (size / total)
+                merged = total
+                child = sibling[child]
+
+
+def ancestor_row(
+    const Py_ssize_t[::1] depths, const Py_ssize_t[::1] gaps,
+    Py_ssize_t left, const Py_ssize_t[::1] right, Py_ssize_t[::1] scratch,
+):
+    """Prefix minima on both sides of a DFS tip, then gather requested ranks."""
+    output = np.empty(right.shape[0], dtype=np.intp)
+    cdef Py_ssize_t[::1] result = output
+    cdef Py_ssize_t i, depth
+    with nogil:
+        scratch[left] = depths[left]
+        depth = depths[left]
+        for i in range(left - 1, -1, -1):
+            depth = min(depth, gaps[i])
+            scratch[i] = depth
+        depth = depths[left]
+        for i in range(left + 1, depths.shape[0]):
+            depth = min(depth, gaps[i - 1])
+            scratch[i] = depth
+        for i in range(right.shape[0]):
+            result[i] = scratch[right[i]]
+    return output
+
+
+def shift_regimes(
+    const Py_ssize_t[:] parents, const Py_ssize_t[:] labels, const double[:] slopes,
+    const double[:] weights, double[:, ::1] design, gradient=None,
+):
+    """Propagate OU design rows and their optional derivative in preorder."""
+    cdef Py_ssize_t node, col, parent
+    cdef const double[:] times, dweights
+    cdef double[:, ::1] derivative
+    cdef bint differentiate = gradient is not None
+    if differentiate:
+        times, dweights, derivative = gradient
+    with nogil:
+        for node in range(1, parents.shape[0]):
+            parent = parents[node]
+            for col in range(1, design.shape[1]):
+                if differentiate:
+                    derivative[node, col] = slopes[node] * (
+                        derivative[parent, col] - times[node] * design[parent, col]
+                    )
+                design[node, col] = slopes[node] * design[parent, col]
+            if labels[node] != 0:
+                design[node, labels[node]] += weights[node]
+                if differentiate:
+                    derivative[node, labels[node]] += dweights[node]
+
+
+def shift_tip_times(
+    const Py_ssize_t[::1] parents, const Py_ssize_t[::1] leaves,
+    const double[::1] times, const Py_ssize_t[::1] nodes,
+    const Py_ssize_t[:, ::1] intervals, double[::1] durations,
+):
+    """Pack each branch's actual descendant durations, starting at its parent."""
+    cdef double[::1] ages = np.empty(times.shape[0])
+    cdef Py_ssize_t i, node, first, last, child, row, pos = 0
+    with nogil:
+        for i in range(nodes.shape[0]):
+            node = nodes[i]
+            first, last = intervals[i, 0], intervals[i, 1]
+            ages[node] = times[node]
+            for child in range(node + 1, leaves[last - 1] + 1):
+                ages[child] = ages[parents[child]] + times[child]
+            for row in range(first, last):
+                durations[pos] = ages[leaves[row]]
+                pos += 1
+
+
+def encode_codon_row(
+    str sequence, name, const unsigned char[::1] symbols,
+    uint64_t[:, :, ::1] cache, uint64_t[::1] output, decode,
+):
+    """Only construct a Python token for the first occurrence of each codon."""
+    cdef Py_ssize_t j, start
+    cdef unsigned int a, b, c
+    cdef uint64_t mask
+    for j in range(output.shape[0]):
+        start = 3 * j
+        a, b, c = ord(sequence[start]), ord(sequence[start + 1]), ord(sequence[start + 2])
+        if a < 128 and b < 128 and c < 128:
+            a, b, c = symbols[a], symbols[b], symbols[c]
+            mask = cache[a, b, c]
+            if mask == 0:
+                mask = decode(sequence[start:start + 3], name, j)
+                cache[a, b, c] = mask
+        else:
+            mask = decode(sequence[start:start + 3], name, j)
+        output[j] = mask
+
+
+ctypedef fused Pattern:
+    uint32_t
+    uint64_t
+
+
+def singleton_counts(const Pattern[:, :] patterns, const Py_ssize_t[:] weights,
+                     Py_ssize_t states):
+    """Tally only unambiguous site patterns with integer multiplicities."""
+    cdef Py_ssize_t i, j
+    cdef int exponent
+    cdef Pattern mask
+    cdef Py_ssize_t bins[16]
+    result = np.zeros(states, dtype=np.intp)
+    cdef Py_ssize_t[::1] counts = result
+    if states == 4:
+        # All DNA ambiguity masks fit in sixteen bins. Select the four
+        # singleton bins after the pass to avoid per-site bit scans.
+        with nogil:
+            for i in range(16):
+                bins[i] = 0
+            for j in range(patterns.shape[1]):
+                for i in range(patterns.shape[0]):
+                    mask = patterns[i, j]
+                    if mask < 16:
+                        bins[mask] += weights[j]
+            for i in range(4):
+                counts[i] = bins[1 << i]
+        return result
+    with nogil:
+        for j in range(patterns.shape[1]):
+            for i in range(patterns.shape[0]):
+                mask = patterns[i, j]
+                if mask != 0 and (mask & (mask - 1)) == 0:
+                    # A single set bit converts to double exactly, even for GGG.
+                    frexp(<double>mask, &exponent)
+                    if exponent <= states:
+                        counts[exponent - 1] += weights[j]
+    return result
+
+
+def dense_names(bytes packed, names):
+    """Decode little-endian clade bits in tip order. Python labels need the GIL."""
+    cdef Py_ssize_t i, bit
+    cdef unsigned char value
+    cdef list result = []
+    for i in range(len(packed)):
+        value = packed[i]
+        bit = i * 8
+        while value:
+            if value & 1:
+                result.append(names[bit])
+            value >>= 1
+            bit += 1
+    return result

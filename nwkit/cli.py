@@ -2201,6 +2201,7 @@ def command_draw(args):
 pdraw = subparsers.add_parser(
     "draw",
     help="Draw a phylogenetic tree with tip images, support, categorical properties, and node-probability annotations",
+    description="Drawing requires Matplotlib and Pillow (nwkit[plot]). SVG tip images also require CairoSVG and native Cairo.",
     parents=[p_tree_input, p_species, p_tip_table_policy],
 )
 pdraw.add_argument(
@@ -3251,7 +3252,7 @@ pimage.add_argument(
     default="original",
     type=str,
     choices=["original", "png", "jpg"],
-    help="default=%(default)s: Optional normalized output format. "
+    help="default=%(default)s: Optional normalized output format. Raster validation and image processing require Pillow. "
     'SVG rasterization requires the optional "nwkit[image]" dependency set.',
 )
 pimage.add_argument(
@@ -6083,7 +6084,10 @@ def _add_input_rooting_options():
     from nwkit.rooting_state import ROOTING_INPUT_OPTIONS
 
     for command, command_parser in subparsers.choices.items():
-        if command in {"table2nwk", "help"} or command in DEPRECATED_COMMAND_ALIASES:
+        if (
+            command in {"table2nwk", "wgd-detection", "help"}
+            or command in DEPRECATED_COMMAND_ALIASES
+        ):
             continue
         input_names = {action.dest for action in command_parser._actions}
         if command == "regress":
@@ -6163,7 +6167,9 @@ register_pca(subparsers, p_tree_input, p_table_output, p_tip_table_policy)
 from nwkit.dtt_cli import register_dtt  # noqa: E402
 
 register_dtt(subparsers, p_tree_input, p_table_output, p_tip_table_policy)
-from nwkit.wgd_count_cli import register_wgd_count  # noqa: E402
+from nwkit.wgd_count_cli import register_wgd_count, register_wgd_detection  # noqa: E402
+
+register_wgd_detection(subparsers, p_audit, p_table_output)
 
 register_wgd_count(subparsers, p_tree_input, p_table_output, p_tip_table_policy)
 from nwkit.ksrate_cli import register_ksrate  # noqa: E402
@@ -6258,6 +6264,63 @@ def _warn_deprecated_option_aliases(argv, command):
         )
 
 
+def _preload_tree_backend():
+    """Avoid ETE's optional EvolTree statistics import in tree-only CLI jobs."""
+    if "ete4" in sys.modules or "scipy.stats" in sys.modules:
+        return
+
+    from importlib import import_module
+    from importlib.abc import MetaPathFinder
+    from threading import get_ident
+
+    # ETE 4.4 eagerly imports scipy.stats for an optional chi-square test.
+    # None of these commands use EvolTree. Select ETE's built-in implementation
+    # only during that import, leaving other threads and NWKIT imports alone.
+    # Remove this hook once ETE defers the test dependency itself.
+    owner = get_ident()
+
+    class SkipEvolStats(MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if (
+                fullname == "scipy.stats"
+                and "ete4.evol.evoltree" in sys.modules
+                and get_ident() == owner
+            ):
+                raise ModuleNotFoundError(fullname, name=fullname)
+            return None
+
+    finder = SkipEvolStats()
+    sys.meta_path.insert(0, finder)
+    try:
+        import_module("ete4")
+    finally:
+        sys.meta_path.remove(finder)
+
+
+def _check_plot_dependencies(args):
+    """Fail before reading inputs or running inference for a requested figure."""
+    if not (
+        args.command in {"draw", "radte-compare"}
+        or getattr(args, "figure_out", None)
+        or getattr(args, "map_figure_out", None)
+    ):
+        return
+
+    from importlib import import_module
+
+    try:
+        import_module("PIL.Image")
+        import_module("matplotlib")
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"PIL", "PIL.Image", "matplotlib"}:
+            raise
+        raise RuntimeError(
+            "Figure output requires Matplotlib and Pillow (nwkit[plot]). "
+            "Run 'python -m pip install matplotlib Pillow' or "
+            "'conda install -c conda-forge matplotlib-base pillow'."
+        ) from exc
+
+
 def main(argv=None):
     is_console_invocation = argv is None
     raw_argv = list(sys.argv[1:] if argv is None else argv)
@@ -6272,9 +6335,27 @@ def main(argv=None):
         try:
             if getattr(args, "audit", None) == "-":
                 raise ValueError("'--audit' requires a file path, not '-'.")
+            if is_console_invocation and args.command in {
+                "convert",
+                "drop",
+                "info",
+                "intersection",
+                "label",
+                "nhx2nwk",
+                "printlabel",
+                "prune",
+                "reconcile",
+                "root",
+                "sample",
+                "sanitize",
+                "subtree",
+                "validate",
+            }:
+                _preload_tree_backend()
             from nwkit.provenance import validate_command_path_roles
 
             _validate_stdin_ownership(args)
+            _check_plot_dependencies(args)
             validate_command_path_roles(args)
 
             def invoke_handler(parsed_args):

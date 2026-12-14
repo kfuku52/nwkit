@@ -430,3 +430,59 @@ def test_verified_ete_patch_produces_importable_module_names(path):
 def test_ete_patch_refuses_an_unreviewed_source_change():
     with pytest.raises(ValueError, match="revalidate or remove"):
         ete_build.patch_setup("new upstream implementation")
+
+
+def test_distribution_checker_requires_one_platform_wheel(tmp_path):
+    checker = load_tool("check_dist")
+    prefix = f"nwkit-{checker.__version__}-"
+    pure = tmp_path / (prefix + "py3-none-any.whl")
+    pure.touch()
+    with pytest.raises(RuntimeError, match="platform wheel"):
+        checker._wheel(tmp_path)
+    native = tmp_path / (prefix + "cp314-cp314-linux_x86_64.whl")
+    native.touch()
+    with pytest.raises(RuntimeError, match="platform wheel"):
+        checker._wheel(tmp_path)
+    pure.unlink()
+    assert checker._wheel(tmp_path) == native
+
+
+def test_bioconda_recipe_tracks_native_sdist_and_dependencies(tmp_path):
+    import hashlib
+
+    checker = load_tool("check_dist")
+    source = tmp_path / f"nwkit-{checker.__version__}.tar.gz"
+    source.write_bytes(b"release bytes")
+    text = checker._bioconda_recipe(source)
+    assert f'set version = "{checker.__version__}"' in text
+    assert hashlib.sha256(source.read_bytes()).hexdigest() in text
+    assert "additional-platforms:\n    - linux-aarch64\n    - osx-arm64" in text
+    core, full = text.split("  - name: nwkit-core\n")[1].split("  - name: nwkit\n")
+    build, host_run = core.split("      host:")
+    host, run = host_run.split("      run:")
+    assert "noarch:" not in core
+    assert "skip: true  # [linux and aarch64 and py==310]" in build
+    assert "compiler('c')" in build and "stdlib('c')" in build
+    assert "cython >=3.1" in host and "cython" not in run
+    assert "nwkit._kernels" in core
+    assert "noarch: generic" in full and "nwkit-core =={{ version }}" in full
+    for package in ("matplotlib-base", "pillow"):
+        assert package not in core and package in full
+    assert "nwkit draw" in full
+
+
+def test_graphics_extras_keep_the_base_install_lightweight():
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    config = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    project = tomllib.loads(config.read_text(encoding="utf-8"))["project"]
+    extras = project["optional-dependencies"]
+    base = " ".join(project["dependencies"]).lower()
+    for package in ("matplotlib", "Pillow", "CairoSVG"):
+        assert package.lower() not in base
+    for extra in ("plot", "image", "test", "dev"):
+        assert {"matplotlib", "Pillow"} <= set(extras[extra])
+    assert "CairoSVG" in extras["image"] and "CairoSVG" not in extras["plot"]

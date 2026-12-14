@@ -4,6 +4,11 @@
 `manifest.tsv`, `unmatched.tsv`, and `ATTRIBUTION.md`. The manifest can be
 passed to `nwkit draw --tip-image-manifest`.
 
+Install Pillow for raster validation, including unchanged photos, and for
+image processing. Unmodified SVG files can be collected without Pillow.
+To convert SVG files or draw SVG tips, install the
+[image extra and native Cairo](../../README.md#optional-svg-rasterization-support).
+
 For a large photo collection:
 
 ```sh

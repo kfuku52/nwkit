@@ -302,7 +302,7 @@ def test_comparison_render_failure_preserves_all_outputs_and_closes_figures(
         plt.figure()
         raise ValueError("injected renderer failure")
 
-    monkeypatch.setattr(comparison, "_components_figure", failed)
+    monkeypatch.setattr("nwkit.radte_compare_plot.components_figure", failed)
     with pytest.raises(ValueError, match="injected renderer"):
         main(compare_args(trio, prefix))
     assert set(plt.get_fignums()) == existing

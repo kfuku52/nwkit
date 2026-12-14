@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -97,7 +98,8 @@ def build_and_check_distributions() -> None:
             raise RuntimeError(f"Refusing to clean artifact path: {directory}")
         if directory.exists():
             shutil.rmtree(directory)
-    stale_module = PROJECT_ROOT / "build" / "lib" / "nwkit" / "_mad.py"
+    build_lib = f"lib.{sysconfig.get_platform()}-{sys.implementation.cache_tag}"
+    stale_module = PROJECT_ROOT / "build" / build_lib / "nwkit" / "_mad.py"
     stale_module.parent.mkdir(parents=True, exist_ok=True)
     stale_module.write_text('raise RuntimeError("stale build artifact")\n')
     environment = os.environ.copy()

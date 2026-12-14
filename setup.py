@@ -3,7 +3,8 @@ import shutil
 import stat
 from pathlib import Path
 
-from setuptools import setup
+from Cython.Build import cythonize
+from setuptools import Extension, setup
 from setuptools.command.bdist_wheel import bdist_wheel as _bdist_wheel
 from setuptools.command.build_py import build_py as _build_py
 
@@ -84,4 +85,14 @@ class ReproducibleBdistWheel(_bdist_wheel):
                     path.chmod(0o644)
 
 
-setup(cmdclass={"build_py": CleanBuildPy, "bdist_wheel": ReproducibleBdistWheel})
+# Keep multiply and add separate where the reference uses distinct NumPy
+# operations. Omit compiler debug paths from reproducible release wheels.
+flags = ["/fp:strict"] if os.name == "nt" else ["-g0", "-ffp-contract=off"]
+setup(
+    cmdclass={"build_py": CleanBuildPy, "bdist_wheel": ReproducibleBdistWheel},
+    ext_modules=cythonize(
+        [Extension("nwkit._kernels", ["nwkit/_kernels.pyx"], extra_compile_args=flags)],
+        build_dir="build/cython",
+        compiler_directives={"language_level": 3},
+    ),
+)
