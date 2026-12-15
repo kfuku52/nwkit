@@ -4,6 +4,19 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.3] - 2026-12-15
+
+- Speed up RADTE profile intervals with verified bracket proposals, reusable
+  optimizer state and concurrent searches for independent ages. Reduce native
+  sequence pruning workspace and improve convergence of joint-MAP refits.
+- Add optional `radte --uncertainty rate-slice` sensitivity ranges for
+  independent clocks. The ranges hold other ages and substitution lengths
+  fixed. They can have low coverage and remain opt-in.
+- Index external species intervals by node and clade ID, then attach the
+  validated values in batches. These annotations leave fitted ages unchanged.
+- Reduce drawing work for large trees and RADTE reports, bound memory during
+  native OU screening and parallelize large MAD rooting calculations.
+
 ## [0.50.2] - 2026-12-15
 
 - Add `radte --initial-model` to start native GTR and LG fits from

@@ -12,12 +12,14 @@ INPUT_INTERVAL_COLUMNS = (
 )
 
 
-def attach_species_intervals(chronology, path):
-    table = chronology.species_table
-    for key in INPUT_INTERVAL_COLUMNS:
-        table[key] = np.nan if key.endswith(("lower", "upper", "level")) else ""
-    if not path:
-        return
+def _unique_positions(values):
+    positions = {}
+    for i, value in enumerate(values):
+        positions[value] = i if value not in positions else None
+    return positions
+
+
+def _interval_rows(table, path):
     records = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
     required = {"lower", "upper", "level", "kind", "source"}
     if not required.issubset(records.columns) or not (
@@ -26,22 +28,23 @@ def attach_species_intervals(chronology, path):
         raise ValueError(
             "Species intervals require node or species_event_id, plus lower, upper, level, kind, source."
         )
+    # Resolve each key once. A name can be ambiguous even when an ID on the
+    # same row uniquely identifies the event.
+    names = table["node"].tolist()
+    by_name = _unique_positions(names)
+    by_event = _unique_positions(table["species_event_id"])
+    ages = table["age"].to_numpy()
     seen = set()
     for row in records.to_dict("records"):
-        by_id = bool(row.get("species_event_id"))
-        key, value = (
-            ("species_event_id", row["species_event_id"])
-            if by_id
-            else ("node", row.get("node", ""))
-        )
-        matches = table.index[table[key] == value]
-        if not value or len(matches) != 1:
+        event = row.get("species_event_id")
+        value = event or row.get("node", "")
+        index = (by_event if event else by_name).get(value)
+        if not value or index is None:
             raise ValueError(f"Unknown or ambiguous species interval node: {value}")
-        index = matches[0]
         if index in seen:
             raise ValueError("Duplicate species interval node.")
         seen.add(index)
-        if by_id and row.get("node") and table.loc[index, "node"] != row["node"]:
+        if event and row.get("node") and names[index] != row["node"]:
             raise ValueError("Species interval node and clade ID disagree.")
         lo, hi, level = float(row["lower"]), float(row["upper"]), float(row["level"])
         if (
@@ -59,12 +62,21 @@ def attach_species_intervals(chronology, path):
             raise ValueError(
                 "Species interval kind must be confidence, credible, hpd, or percentile; source is required."
             )
-        if table.loc[index, "age"] == 0 and (lo != 0 or hi != 0):
+        if ages[index] == 0 and (lo != 0 or hi != 0):
             raise ValueError("Contemporaneous species tips require zero-age intervals.")
-        table.loc[index, list(INPUT_INTERVAL_COLUMNS)] = [
-            lo,
-            hi,
-            level,
-            row["kind"],
-            row["source"],
-        ]
+        yield index, lo, hi, level, row["kind"], row["source"]
+
+
+def attach_species_intervals(chronology, path):
+    table = chronology.species_table
+    # Avoid a full table scan and five pandas assignments per input row.
+    columns = [
+        np.full(len(table), np.nan) if i < 3 else np.full(len(table), "", dtype=object)
+        for i in range(len(INPUT_INTERVAL_COLUMNS))
+    ]
+    if path:
+        for index, *values in _interval_rows(table, path):
+            for column, value in zip(columns, values, strict=True):
+                column[index] = value
+    for key, column in zip(INPUT_INTERVAL_COLUMNS, columns, strict=True):
+        table[key] = column
