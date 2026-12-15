@@ -39,7 +39,15 @@ def test_uniformization_matches_frechet():
     events = np.triu(q, 1)
     rewards = np.diag([0.3, 0.2, 0.9])
     times = np.array([0, 1e-12, 0.04, 1.0, 30.0, 250.0])
-    results = Integrals(q, np.array([events, rewards])).evaluate(times)
+    kernel = Integrals(q, np.array([events, rewards]))
+    results = kernel.evaluate(times)
+    transitions = kernel.evaluate(times, transitions_only=True)
+    np.testing.assert_allclose(transitions, results[:, :1], rtol=1e-12)
+    np.testing.assert_allclose(
+        kernel.tables(times, transitions_only=True),
+        transitions.transpose(1, 0, 3, 2),
+        rtol=1e-12,
+    )
     for (p, count, reward), t in zip(results, times, strict=True):
         np.testing.assert_allclose(p, expm(q * t), atol=1e-12, rtol=1e-12)
         for actual, d in [(count, events), (reward, rewards)]:

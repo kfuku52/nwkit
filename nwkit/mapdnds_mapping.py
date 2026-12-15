@@ -59,9 +59,9 @@ class Integrals:
             weights[:, k] = weights[:, k - 1] * small / k
         return steps, weights
 
-    def evaluate(self, times):
+    def evaluate(self, times, *, transitions_only=False):
         steps, weights = self.weights(times)
-        terms = self.terms
+        terms = self.terms[:, :1] if transitions_only else self.terms
         result = (weights @ terms.reshape(len(terms), -1)).reshape(
             len(times), *terms.shape[1:]
         )
