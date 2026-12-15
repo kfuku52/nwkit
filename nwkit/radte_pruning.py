@@ -141,7 +141,12 @@ def pattern_blocks(likelihood):
     # partition independent of lane count and constrain the compressed size
     # before allocating any floating-point workspaces.
     width = min(1024, 4 * dense) if states == 4 else dense
-    positive = np.count_nonzero(likelihood.rates)
+    # Many codon sites share tip and small-subtree patterns. Accept a
+    # wider block only if the compressed rows fit the workspace budget.
+    codons = getattr(likelihood, "codon_profile", None) is not None
+    if codons:
+        width = min(1024, dense * 2)
+    positive = 1 if codons else np.count_nonzero(likelihood.rates)
     capacity = _WORKSPACE_BYTES // (
         8 * max(3 * states + 2, positive * (2 * states + 1))
     )

@@ -6,8 +6,8 @@ of dP/dt gives expectations, with no endpoint reconstruction or sampling.
 """
 
 import numpy as np
-from scipy.special import logsumexp
 
+from nwkit.mapdnds_pruning import edge_scores
 from nwkit.radte_pruning import _TRANSITION_CACHE_BYTES
 
 
@@ -36,7 +36,9 @@ class Integrals:
             current[:] = prev @ jump
             current[1:] += prev[0] @ directions / self.scale
 
-    def evaluate(self, times, *, transitions_only=False):
+        self.directions = self.terms[:, 1:].reshape(-1, len(q) ** 2).T
+
+    def weights(self, times):
         z = times * self.scale
         if not np.isfinite(z).all() or np.any(z > 2**40):
             raise ValueError("Branch time exceeds the stable mapping range.")
@@ -46,9 +48,13 @@ class Integrals:
         weights[:, 0] = np.exp(-small)
         for k in range(1, len(self.terms)):
             weights[:, k] = weights[:, k - 1] * small / k
+        return steps, weights
+
+    def evaluate(self, times, *, transitions_only=False):
+        steps, weights = self.weights(times)
         terms = self.terms[:, :1] if transitions_only else self.terms
         result = (weights @ terms.reshape(len(terms), -1)).reshape(
-            len(z), *terms.shape[1:]
+            len(times), *terms.shape[1:]
         )
         for level in range(steps.max()):
             ix = steps > level
@@ -59,12 +65,39 @@ class Integrals:
             result[ix] = chunk
         return result
 
+    def contract(self, times, adjoints):
+        # Differentiate each doubling P -> P @ P in reverse. Transporting
+        # one outside matrix costs two products per level, independent of
+        # the number of event classes. All operations remain nonnegative.
+        steps, weights = self.weights(times)
+        n = len(self.terms[0, 0])
+        base = weights @ self.terms[:, 0].reshape(len(self.terms), -1)
+        p = base.reshape(-1, n, n)
+        g = adjoints.transpose(0, 2, 1).copy()
+        stack = []
+        depth = steps.max()
+        for j in range(depth):
+            ix = steps > j
+            small = p[ix]
+            stack.append((ix, small.transpose(0, 2, 1)))
+            if j + 1 < depth:
+                p[ix] = small @ small
+        for ix, transpose in reversed(stack):
+            subset = g[ix]
+            g[ix] = transpose @ subset + subset @ transpose
+        projections = g.reshape(len(g), -1) @ self.directions
+        return np.einsum(
+            "ek,ekd->de",
+            weights,
+            projections.reshape(len(weights), len(self.terms), -1),
+        )
+
     def tables(self, times, *, transitions_only=False):
         # The native projection kernel consumes transposed transition tables.
         _, num, n, _ = self.terms.shape
         tables = np.empty((1 if transitions_only else num, len(times), n, n))
-        for start in range(0, len(times), 64):
-            block = slice(start, start + 64)
+        for start in range(0, len(times), 16):
+            block = slice(start, start + 16)
             tables[:, block] = self.evaluate(
                 times[block], transitions_only=transitions_only
             ).transpose(1, 0, 3, 2)
@@ -86,58 +119,37 @@ def map_branches(model, lengths):
     hazards = event_matrices(profile, q0).sum(axis=2)
     directions = np.array([*event_matrices(profile, model.q), *map(np.diag, hazards)])
     kernel = Integrals(model.q, directions)
-    unique, slots = np.unique(lengths, return_inverse=True)
-    slots = np.ascontiguousarray(slots.reshape(-1), dtype=np.intp)
-    logp = np.empty((len(model.rates), len(model.counts)))
-    sums = np.zeros((len(model.rates), 4, len(lengths)))
-    workers, blocks = model.workers, model.blocks
-    # Keep category tables only when the complete set fits the cache.
-    retain = (
-        5 * len(unique) * len(model.pi) ** 2 * 8 * len(model.rates)
-        <= _TRANSITION_CACHE_BYTES
-    )
-    cache: dict[int, np.ndarray] = {}
+    cache = {}
 
-    def forward(i):
-        tables = kernel.tables(unique * model.rates[i], transitions_only=not retain)
-        if retain:
-            cache[i] = tables
-        for columns, block in blocks:
-            block.evaluate(
-                tables[0],
-                slots,
-                model.pi,
-                logp[i, columns],
-                workers=workers.team(),
-                scratch=workers.scratch(),
-            )
-
-    def backward(i):
-        tables = cache.pop(i) if retain else kernel.tables(unique * model.rates[i])
-        for columns, block in blocks:
-            for table, score in zip(tables[1:], sums[i], strict=True):
-                block.evaluate(
-                    tables[0],
-                    slots,
-                    model.pi,
-                    logp[i, columns],
-                    table,
-                    mass[i, columns],
-                    score,
-                    workers=workers.team(),
-                    scratch=workers.scratch(),
-                )
-
-    categories = range(len(model.rates))
-    workers.apply(forward, categories)
-    joint = logp + np.log(model.weights)[:, None]
-    total = logsumexp(joint, axis=0)
-    if not np.isfinite(total).all():
-        raise ValueError(
-            "Impossible codon pattern under the specified model and branch lengths."
+    def tables(unique, i):
+        retain = (
+            5 * len(unique) * len(model.pi) ** 2 * 8 * len(model.rates)
+            <= _TRANSITION_CACHE_BYTES
         )
-    mass = np.exp(joint - total) * model.counts
-    workers.apply(backward, categories)
+        array = kernel.tables(unique * model.rates[i], transitions_only=not retain)
+        if retain:
+            cache[i] = array
+        return array[0]
+
+    def reduce(i, adjoint, unique, slots):
+        array = cache.pop(i, None)
+        # Bound transient integral storage even if the alignment contains
+        # thousands of branches with distinct lengths. Each edge has its
+        # own adjoint, including edges that share a transition matrix.
+        out = np.empty((4, len(slots)))
+        for start in range(0, len(slots), 16):
+            part = slice(start, start + 16)
+            if array is None:
+                out[:, part] = kernel.contract(
+                    lengths[part] * model.rates[i], adjoint[part]
+                )
+            else:
+                out[:, part] = np.einsum(
+                    "eij,keij->ke", adjoint[part], array[1:, slots[part]]
+                )
+        return out
+
+    ll, sums = edge_scores(model, lengths, tables, reduce)
     counts_n, counts_s, reward_n, reward_s = sums.sum(axis=0)
     if not np.isfinite(sums).all():
         raise ValueError("Nonfinite substitution mapping expectation.")
@@ -164,4 +176,4 @@ def map_branches(model, lengths):
         ds=ds,
         omega=omega,
         status=status,
-    ), float(total @ model.counts)
+    ), ll

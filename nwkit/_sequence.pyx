@@ -1,6 +1,7 @@
 # cython: language_level=3, wraparound=False
 """Checked NumPy buffer boundary for native RADTE subtree classes."""
 
+from libc.math cimport exp, fabs
 from libc.stdint cimport uint64_t
 from scipy.linalg.cython_blas cimport dgemm
 
@@ -13,6 +14,11 @@ cdef void project(int n, int sites, int transpose, const double* table,
     cdef char trans = 84 if transpose else 78
     cdef char no = 78
     cdef double one = 1., zero = 0.
+    if transpose == 2:
+        # Sum adjoint @ partial.T over all classes, adding to earlier blocks.
+        dgemm(&no, &trans, &n, &n, &sites, &one, <double*>table, &n,
+              <double*>source, &n, &one, target, &n)
+        return
     dgemm(&trans, &no, &n, &sites, &n, &one, <double*>table, &n,
           <double*>source, &n, &zero, target, &n)
 
@@ -21,11 +27,17 @@ ctypedef void (*Tables)(int, size_t, const double*, const double*, const double*
                          double*, int) noexcept nogil
 
 
+ctypedef void (*Scores)(int, Py_ssize_t, double, const double*, const double*,
+                         const double*, const double*, const double*, const double*, double*) noexcept nogil
+
+
 cdef extern from "site_pruning.hpp" namespace "nwkit":
     cdef cppclass SequenceWorkers:
         SequenceWorkers(size_t) except + nogil
     void transition_batch(SequenceWorkers*, Tables, int, size_t, const double*, const double*,
                           const double*, double*, int) except + nogil
+    void score_batch(SequenceWorkers*, Scores, int, size_t, double, const double*, const double*,
+                     const double*, const double*, const double*, const double*, double*) except + nogil
     cdef cppclass Workspace:
         void swap(Workspace&) noexcept
     cdef cppclass SiteBlock:
@@ -90,7 +102,7 @@ cdef class PatternBlock:
                  const double[:, :, ::1] derivatives=None, const double[::1] mass=None,
                  double[::1] gradient=None, _Forward saved=None,
                  SubtreeWorkers workers=None, PruningScratch scratch=None,
-                 bint save=False):
+                 bint save=False, double[:, :, ::1] matrix_gradient=None):
         cdef SequenceWorkers *team = NULL
         if workers is not None:
             team = workers.team
@@ -100,7 +112,7 @@ cdef class PatternBlock:
             raise ValueError("Scratch must be idle.")
         if reuse:
             workspace = &saved.workspace
-            if saved.owner is not self or derivatives is None:
+            if saved.owner is not self or (derivatives is None and matrix_gradient is None):
                 raise ValueError("Invalid or already consumed forward pass.")
             saved.owner = None
         elif scratch is not None:
@@ -117,7 +129,16 @@ cdef class PatternBlock:
                 logp.shape[0] != self.sites or transitions.shape[1] != self.states or
                 transitions.shape[2] != self.states or not count):
             raise ValueError("Incompatible sequence block inputs.")
-        if derivatives is not None:
+        if matrix_gradient is not None:
+            if (self.states < 60 or derivatives is not None or gradient is not None
+                    or mass is None or mass.shape[0] != self.sites
+                    or matrix_gradient.shape[0] != self.edges
+                    or matrix_gradient.shape[1] != self.states
+                    or matrix_gradient.shape[2] != self.states):
+                raise ValueError("Incompatible codon matrix gradient buffers.")
+            weights = &mass[0]
+            score = &matrix_gradient[0,0,0]
+        elif derivatives is not None:
             if (gradient is None or mass is None or mass.shape[0] != self.sites or
                     gradient.shape[0] != self.edges or derivatives.shape[0] != count or
                     derivatives.shape[1] != self.states or derivatives.shape[2] != self.states):
@@ -138,11 +159,11 @@ cdef class PatternBlock:
         # reverse pass runs on a different worker. Only recycle storage.
         if reuse and scratch is not None:
             scratch.workspace.swap(saved.workspace)
-        if derivatives is None and scratch is not None and save:
+        if weights == NULL and scratch is not None and save:
             saved = _Forward()
             saved.owner = self
             saved.workspace.swap(scratch.workspace)
-        if derivatives is None:
+        if weights == NULL:
             return saved
 
 
@@ -184,4 +205,75 @@ def transition_tables(const double[:, ::1] left, const double[:, ::1] right,
         with nogil:
             transition_batch(team, build_tables, n, factors.shape[0], &left[0,0], &right[0,0],
                              &factors[0,0], &matrices[0,0,0], derivative)
+    return result
+
+
+cdef void spectral_scores(int n, Py_ssize_t count, double rate, const double* lengths,
+                          const double* adjoint, const double* left, const double* right,
+                          const double* eigen, const double* directions,
+                          double* scores) noexcept nogil:
+    # Transition tables and their adjoints are column-major. Transform each
+    # adjoint once to L.T @ G @ R.T and contract both generator directions.
+    cdef char no = 78
+    cdef double one = 1., zero = 0., t, length_score, kappa, omega, diff, z, w
+    cdef double temp[63 * 63], h[63 * 63], e[63]
+    cdef int i, j, a, b, size = n*n
+    cdef Py_ssize_t edge
+    for edge in range(count):
+        dgemm(&no, &no, &n, &n, &n, &one, <double*>left, &n,
+              <double*>adjoint, &n, &zero, temp, &n)
+        dgemm(&no, &no, &n, &n, &n, &one, temp, &n,
+              <double*>right, &n, &zero, h, &n)
+        t = lengths[edge] * rate
+        length_score = kappa = omega = 0.
+        for i in range(n):
+            e[i] = exp(t * eigen[i])
+            a = i*n + i
+            length_score += h[a] * e[i] * eigen[i]
+            w = h[a] * e[i] * t
+            kappa += w * directions[a]
+            omega += w * directions[size+a]
+            for j in range(i):
+                diff = eigen[i] - eigen[j]
+                z = diff * t
+                if fabs(z) < 0.001:
+                    # Divided difference via tanh(z/2)/(z/2), including
+                    # exactly repeated eigenvalues and very short branches.
+                    z *= z
+                    w = 0.5*t*(e[i]+e[j])*(1. - z/12. + z*z/120.)
+                else:
+                    w = (e[i]-e[j])/diff
+                a = i*n+j
+                b = j*n+i
+                kappa += w*(h[b]*directions[a] + h[a]*directions[b])
+                omega += w*(h[b]*directions[size+a] + h[a]*directions[size+b])
+        scores[0] = length_score * rate
+        scores[1] = kappa
+        scores[2] = omega
+        scores += 3
+        adjoint += size
+
+
+def codon_scores(const double[:, :, ::1] adjoint, const double[::1] lengths,
+                 double rate, const double[:, ::1] left, const double[:, ::1] right,
+                 const double[::1] eigen, const double[:, :, ::1] directions,
+                 SubtreeWorkers workers=None):
+    """Return per-edge scores for length, log kappa and log omega."""
+    import numpy as np
+    cdef Py_ssize_t n = eigen.shape[0], count = lengths.shape[0]
+    if (n < 60 or n > 63 or not count or adjoint.shape[0] != count
+            or adjoint.shape[1] != n or adjoint.shape[2] != n
+            or left.shape[0] != n or left.shape[1] != n
+            or right.shape[0] != n or right.shape[1] != n
+            or directions.shape[0] != 2 or directions.shape[1] != n
+            or directions.shape[2] != n):
+        raise ValueError("Incompatible codon score buffers.")
+    result = np.empty((count, 3))
+    cdef double[:, ::1] scores = result
+    cdef SequenceWorkers *team = NULL
+    if workers is not None:
+        team = workers.team
+    with nogil:
+        score_batch(team, spectral_scores, n, count, rate, &lengths[0], &adjoint[0,0,0],
+                    &left[0,0], &right[0,0], &eigen[0], &directions[0,0,0], &scores[0,0])
     return result

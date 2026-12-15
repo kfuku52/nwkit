@@ -134,4 +134,25 @@ inline void transition_batch(SequenceWorkers* team, Tables build, int n,
               output+first*n*n, derivative);
     });
 }
+
+// The spectral contraction is independent on each edge. The same team
+// finishes the category without nesting a second thread pool.
+using Scores = void (*)(int, std::ptrdiff_t, double, const double*, const double*,
+                        const double*, const double*, const double*, const double*, double*);
+
+inline void score_batch(SequenceWorkers* team, Scores score, int n, std::size_t count,
+                        double rate, const double* lengths, const double* adjoint,
+                        const double* left, const double* right, const double* eigen,
+                        const double* directions, double* output) {
+    if (!team || count < 8) {
+        score(n, count, rate, lengths, adjoint, left, right, eigen, directions, output);
+        return;
+    }
+    team->run([&](std::size_t lane) {
+        const auto first = count*lane/team->size();
+        const auto end = count*(lane+1)/team->size();
+        score(n, end-first, rate, lengths+first, adjoint+first*n*n,
+              left, right, eigen, directions, output+first*3);
+    });
+}
 }

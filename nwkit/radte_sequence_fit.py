@@ -138,28 +138,31 @@ def fit_sequence_model(
                 "+Gk, no +I and no fixed GTR exchangeabilities."
             )
         first_shared = _initial_parameters(initial_model, likelihood)
-    # With thousands of short branches the log-length score vanishes
-    # prematurely near the lower bound. Square roots stabilize the local
-    # information for rare changes. Keep the original physical bounds.
-    large = count > 600
+    # Log lengths can suppress scores for short edges. Square-root
+    # coordinates improve conditioning in codon mapping and large trees
+    # without changing the bounds on the physical branch lengths.
+    use_codon_scores = (
+        likelihood.codon_profile is not None and not mixture.names and not fit_gtr
+    )
+    sqrt_lengths = count > 600 or use_codon_scores
     initial = np.concatenate(
         [
-            np.sqrt(combined) if large else np.log(combined),
+            np.sqrt(combined) if sqrt_lengths else np.log(combined),
             [s[2] for s in settings],
             mixture.initial,
         ]
     )
     # For a shared log parameter the information accumulates over the
     # total length. The factor four is from d log(t) / d sqrt(t).
-    shared_scale = np.sqrt(max(1.0, combined.sum() / 4.0)) if large else 1.0
+    shared_scale = np.sqrt(max(1.0, combined.sum() / 4.0)) if sqrt_lengths else 1.0
     shared_bounds = [(s[3], s[4]) for s in settings] + mixture.bounds
-    branch_bounds = (np.exp(-9.0), np.exp(2.0)) if large else (-18.0, 4.0)
+    branch_bounds = (np.exp(-9.0), np.exp(2.0)) if sqrt_lengths else (-18.0, 4.0)
     bounds = [branch_bounds] * count + [
         (lo * shared_scale, hi * shared_scale) for lo, hi in shared_bounds
     ]
 
     def branch_values(x):
-        return x[:count] ** 2 if large else np.exp(x[:count])
+        return x[:count] ** 2 if sqrt_lengths else np.exp(x[:count])
 
     def assign(parameters):
         mixture.assign(parameters[len(settings) :])
@@ -172,17 +175,32 @@ def fit_sequence_model(
                 getattr(likelihood, attribute)[index] = np.exp(value)
         likelihood.update_parameters()
 
+    if use_codon_scores:
+        from nwkit.mapdnds_pruning import fit_scores
+
+        shared_names = [s[0] for s in settings]
+
     def objective(x):
         shared = x[count:] / shared_scale
         assign(shared)
         branch_lengths = branch_values(x)[mapping] * fractions
-        nll, branch_gradient, mass, scores = likelihood._evaluate(branch_lengths, True)
+        if use_codon_scores:
+            nll, branch_gradient, shared_gradient = fit_scores(
+                likelihood, branch_lengths, shared_names
+            )
+        else:
+            nll, branch_gradient, mass, scores = likelihood._evaluate(
+                branch_lengths, True
+            )
         gradient = np.zeros(len(x))
         gradient[:count] = np.bincount(
             mapping, weights=branch_gradient * branch_lengths
         )
-        if large:
+        if sqrt_lengths:
             gradient[:count] *= 2 / x[:count]
+        if use_codon_scores:
+            gradient[count:] = shared_gradient / shared_scale
+            return nll, gradient
         gradient[count + len(settings) :] = -mixture.gradient(mass, scores)
         for j in range(len(settings)):
             plus, minus = shared.copy(), shared.copy()
@@ -244,7 +262,9 @@ def fit_sequence_model(
         boundary_parameters=sorted(set(active)),
         boundary_unrooted_branches=[
             j
-            for j, value in enumerate(np.log(unrooted) if large else result.x[:count])
+            for j, value in enumerate(
+                np.log(unrooted) if sqrt_lengths else result.x[:count]
+            )
             if min(abs(value + 18.0), abs(value - 4.0)) < 1e-4
         ],
     )

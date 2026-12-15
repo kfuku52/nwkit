@@ -131,13 +131,23 @@ class SiteBlock {
                 --end;
             }
         }
+        if (states >= 60) {
+            // Schedule costly codon subtrees first. A long terminal job
+            // otherwise stalls the other lanes before the connecting nodes.
+            auto cost = [&](Range r) {
+                return nodes[r.end-1].end - nodes[r.first].begin;
+            };
+            std::sort(forest.begin(), forest.end(), [&](Range a, Range b) {
+                return cost(a) > cost(b);
+            });
+        }
         // Batch tiny side branches on highly asymmetric trees.
         std::size_t load = 0;
         batches.push_back(0);
         for (std::size_t j = 0; j < forest.size(); ++j) {
             const auto& range = forest[j];
             load += nodes[range.end-1].end - nodes[range.first].begin;
-            if (load >= target/2 || j+1 == forest.size()) {
+            if (load >= target/(states >= 60 ? 8 : 2) || j+1 == forest.size()) {
                 batches.push_back(j+1);
                 load = 0;
             }
@@ -249,6 +259,26 @@ class SiteBlock {
         }
     }
 
+    // A transition-matrix adjoint is shared by all substitution parameters,
+    // or by all four mapping integrals. Each edge belongs to exactly one lane.
+    template<int N>
+    void matrix_gradient(const Node& node, Workspace& w, const double* adj,
+                         double* gradient) const {
+        auto* target = gradient + node.edge*N*N;
+        const auto* incoming = adj + node.slot*N;
+        if (!node.tip) {
+            gemm(N, int(node.width()), 2, incoming, w.partial.get()+node.begin*N, target);
+            return;
+        }
+        for (auto j = node.begin; j < node.end; ++j, incoming += N) {
+            auto mask = rows[j].key;
+            for (int k = 0; mask; ++k, mask >>= 1)
+                if (mask & 1U)
+                    for (int i = 0; i < N; ++i)
+                        target[k*N+i] += incoming[i];
+        }
+    }
+
     template<int N>
     void outside(const double* matrices, const double* derivatives, const Index* slots,
                  Workspace& w, double* adj, double* gradient, Range range) const {
@@ -261,11 +291,15 @@ class SiteBlock {
                 // The parent has consumed both child messages. Reuse the
                 // message for dP/dt times the partial, then the partial for
                 // the incoming adjoint after applying the transposed matrix.
-                project<N>(node, derivatives+offset, w.partial.get(), w.message.get());
-                double score = 0.;
-                for (std::size_t j = 0; j < node.width()*N; ++j)
-                    score += adj[node.slot*N+j] * w.message[node.begin*N+j];
-                gradient[node.edge] += score;
+                if (derivatives) {
+                    project<N>(node, derivatives+offset, w.partial.get(), w.message.get());
+                    double score = 0.;
+                    for (std::size_t j = 0; j < node.width()*N; ++j)
+                        score += adj[node.slot*N+j] * w.message[node.begin*N+j];
+                    gradient[node.edge] += score;
+                } else {
+                    matrix_gradient<N>(node, w, adj, gradient);
+                }
                 if (node.tip) continue;
                 project<N>(node, matrices+offset, adj, w.partial.get(), true);
             }
