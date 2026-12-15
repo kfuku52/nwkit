@@ -352,6 +352,15 @@ def _validate_count_run(args, paths, adequacy_draws):
         raise ValueError(
             "--max-joint-events must be positive and values above 1 require --rate-model relaxed."
         )
+    draws = getattr(args, "joint_null_draws", 0)
+    if (draws or getattr(args, "joint_refine", False)) and max_joint_events <= 1:
+        raise ValueError(
+            "Joint refinement and null draws require --max-joint-events above 1."
+        )
+    if draws < 0 or (draws and "model_out" not in paths):
+        raise ValueError(
+            "--joint-null-draws requires a nonnegative count and --model-out for draws."
+        )
     _validate_relaxed_resources(args, max_joint_events)
     checkpoint_path = getattr(args, "bootstrap_checkpoint", None)
     if checkpoint_path is not None and not args.bootstrap:
@@ -487,6 +496,7 @@ def _run_relaxed(args, model, shape, selected, fit_path, input_identity, options
                 args.max_joint_events,
                 options,
                 checkpoint=observed,
+                refine=getattr(args, "joint_refine", False),
                 screen_branches=(
                     getattr(args, "joint_screen_branches", 24)
                     if getattr(args, "joint_search", "exhaustive") == "screened"
@@ -635,6 +645,91 @@ def _candidate_table(args, design, nodes, clades, num_families, result, joint=No
     )
 
 
+def _record_joint(metadata, args, design, joint, max_joint_events):
+    metadata["joint_selection"] = {
+        "method": "stepwise-marginal-aic",
+        "max_events": max_joint_events,
+        "event_limit_reached": len(joint.events) == max_joint_events,
+        "fit": _fit_json(joint.fit),
+        "events": [
+            {
+                "branch_id": design.branch_ids[event.node],
+                "species_event_id": design.clade_ids[event.node],
+                "retention": event.retention,
+                "event_fraction": event.fraction,
+                "multiplicity": event.multiplicity,
+                "removal_delta_marginal_aic": joint.removal_costs[event.node],
+            }
+            for event in joint.events
+        ],
+    }
+    if getattr(args, "joint_search", "exhaustive") == "screened":
+        metadata["joint_selection"]["search"] = "screened"
+        metadata["joint_selection"]["screen_branches"] = args.joint_screen_branches
+        metadata["limitations"].append(
+            "Screened rounds can accept an addition before refitting all positions."
+        )
+    metadata["limitations"][1] = (
+        "Joint pulse selection is a stepwise search. "
+        + (
+            "Local refinement does not guarantee a global optimum. "
+            if getattr(args, "joint_refine", False)
+            else "Accepted branch positions stay fixed during subsequent fits. "
+        )
+        + "Allopolyploid donor trees and gene-tree-node attribution are not inferred."
+    )
+    if getattr(args, "joint_refine", False):
+        metadata["joint_selection"]["local_refinement"] = True
+
+
+def _joint_null(args, shared, shape, selected, options, generator, background, joint):
+    """Plug-in complete-null diagnostic. Never resume a fit on simulated counts."""
+    scores = []
+    for i, seed in enumerate(
+        np.random.SeedSequence(args.seed).spawn(args.joint_null_draws)
+    ):
+        print(
+            f"Joint WGD null search {i + 1}/{args.joint_null_draws}",
+            file=sys.stderr,
+            flush=True,
+        )
+        counts = generator.simulate(
+            background.rates, background.root_mean, np.random.default_rng(seed)
+        )
+        replica = CountLikelihood(
+            shared.tree,
+            counts,
+            detection=shared.detection,
+            branch_groups=shared.branch_groups,
+            rate_scales=shared.rate_scales.copy(),
+            ascertainment=shared.ascertainment,
+            fixed_events=shared.fixed_events,
+            copy_number_cap=shared.copy_number_cap,
+            copy_number_cap_mode=shared.copy_number_cap_mode,
+        )
+        _, _, _, fit = _run_relaxed(args, replica, shape, selected, None, None, options)
+        scores.append(float(max(fit.removal_costs.values(), default=0.0)))
+    tails = []
+    for node, value in joint.removal_costs.items():
+        hits = sum(s >= value for s in scores)
+        tails.append(
+            dict(
+                species_event_id=shared.tree.clade_ids[node],
+                branch_id=shared.tree.branch_ids[node],
+                exceedances=hits,
+                tail_probability=(hits + 1) / (len(scores) + 1),
+            )
+        )
+    return dict(
+        null="no additional pulses beyond fixed events",
+        maximum_removal_delta_marginal_aic=scores,
+        draws=len(scores),
+        seed=args.seed,
+        branches=tails,
+        interpretation="Plug-in complete-null maximum over reselected pulses. Does not control false additions conditional on other inferred events.",
+    )
+
+
 def wgd_count_main(args):
     paths = _paths(args)
     adequacy_draws = _adequacy_draw_count(args, paths)
@@ -703,6 +798,7 @@ def wgd_count_main(args):
             raise ValueError(
                 "Relaxed WGD needs --bootstrap 0 and positive hyper-iterations."
             )
+        shared_model, initial_shape = model, shape
         result, model, shape, joint = _run_relaxed(
             args, model, shape, selected, fit_path, input_identity, options
         )
@@ -810,33 +906,18 @@ def wgd_count_main(args):
             "hyperparameter estimates. AIC differences are exploratory.",
         ]
     if joint is not None:
-        metadata["joint_selection"] = {
-            "method": "stepwise-marginal-aic",
-            "max_events": max_joint_events,
-            "event_limit_reached": len(joint.events) == max_joint_events,
-            "fit": _fit_json(joint.fit),
-            "events": [
-                {
-                    "branch_id": design.branch_ids[event.node],
-                    "species_event_id": design.clade_ids[event.node],
-                    "retention": event.retention,
-                    "event_fraction": event.fraction,
-                    "multiplicity": event.multiplicity,
-                    "removal_delta_marginal_aic": joint.removal_costs[event.node],
-                }
-                for event in joint.events
-            ],
-        }
-        if getattr(args, "joint_search", "exhaustive") == "screened":
-            metadata["joint_selection"]["search"] = "screened"
-            metadata["joint_selection"]["screen_branches"] = args.joint_screen_branches
-            metadata["limitations"].append(
-                "Screened rounds can accept an addition before refitting all positions."
+        _record_joint(metadata, args, design, joint, max_joint_events)
+        if getattr(args, "joint_null_draws", 0):
+            metadata["joint_selection"]["null_search"] = _joint_null(
+                args,
+                shared_model,
+                initial_shape,
+                selected,
+                options,
+                model,
+                result.background,
+                joint,
             )
-        metadata["limitations"][1] = (
-            "Joint pulse selection is a stepwise search. Accepted branch positions stay fixed during "
-            "subsequent fits. Allopolyploid donor trees and gene-tree-node attribution are not inferred."
-        )
     if model.fixed_events:
         metadata["fixed_background_events"] = [
             {

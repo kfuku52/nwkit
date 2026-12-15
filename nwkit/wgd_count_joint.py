@@ -105,6 +105,48 @@ def best_addition(trials, current):
     )
 
 
+def _local_trials(tree, present, nodes, fractions):
+    """Retiming, local moves and merging two pulses at a shared split.
+
+    All targets must be eligible, including when a fixed pulse is present.
+    Only the proposed sets change. Every fit still profiles all free q's.
+    """
+    eligible = set(nodes)
+    occupied = {event.node for event in present}
+    seen = {_key(present)}
+    for i, pulse in enumerate(present):
+        parent = tree.parents[pulse.node]
+        near = {parent, pulse.node}
+        near.update(n for n in nodes if tree.parents[n] in (parent, pulse.node))
+        # A sister pair can collapse to the stem, a stem and child to either.
+        for j in (
+            i,
+            *[k for k in range(i + 1, len(present)) if present[k].node in near],
+        ):
+            other = present[j].node
+            remaining = tuple(p for k, p in enumerate(present) if k not in (i, j))
+            targets = (
+                near
+                if j == i
+                else {
+                    pulse.node,
+                    other,
+                    parent if parent == tree.parents[other] else pulse.node,
+                }
+            )
+            for target in sorted(
+                (targets & eligible) - (occupied - {pulse.node, other})
+            ):
+                for fraction in fractions:
+                    trial = remaining + (
+                        replace(pulse, node=target, fraction=fraction),
+                    )
+                    key = _key(trial)
+                    if key not in seen:
+                        seen.add(key)
+                        yield trial
+
+
 def _screen_additions(shared, scan, current, additions, limit, options):
     """Rank branches once per round using the one-sided q score at q=0."""
     branches = sorted({events[-1].node for events in additions})
@@ -182,10 +224,11 @@ def select_joint(
     verify_inputs=None,
     screen_branches=None,
     incremental=False,
+    refine=False,
 ):
     """Search sets of pulses, optimizing all their retentions in each fit.
 
-    The accepted location of each pulse is retained during later rounds.
+    Without refinement each accepted location is retained during later rounds.
     The empty model and the best single-position fit per branch are already
     available. Reuse fits for sets with the same positions during swaps.
     """
@@ -291,6 +334,16 @@ def select_joint(
                 best = min(drops, key=lambda fit: _aic_difference(fit, current))
                 if _aic_difference(best, current) <= 0:
                     current = best
+                    continue
+            if refine and present:
+                trials = list(
+                    _local_trials(shared.tree, present, nodes, scan.fractions)
+                )
+                improved = best_addition(
+                    evaluate(trials, current, executor, store), current
+                )
+                if improved is not current:
+                    current = improved
                     continue
             if len(present) < max_events:
                 remaining = [node for node in nodes if node not in occupied]

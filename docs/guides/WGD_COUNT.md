@@ -373,8 +373,8 @@ Every fit re-estimates the branch rates, root mean, and retention of all its
 inferred pulses together. NWKIT checks each accepted pulse by dropping it
 and refitting, and continues checking additions and removals until marginal
 AIC stops improving or the event limit prevents further additions. The
-background rate hyperparameters and the locations of accepted pulses stay
-fixed during subsequent fits. Supplied fixed events remain fixed and are
+background rate hyperparameters stay fixed. By default the locations of
+accepted pulses also stay fixed during subsequent fits. Supplied fixed events remain fixed and are
 outside the inferred event limit.
 
 The single-pulse columns remain available. The joint columns record selection,
@@ -384,6 +384,40 @@ pulse is removed and the remaining model is refitted. The model JSON
 the event limit was reached. The search is stepwise and can miss combinations
 that improve the fit only when added together. The position grid and search
 over event sets are unpenalized. Use the scores as exploratory evidence.
+
+Use `--joint-refine` to reconsider accepted positions at each round,
+including when the event budget is full. The search can move a pulse to
+an eligible parent, child or sister, or collapse a pair sharing a split
+onto one of its branches or a shared stem. Each proposed set re-estimates
+all free retention probabilities and branch rates. This can be expensive
+and remains a local search. It never moves a supplied fixed event.
+
+With `--joint-null-draws N --model-out model.json`, simulate N replicates
+under the fitted relaxed background including supplied fixed events.
+Each draw starts a fresh background fit and repeats the same branch,
+position and joint search. In `joint_selection.null_search` the statistic
+is the largest final removal cost, zero for an empty selection. Branch
+tails equal (1 + number of maxima at least as large) / (N + 1). Results
+are conditional on the fitted rates, detection and observation model.
+This is a complete-null diagnostic for additional pulses, not conditional
+error control when other true pulses have also been inferred. It does
+not change candidate labels. A prespecified ancestral pulse can be
+included through `--fixed-events-tsv`. Null replicates do not reuse fits
+or resume from the observed checkpoint. Select the draw count in advance.
+
+For sensitivity analysis use
+`nwkit.wgd_count_profile.pulse_profile(model, rates, root_mean, max_count, event)`.
+Put other pulses in `model.fixed_events` and keep the focal branch free.
+`active_fraction` mixes the focal scenario with no focal pulse across
+families before ascertainment. For example, a 50% active fraction with
+q = 0.4 has the same mean retention as a uniform q = 0.2. A positive
+`post_loss_factor` scales loss between the event and the child. For the
+SSD alternative set q = 0 and add `ssd_extra_rate` to the duplication
+rate on the focal branch in active families, before family-rate scaling.
+The result contains conditional per-family log likelihoods and the maximum
+state-doubling error. Compare scenarios with the same observations and
+nuisance parameters. These fixed-parameter contrasts are separate from
+refitted marginal AIC and are not independent tests of WGD.
 
 With `--joint-search screened`, the first refits in each forward round cover
 the top `--joint-screen-branches` branches from each of two rankings. One ranking

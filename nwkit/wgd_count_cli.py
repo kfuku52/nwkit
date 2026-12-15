@@ -19,6 +19,19 @@ def register_wgd_count(subparsers, tree_input, table_output, table_policy):
         help="Wide TSV: family_id and exact species-tree tip columns; missing is not zero.",
     )
     parser.add_argument(
+        "--joint-refine",
+        "--joint_refine",
+        action="store_true",
+        help="Revisit positions, neighbouring branches and local two-to-one replacements in joint selection.",
+    )
+    parser.add_argument(
+        "--joint-null-draws",
+        "--joint_null_draws",
+        type=int,
+        default=0,
+        help="Repeat the joint search under the fitted no-additional-pulse null and record maximum removal scores in --model-out.",
+    )
+    parser.add_argument(
         "--joint-search",
         "--joint_search",
         choices=("exhaustive", "screened"),

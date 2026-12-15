@@ -4,6 +4,12 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.1] - 2026-12-15
+
+- Add opt-in WGD joint position refinement and repeated full-search
+  null diagnostics. Expose per-family conditional sensitivity profiles
+  for heterogeneous retention, post-pulse losses and local SSD.
+
 ## [0.50.0] - 2026-12-15
 
 - Accept complete RADTE models with `-m` or `--model`, including native
