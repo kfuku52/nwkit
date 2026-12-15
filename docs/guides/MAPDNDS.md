@@ -81,6 +81,20 @@ through the generator and category rates. Refitting can reach a different
 local optimum from earlier versions. Replay a saved fit to hold the model
 and branch lengths constant.
 
+### Large trees
+
+At 1,024 branches or more, NWKIT processes subtrees in parallel on blocks
+of up to 512 distinct site patterns. It retains messages at subtree
+boundaries and rebuilds local partials during the reverse pass. Each
+worker needs transition matrices only for its active subtree. The fit
+also scales the optimizer coordinates by twice the square root of the
+retained codon count to limit the first trial step. Physical bounds,
+sites, model and output units stay the same.
+
+For a large alignment, use the two commands below to keep a reusable fit.
+For measurements at 10,000 tips, see the
+[large-tree validation](../validation/MAPDNDS.md#ten-thousand-tips).
+
 ## Save and replay
 
 ```sh

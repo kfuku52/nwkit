@@ -174,3 +174,67 @@ container startup, GeneGalleon orchestration and archiving. Both runs
 produced byte-identical JSON, TSV and Newicks. The eight-worker replay
 command alone on the b8c8914 model took 0.727 s before and 0.613 s after
 the change. Startup and file processing account for much of its cost.
+
+## Ten thousand tips
+
+The 10,000-tip check used two simulated alignments on balanced rooted
+trees with 19,998 edges. For each alignment, NumPy's default generator
+started at seed 73. Each internal node split its tip interval at the
+midpoint. Branch lengths were drawn uniformly from 0.015 to 0.14 in
+preorder. Sites started at uniform sense codons and evolved by exponential
+waiting times under GY94 with uniform equilibrium frequencies, kappa 2,
+omega 0.3 and four equal-probability gamma rates with shape 0.8. Each
+site retained its sampled rate throughout the tree.
+
+On an Apple M2 Max with macOS 27.0.1, Python 3.14.7, NumPy 2.5.3 and
+SciPy 1.17.1, OpenBLAS, OpenMP and Accelerate each had a one-thread
+limit. For 256 codons the following timings used separate processes
+and three calls after one warm-up. They exclude input, pattern setup
+and writing. RSS is the peak over the entire process in MiB.
+Both revisions used the same input lengths, generating parameters
+and alignment-derived F3X4 frequencies. Joint evaluation includes all
+length and shared parameter derivatives.
+
+| Revision | Workers | Joint seconds | Joint RSS | Mapping seconds | Mapping RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 410c381 | 8 | 8.577 | 2352 | 11.144 | 1983 |
+| 5d987c7 | 1 | 4.413 | 444 | 3.366 | 466 |
+| 5d987c7 | 4 | 1.853 | 506 | 1.452 | 546 |
+| 5d987c7 | 8 | 1.061 | 570 | 0.896 | 608 |
+
+The new results agreed exactly across these worker counts. Against
+410c381 the maximum absolute difference in the joint negative log
+likelihood was 2.33e−10, and in any gradient component 1.06e−10 or
+less. For both 256 and 1,000 codons, the fixed-model mapping likelihood
+and statuses matched, with maximum relative differences below 4e−15 in
+dN, dS and omega. Mapping 1,000 codons took 2.320 s with eight workers
+on the new code (median of three after warm-up).
+
+The following separate runs used the two commands in
+[Save and replay](../guides/MAPDNDS.md#save-and-replay) with
+`--threads 8`, default free estimation and both Newick outputs.
+These are individual elapsed times including startup and file I/O.
+They illustrate feasibility on these inputs. Tree shape, alignment
+diversity and optimizer iterations affect cost.
+
+| Codons | Fit seconds | Replay seconds | Larger peak RSS (MiB) | Iterations | Kappa | Omega | Shape |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 34.49 | 2.56 | 639 | 28 | 2.06069 | 0.30900 | 0.79512 |
+| 1,000 | 50.60 | 4.73 | 1074 | 16 | 2.04585 | 0.30443 | 0.79519 |
+
+With unscaled optimizer steps on the 256-codon case the first trial
+hit all three shared parameter bounds. The search returned to the
+starting point and reported convergence at log likelihood −1,764,623.76.
+Scaling the coordinates and the gradient stopping tolerance in matching
+units gave −1,742,928.98. Of 19,997 identifiable lengths, 82 were at
+a bound for 256 codons and none for 1,000. Use the saved fit diagnostics
+when interpreting estimates on short branches.
+
+The final Linux arm64 GeneGalleon image (NWKIT 07692d0) also ran
+the two workflow stages on 256 codons, including parameter ZIP restart,
+cache reuse and integration into the branch statistics. The workflow
+fixture supplied names for all internal nodes including the root.
+All 19,998 mapped rows had status `ok`. Across the two independent fits
+the largest relative difference in branch omega was 2.82e−7 or less.
+For 1,000 codons, replaying the same saved model on Linux and macOS
+gave maximum relative differences below 1.8e−15 in dN, dS and omega.
