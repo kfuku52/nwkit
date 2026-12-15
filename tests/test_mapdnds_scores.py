@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from ete4 import Tree
-from nwkit._sequence import codon_scores
+from nwkit._sequence import SubtreeWorkers, codon_scores, double_transitions
 from scipy.linalg import expm_frechet
 
 from nwkit.mapdnds_codon import prepare_likelihood
@@ -24,6 +24,34 @@ def test_reverse_doubling_matches_frechet_with_asymmetric_weights():
             for t, g in zip(times, adj, strict=True)
         ]
         np.testing.assert_allclose(observed[k], ref, rtol=2e-12, atol=1e-25)
+
+
+def test_parallel_doubling_with_unequal_depths():
+    rng = np.random.default_rng(47)
+    steps = np.array([0, 1, 2, 10, 4, 0, 1, 0, 6, 3, 19], dtype=np.intp)
+    base = rng.random((len(steps), 6, 6))
+    base /= base.sum(axis=1, keepdims=True)
+    adjoints = rng.random(base.shape)
+    team = SubtreeWorkers(3)
+    for adj in (None, adjoints):
+        expected = double_transitions(base, steps, adj)
+        actual = double_transitions(base, steps, adj, team)
+        np.testing.assert_array_equal(actual, expected)
+        for i, depth in enumerate(steps):
+            p = base[i].T
+            stack = []
+            for _ in range(depth):
+                stack.append(p)
+                p = p @ p
+            if adj is not None:
+                p = adj[i].T
+                for prior in reversed(stack):
+                    p = prior.T @ p + p @ prior.T
+            np.testing.assert_allclose(actual[i].T, p, rtol=1e-10)
+    with pytest.raises(ValueError, match="doubling count"):
+        double_transitions(base, steps - 1)
+    with pytest.raises(ValueError, match="adjoints"):
+        double_transitions(base, steps, adjoints[:1])
 
 
 def test_spectral_scores_at_repeated_eigenvalues():

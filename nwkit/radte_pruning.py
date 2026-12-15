@@ -146,10 +146,10 @@ def pattern_blocks(likelihood):
     codons = getattr(likelihood, "codon_profile", None) is not None
     if codons:
         width = min(1024, dense * 2)
-    positive = 1 if codons else np.count_nonzero(likelihood.rates)
-    capacity = _WORKSPACE_BYTES // (
-        8 * max(3 * states + 2, positive * (2 * states + 1))
-    )
+    # mapdnds budgets the retained category workspaces separately from
+    # the per-worker limit and recomputes partials if they do not fit.
+    copies = 1 if codons else np.count_nonzero(likelihood.rates)
+    capacity = _WORKSPACE_BYTES // (8 * max(3 * states + 2, copies * (2 * states + 1)))
     blocks = []
     start = 0
     while start < len(likelihood.counts):

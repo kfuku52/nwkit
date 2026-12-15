@@ -7,8 +7,12 @@ of dP/dt gives expectations, with no endpoint reconstruction or sampling.
 
 import numpy as np
 
+from nwkit._sequence import double_transitions
 from nwkit.mapdnds_pruning import edge_scores
 from nwkit.radte_pruning import _TRANSITION_CACHE_BYTES
+
+# Keep each batch of 61-by-61 matrices near 1 MiB per rate category.
+_EDGE_BATCH = 32
 
 
 def event_matrices(profile, q):
@@ -36,7 +40,12 @@ class Integrals:
             current[:] = prev @ jump
             current[1:] += prev[0] @ directions / self.scale
 
-        self.directions = self.terms[:, 1:].reshape(-1, len(q) ** 2).T
+        # Keep the same transposed layout as the native pruning matrices.
+        transposed = self.terms.swapaxes(-1, -2)
+        self.powers = np.ascontiguousarray(transposed[:, 0]).reshape(
+            len(self.terms), -1
+        )
+        self.directions = transposed[:, 1:].reshape(-1, len(q) ** 2).T
 
     def weights(self, times):
         z = times * self.scale
@@ -50,9 +59,9 @@ class Integrals:
             weights[:, k] = weights[:, k - 1] * small / k
         return steps, weights
 
-    def evaluate(self, times, *, transitions_only=False):
+    def evaluate(self, times):
         steps, weights = self.weights(times)
-        terms = self.terms[:, :1] if transitions_only else self.terms
+        terms = self.terms
         result = (weights @ terms.reshape(len(terms), -1)).reshape(
             len(times), *terms.shape[1:]
         )
@@ -65,26 +74,17 @@ class Integrals:
             result[ix] = chunk
         return result
 
-    def contract(self, times, adjoints):
-        # Differentiate each doubling P -> P @ P in reverse. Transporting
-        # one outside matrix costs two products per level, independent of
-        # the number of event classes. All operations remain nonnegative.
+    def _double(self, steps, weights, adjoints, workers):
+        if adjoints is not None and not steps.any():
+            return adjoints
+        n = self.terms.shape[-1]
+        base = (weights @ self.powers).reshape(-1, n, n)
+        return double_transitions(base, steps, adjoints, workers)
+
+    def contract(self, times, adjoints, workers=None):
+        # One adjoint per edge suffices for all four event classes.
         steps, weights = self.weights(times)
-        n = len(self.terms[0, 0])
-        base = weights @ self.terms[:, 0].reshape(len(self.terms), -1)
-        p = base.reshape(-1, n, n)
-        g = adjoints.transpose(0, 2, 1).copy()
-        stack = []
-        depth = steps.max()
-        for j in range(depth):
-            ix = steps > j
-            small = p[ix]
-            stack.append((ix, small.transpose(0, 2, 1)))
-            if j + 1 < depth:
-                p[ix] = small @ small
-        for ix, transpose in reversed(stack):
-            subset = g[ix]
-            g[ix] = transpose @ subset + subset @ transpose
+        g = self._double(steps, weights, adjoints, workers)
         projections = g.reshape(len(g), -1) @ self.directions
         return np.einsum(
             "ek,ekd->de",
@@ -92,15 +92,17 @@ class Integrals:
             projections.reshape(len(weights), len(self.terms), -1),
         )
 
-    def tables(self, times, *, transitions_only=False):
-        # The native projection kernel consumes transposed transition tables.
+    def tables(self, times, *, transitions_only=False, workers=None):
         _, num, n, _ = self.terms.shape
         tables = np.empty((1 if transitions_only else num, len(times), n, n))
-        for start in range(0, len(times), 16):
-            block = slice(start, start + 16)
-            tables[:, block] = self.evaluate(
-                times[block], transitions_only=transitions_only
-            ).transpose(1, 0, 3, 2)
+        width = _EDGE_BATCH if transitions_only else 16
+        for start in range(0, len(times), width):
+            block = slice(start, start + width)
+            if transitions_only:
+                steps, weights = self.weights(times[block])
+                tables[0, block] = self._double(steps, weights, None, workers)
+            else:
+                tables[:, block] = self.evaluate(times[block]).transpose(1, 0, 3, 2)
         return tables
 
 
@@ -126,7 +128,11 @@ def map_branches(model, lengths):
             5 * len(unique) * len(model.pi) ** 2 * 8 * len(model.rates)
             <= _TRANSITION_CACHE_BYTES
         )
-        array = kernel.tables(unique * model.rates[i], transitions_only=not retain)
+        array = kernel.tables(
+            unique * model.rates[i],
+            transitions_only=not retain,
+            workers=model.workers.team(),
+        )
         if retain:
             cache[i] = array
         return array[0]
@@ -137,11 +143,11 @@ def map_branches(model, lengths):
         # thousands of branches with distinct lengths. Each edge has its
         # own adjoint, including edges that share a transition matrix.
         out = np.empty((4, len(slots)))
-        for start in range(0, len(slots), 16):
-            part = slice(start, start + 16)
+        for start in range(0, len(slots), _EDGE_BATCH):
+            part = slice(start, start + _EDGE_BATCH)
             if array is None:
                 out[:, part] = kernel.contract(
-                    lengths[part] * model.rates[i], adjoint[part]
+                    lengths[part] * model.rates[i], adjoint[part], model.workers.team()
                 )
             else:
                 out[:, part] = np.einsum(

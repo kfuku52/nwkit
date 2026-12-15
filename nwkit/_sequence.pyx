@@ -38,6 +38,8 @@ cdef extern from "site_pruning.hpp" namespace "nwkit":
                           const double*, double*, int) except + nogil
     void score_batch(SequenceWorkers*, Scores, int, size_t, double, const double*, const double*,
                      const double*, const double*, const double*, const double*, double*) except + nogil
+    void double_edges(SequenceWorkers*, Gemm, int, Py_ssize_t, const Py_ssize_t*,
+                      const double*, const double*, double*) except + nogil
     cdef cppclass Workspace:
         void swap(Workspace&) noexcept
     cdef cppclass SiteBlock:
@@ -208,6 +210,31 @@ def transition_tables(const double[:, ::1] left, const double[:, ::1] right,
     return result
 
 
+def double_transitions(const double[:, :, ::1] base, const Py_ssize_t[::1] steps,
+                       const double[:, :, ::1] adjoint=None, SubtreeWorkers workers=None):
+    """Square each transposed transition or propagate its adjoint backward."""
+    import numpy as np
+    cdef Py_ssize_t n = base.shape[1], count = base.shape[0], i
+    cdef SequenceWorkers *team = NULL
+    cdef const double *adj = NULL
+    if workers is not None:
+        team = workers.team
+    if (n < 1 or n > 63 or not count or base.shape[2] != n or steps.shape[0] != count):
+        raise ValueError("Incompatible transition buffers.")
+    if adjoint is not None:
+        if adjoint.shape[0] != count or adjoint.shape[1] != n or adjoint.shape[2] != n:
+            raise ValueError("Incompatible transition adjoints.")
+        adj = &adjoint[0,0,0]
+    for i in range(count):
+        if steps[i] < 0 or steps[i] > 41:
+            raise ValueError("Invalid transition doubling count.")
+    result = np.empty((count, n, n))
+    cdef double[:, :, ::1] output = result
+    with nogil:
+        double_edges(team, project, n, count, &steps[0], &base[0,0,0], adj, &output[0,0,0])
+    return result
+
+
 cdef void spectral_scores(int n, Py_ssize_t count, double rate, const double* lengths,
                           const double* adjoint, const double* left, const double* right,
                           const double* eigen, const double* directions,
@@ -216,7 +243,9 @@ cdef void spectral_scores(int n, Py_ssize_t count, double rate, const double* le
     # adjoint once to L.T @ G @ R.T and contract both generator directions.
     cdef char no = 78
     cdef double one = 1., zero = 0., t, length_score, kappa, omega, diff, z, w
-    cdef double temp[63 * 63], h[63 * 63], e[63]
+    cdef double temp[63 * 63]
+    cdef double h[63 * 63]
+    cdef double e[63]
     cdef int i, j, a, b, size = n*n
     cdef Py_ssize_t edge
     for edge in range(count):

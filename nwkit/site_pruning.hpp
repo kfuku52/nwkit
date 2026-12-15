@@ -19,6 +19,56 @@ using Index = std::ptrdiff_t;
 
 using Gemm = void (*)(int, int, int, const double*, const double*, double*);
 
+// The last (usually longest) edges can require many more doublings.
+// Pull edges dynamically and reuse one stack per lane. Matrices are in
+// column-major order, as in the pruning kernel.
+inline void double_edges(SequenceWorkers* team, Gemm gemm, int n, Index count,
+                         const Index* steps, const double* base, const double* adj,
+                         double* output) {
+    std::atomic<Index> next{count};
+    const int size = n*n;
+    auto work = [&](std::size_t) {
+        std::vector<double> scratch;
+        for (;;) {
+            const auto i = next.fetch_sub(1, std::memory_order_relaxed) - 1;
+            if (i < 0) return;
+            const auto depth = steps[i];
+            const auto* p = base + i*size;
+            auto* dest = output + i*size;
+            if (!depth) {
+                std::copy_n(adj ? adj+i*size : p, size, dest);
+                continue;
+            }
+            const auto needed = std::size_t(adj ? depth : 1)*size;
+            if (scratch.size() < needed) scratch.resize(needed);
+            if (!adj) {
+                for (auto k = depth; k; --k) {
+                    auto* target = k%2 ? dest : scratch.data();
+                    gemm(n, n, 0, p, p, target);
+                    p = target;
+                }
+                continue;
+            }
+            // Reverse through P -> P P using G -> P.T G + G P.T.
+            for (Index j = 1; j < depth; ++j) {
+                auto* target = scratch.data() + (j-1)*size;
+                gemm(n, n, 0, p, p, target);
+                p = target;
+            }
+            const auto* g = adj + i*size;
+            for (auto k = depth; k; --k) {
+                auto* target = k%2 ? dest : scratch.data() + (depth-1)*size;
+                p = k == 1 ? base + i*size : scratch.data() + (k-2)*size;
+                gemm(n, n, 1, p, g, target);
+                gemm(n, n, 2, g, p, target);
+                g = target;
+            }
+        }
+    };
+    if (team && count >= 8) team->run(work);
+    else work(0);
+}
+
 struct Workspace {
     // Each inside lane initializes its own rows, avoiding a serial zero-fill.
     std::unique_ptr<double[]> partial, message, scale, norm, adj;
