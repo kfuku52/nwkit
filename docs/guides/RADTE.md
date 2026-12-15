@@ -351,6 +351,20 @@ the alphabet and the number of concurrent fits. Start with one fit at a time.
   With sequence input and a supplied `--rate-sd 0`, the likelihood is profiled
   under a known strict clock. An estimated zero rate variance remains an
   unavailable nuisance-boundary case.
+* `rate-slice` offers a fast exploratory sensitivity interval for large trees
+  with independent rates. Use branch-only data or `--inference joint-map`
+  with sequences. For each age, hold the other ages, log-rate mean, SD,
+  and fitted substitution lengths (including the root split) fixed. Affected
+  log rates change by the log ratio of old to new duration. The program
+  brackets the first crossing on each side using the change in summed
+  squared log-rate residuals divided by the fitted variance and a one-degree
+  chi-square threshold. A fixed set of vectorized passes over incident edges
+  suffices. No sequence likelihood reevaluation or dense Hessian is needed.
+  `conditional-rate-slice-domain-limited` flags a search reaching a chronology
+  limit. The slice ignores uncertainty in all held quantities and can be much
+  narrower than a profile interval. Nominal coverage is unvalidated. Use
+  `profile` when other parameters must be reoptimized. A strict clock has
+  no rate slice.
 * `exact-log-duration`: a finite-sample Gaussian contrast interval for branch-only
   input with one free age, where every affected duration is a positive multiple
   of `age - offset`. A root duplication above fixed species ages is a common

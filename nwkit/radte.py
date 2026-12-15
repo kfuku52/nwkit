@@ -432,6 +432,10 @@ def run_dating(c, args):
         laplace_intervals(fit, problem, args.interval_level)
     elif args.uncertainty == "studentized":
         studentized_intervals(fit, problem, args.interval_level)
+    elif args.uncertainty == "rate-slice":
+        from nwkit.radte_rate_slice import rate_slice_intervals
+
+        rate_slice_intervals(fit, problem, args.interval_level)
     elif args.uncertainty == "profile":
         profile_options = dict(
             level=args.interval_level,
