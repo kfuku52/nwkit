@@ -1,8 +1,12 @@
 """Profile and bootstrap uncertainty for the explicitly conditional RADTE model."""
 
+import threading
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from dataclasses import replace
 from functools import partial
+from itertools import islice
 
 import numpy as np
 from scipy.optimize import brentq
@@ -227,6 +231,7 @@ class _InteriorCheck:
         return delta < self.threshold * (1 - 1e-8)
 
 
+_PROFILE_WORKSPACE_BYTES = 512 * 1024**2
 _PROFILE_XTOL = 1e-6
 _PROFILE_GRID = (
     1 / 32,
@@ -322,6 +327,82 @@ def _profile_initial(cache, age, group, feasible_ends, reusable):
     return initial, nuisance
 
 
+def _profile_teams(problem, fit, isolated):
+    """Split a large native fit only when the refits need no joint age LP."""
+    likelihood = problem.likelihood
+    if (
+        type(problem) is not DatingProblem
+        or type(likelihood) is not SequenceLikelihood
+        or len(problem.free) < 2
+        or not isolated[problem.free].all()
+        or not use_limited_memory(problem, len(fit.parameters) - 1)
+    ):
+        return 1
+    workers = likelihood.workers
+    if workers.lanes < 2:
+        return 1
+    # Keep the same category concurrency within a fit. Bound duplicate
+    # matrices and traversal buffers, especially for large state spaces.
+    states = len(likelihood.pi)
+    rows = max(block.classes for _, block in likelihood.blocks)
+    per_fit = (
+        np.count_nonzero(likelihood.rates)
+        * (2 * len(likelihood.edges) * states**2 + rows * (3 * states + 2))
+        * 8
+    )
+    return min(
+        workers.lanes, len(problem.free), max(1, _PROFILE_WORKSPACE_BYTES // per_fit)
+    )
+
+
+def _profile_searches(fit, problem, search, teams):
+    indices = range(len(problem.free))
+    limited = False
+    if teams == 1:
+        for index in indices:
+            limited |= search(index, problem, fit)
+        return limited
+
+    problem.likelihood.workers.release_buffers()
+    local = threading.local()
+
+    def run(index, part):
+        if not hasattr(local, "problem"):
+            # Share immutable pattern classes, never optimizer or worker state.
+            local.problem = copy(problem)
+            model = local.problem.likelihood = copy(problem.likelihood)
+            workers = problem.likelihood.workers
+            model.sequence_threads = workers.categories * (workers.lanes // teams)
+            model.blocks = problem.likelihood.blocks
+        return search(index, local.problem, part)
+
+    with ThreadPoolExecutor(max_workers=teams) as pool:
+
+        def jobs():
+            for index in indices:
+                part = replace(fit, attempts=[], diagnostics=[])
+                yield part, pool.submit(run, index, part)
+
+        # Bound outstanding work and publish diagnostics in tree order.
+        source = jobs()
+        pending = deque(islice(source, 2 * teams))
+        try:
+            while pending:
+                part, job = pending.popleft()
+                try:
+                    limited |= job.result()
+                finally:
+                    fit.attempts.extend(part.attempts)
+                    for message in part.diagnostics:
+                        if message not in fit.diagnostics:
+                            fit.diagnostics.append(message)
+                pending.extend(islice(source, 1))
+        finally:
+            for _, job in pending:
+                job.cancel()
+    return limited
+
+
 def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=1):
     if not 0 < level < 1:
         raise ValueError("Interval level must be between zero and one.")
@@ -343,7 +424,6 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
     baseline = problem.value_gradient(fit.parameters)[0]
     # One-sided bounds are reported as the feasible endpoint; they are not
     # falsely extrapolated beyond the hard calibration domain.
-    boundary_limited = False
     # Propagating the chronology gives simultaneous feasible extrema. HiGHS'
     # feasibility tolerance can erase a gap of min_duration at these endpoints.
     feasible_ends = chronology_domain(c)
@@ -351,7 +431,10 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
         raise ValueError("Could not resolve the profile's feasible age domain.")
     isolated = _isolated_ages(c)
     check = _InteriorCheck(problem, fit, baseline, threshold)
-    for index, group in enumerate(problem.free):
+
+    def search(index, problem, fit):
+        group = problem.free[index]
+        boundary_limited = False
         reusable = bool(isolated[group]) and (
             check.active or (problem.likelihood is None and len(problem.free) == 1)
         )
@@ -483,6 +566,10 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
                 boundary_limited = True
                 root = endpoint
             destination[group] = root
+        return boundary_limited
+
+    teams = _profile_teams(problem, fit, isolated)
+    boundary_limited = _profile_searches(fit, problem, search, teams)
     fit.interval_lower, fit.interval_upper = lower, upper
     fit.interval_status = "conditional-profile"
     if boundary_limited:

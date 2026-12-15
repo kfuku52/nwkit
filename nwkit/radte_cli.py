@@ -114,7 +114,7 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         "sequence_threads",
         type=sequence_threads,
         metavar="N|auto",
-        help="Native CPU threads per fit for rate categories, subtrees and transition matrices "
+        help="Native CPU threads shared by rate categories, subtrees, transition matrices and profile searches per fit "
         "(default: 1). Auto selects up to 8 and uses 1 in bootstrap workers.",
     )
     parser.add_argument(

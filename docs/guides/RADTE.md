@@ -198,8 +198,9 @@ nwkit radte --gene-tree family.nwk --species-tree species.nwk \
 
 NWKIT first distributes the positive-rate categories. When additional cores
 are available, workers share the transition tables for each category and
-split the matrix calculations and independent subtrees. A single-rate model
-can therefore use multiple cores too. Threads are reused across optimizer
+split the matrix calculations and independent subtrees. Workers take the
+next batch of subtrees as they finish, so a single-rate model can also use
+multiple cores. Threads and work buffers are reused across optimizer
 iterations. The site blocks and order of gradient accumulation stay fixed.
 
 - `auto` estimates work from tree size, distinct patterns, states and positive
@@ -207,7 +208,8 @@ iterations. The site blocks and order of gradient accumulation stay fixed.
   bootstrap worker process. Small inputs often run fastest on one core.
 - An explicit count applies **per fit**, including bootstrap refits. For
   example, `--bootstrap-workers 2 --sequence-threads 4` can use eight CPU
-  threads for the refits. Limit BLAS threads separately to avoid nested pools.
+  threads for the refits. Concurrent profile searches share the fit's
+  thread budget. Limit BLAS threads separately to avoid nested pools.
 - The requested count is an upper limit. The number of categories and tree
   shape can leave some cores idle. Highly unbalanced trees expose fewer
   independent subtrees. Extra concurrent categories require additional
@@ -215,8 +217,10 @@ iterations. The site blocks and order of gradient accumulation stay fixed.
   estimates the space for each category's transition and derivative tables
   assuming distinct branch lengths. When multiple pairs would exceed 1 GiB,
   it limits concurrent categories and assigns remaining cores to subtrees.
-  One pair can exceed this target. Oversized forward caches are recomputed
-  in blocks.
+  One pair can exceed this target. When the tables fit in cache, RADTE can
+  compute site probabilities and gradients one block at a time. This avoids
+  repeating the forward traversal on long alignments. If the working set
+  still exceeds the cache budget, RADTE recomputes partials as needed.
 
 Use `--iqtree-threads` with the external IQ-TREE engine.
 
@@ -433,8 +437,21 @@ propose a bracket. The manifest labels these attempts
 `--starts` refits within the original normalized age tolerance of `1e-6`.
 If the proposal fails, the search repeats with the full start count.
 Calibration-limited proposals also receive a full check near the bound.
-Even with these savings, a profile for every duplication can dominate
-runtime on large trees.
+
+For large trees, budget time by the number of free age groups. For example,
+a 10,000-tip tree with 5,000 independently dated duplications needs 5,000
+profile searches. Each search still fits the rest of the tree. The number
+of distinct site patterns, optimizer starts and iterations all affect the
+cost. With `--sequence-threads 8`, a large native `GTR+R4` fit can run two
+searches at once with four threads each. This applies to the limited-memory
+solver when all free ages have only fixed neighbors. Coupled ages still
+benefit from parallel likelihood evaluations within each search.
+
+Concurrent searches share the tree and site patterns. Each search needs its
+own optimization state and likelihood buffers. RADTE targets 512 MiB for
+the combined transition tables and traversal buffers when splitting the
+work. Total process memory can be higher. The thread count does not change
+the number of starts, the endpoint tolerance or the order of diagnostics.
 
 `--starts`, `--maxiter` and `--seed` control the full fits. Numerical solver
 failures during the regular search trigger intermediate half-steps, with

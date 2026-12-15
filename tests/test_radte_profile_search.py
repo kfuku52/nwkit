@@ -177,3 +177,66 @@ def test_near_calibration_sequence_endpoint_keeps_length_preserving_basin(
     assert 2 * (min(scores) - fit.objective) == pytest.approx(
         chi2.ppf(0.95, 1), abs=1e-4
     )
+
+
+def test_parallel_native_profiles_keep_order_and_limits(tmp_path, monkeypatch):
+    from nwkit import radte_pruning
+
+    monkeypatch.setattr(radte_pruning, "_available_cpus", lambda: 8)
+    monkeypatch.setattr(uncertainty, "use_limited_memory", lambda *_: True)
+    c = paired_chronology()
+    fasta = write_alignment(tmp_path, simulated_alignment(c, sites=1000))
+    model = SequenceLikelihood(c, fasta, model="jc69", gamma_categories=2)
+    fit, problem = fit_dates(c, likelihood=model, rate_sd=0.3)
+    monkeypatch.setattr(radte_model, "use_limited_memory", lambda *_: True)
+    reference = replace(fit, attempts=[], diagnostics=[])
+    uncertainty.profile_intervals(reference, problem, starts=2)
+    model.sequence_threads = 4
+    isolated = uncertainty._isolated_ages(c)
+    assert uncertainty._profile_teams(problem, fit, isolated) == 2
+    assert uncertainty._profile_teams(problem, fit, np.zeros_like(isolated)) == 1
+    original = uncertainty.solve_problem
+    calls = []
+
+    def solve(profile, **kw):
+        calls.append(profile.likelihood.sequence_threads)
+        assert profile.likelihood.blocks is model.blocks
+        return original(profile, **kw)
+
+    monkeypatch.setattr(uncertainty, "solve_problem", solve)
+    actual = replace(fit, attempts=[], diagnostics=[])
+    uncertainty.profile_intervals(actual, problem, starts=2)
+    assert set(calls) == {2}
+    assert model.sequence_threads == 4
+    assert actual.attempts == reference.attempts
+    assert actual.diagnostics == reference.diagnostics
+    assert actual.interval_status == reference.interval_status
+    monkeypatch.setattr(uncertainty, "_PROFILE_WORKSPACE_BYTES", 1)
+    assert uncertainty._profile_teams(problem, fit, isolated) == 1
+    np.testing.assert_array_equal(actual.interval_lower, reference.interval_lower)
+    np.testing.assert_array_equal(actual.interval_upper, reference.interval_upper)
+
+
+def test_parallel_profile_failure_keeps_only_ordered_diagnostics(tmp_path, monkeypatch):
+    from nwkit import radte_pruning
+
+    monkeypatch.setattr(radte_pruning, "_available_cpus", lambda: 2)
+    c = paired_chronology()
+    fasta = write_alignment(tmp_path, simulated_alignment(c, sites=1000))
+    model = SequenceLikelihood(c, fasta, model="jc69", gamma_categories=1)
+    fit, problem = fit_dates(c, likelihood=model, rate_sd=0.3)
+    model.sequence_threads = 2
+    original = list(fit.attempts)
+
+    def search(index, problem, part):
+        part.attempts.append({"index": index})
+        part.diagnostics.append(f"group-{index}")
+        if index == 0:
+            raise ValueError("invalid profile")
+        return False
+
+    with pytest.raises(ValueError, match="invalid profile"):
+        uncertainty._profile_searches(fit, problem, search, 2)
+    assert fit.attempts == [*original, {"index": 0}]
+    assert fit.diagnostics[-1:] == ["group-0"]
+    assert fit.interval_lower is fit.interval_upper is None

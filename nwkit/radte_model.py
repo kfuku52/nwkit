@@ -360,6 +360,9 @@ def _single_age_vertex(direction, lower, upper, coefficients, limits):
 
 def _age_start_vertex(problem, bounds, direction):
     lower, upper = bounds.lb[: len(direction)], bounds.ub[: len(direction)]
+    if not len(problem.constraint_lower):
+        # Independent box bounds need no LP, including in worker threads.
+        return np.where(direction < 0, upper, lower)
     if len(direction) == 1 and direction[0] != 0:
         return _single_age_vertex(
             float(np.sign(direction[0])),
