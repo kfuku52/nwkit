@@ -203,6 +203,20 @@ def foreground_components(tree, foreground):
 
 def patristic_distances(tree):
     """All tip distances in O(N^2), without repeated whole-tree LCA scans."""
+    return _patristic_rows(tree, None)
+
+
+def nearest_tips(tree, count, *, priority=None):
+    """Return other tips sorted by distance, descending priority, then name.
+
+    Keep just one distance row and the selected neighbours per tip.
+    """
+    if not isinstance(count, int) or count < 0:
+        raise ValueError("count must be a nonnegative integer")
+    return _patristic_rows(tree, (count, priority))
+
+
+def _patristic_rows(tree, selection):
     import numpy as np
 
     from nwkit._kernels import patristic_rows
@@ -233,12 +247,34 @@ def patristic_distances(tree):
             neighbours[edge] = j
             neighbours[offsets[j]] = i
             lengths[edge] = lengths[offsets[j]] = length
+    reducer = None
+    if selection is not None:
+        count, priority = selection
+        k = min(count, len(names) - 1)
+        if k <= 0:
+            return {name: [] for name in names}
+        order_by_tie = sorted(
+            range(len(names)),
+            key=lambda i: (0 if priority is None else -priority[names[i]], names[i]),
+        )
+        ranks = np.empty(len(names), dtype=np.intp)
+        ranks[order_by_tie] = np.arange(len(names))
+
+        def closest(i, row):
+            row[i] = np.inf
+            bound = np.partition(row, k - 1)[k - 1]
+            candidates = np.flatnonzero(row <= bound)
+            order = np.lexsort((ranks[candidates], row[candidates]))[:k]
+            return [names[j] for j in candidates[order]]
+
+        reducer = closest
     return patristic_rows(
         names,
         np.asarray(tips, dtype=np.intp),
         np.asarray(offsets, dtype=np.intp),
         neighbours,
         lengths,
+        reducer,
     )
 
 

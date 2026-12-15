@@ -98,7 +98,15 @@ def mark_main(args):
         args.quoted_node_names,
         rooted=getattr(args, "input_rooted", "auto"),
     )
+    if getattr(args, "clear_internal", False):
+        from nwkit.drop import clear_internal
+
+        clear_internal(tree)
     tree = annotate_tree_attr(tree, args)
     tree = label_insert_nodes(tree, args)
+    if getattr(args, "remove_singleton", False):
+        from nwkit.util import remove_singleton
+
+        tree = remove_singleton(tree, verbose=False)
     outformat = 1 if args.outformat == "auto" else args.outformat
     write_tree(tree, args, format=outformat)

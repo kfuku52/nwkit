@@ -6,7 +6,6 @@ the sequence likelihood. Site patterns and weighted site-rate categories
 are integrated exactly (conditional on the chosen substitution parameters).
 """
 
-import gzip
 from dataclasses import dataclass
 from functools import cached_property
 from importlib.resources import files
@@ -18,7 +17,7 @@ from scipy.stats import gamma
 
 from nwkit import radte_pruning
 from nwkit._sequence import transition_tables
-from nwkit.fasta import iter_fasta
+from nwkit.fasta import iter_fasta, open_fasta_text
 from nwkit.radte_codon import (
     CODON_MODELS,
     CODONS,
@@ -58,8 +57,7 @@ AA_CODES = {
 
 
 def read_alignment_sequences(path, names):
-    opener = gzip.open if str(path).lower().endswith(".gz") else open
-    with opener(path, "rt", encoding="utf-8") as handle:
+    with open_fasta_text(path) as handle:
         seqs = {}
         for record in iter_fasta(handle):
             if record.name in seqs:

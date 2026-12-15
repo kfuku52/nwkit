@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from ete4 import Tree
 
-from nwkit.fasta import parse_fasta
+from nwkit.fasta import open_fasta_text, parse_fasta
 from nwkit.file_paths import sha256_file
 from nwkit.radte_sequence import read_alignment
 from nwkit.util import get_subtree_leaf_bitmasks
@@ -322,7 +322,7 @@ class IQTreeLikelihood:
                 "IQ-TREE sequence dating requires at least three gene sequences."
             )
         read_alignment(alignment, self.names, self.alphabet)
-        with open(alignment, encoding="utf-8") as handle:
+        with open_fasta_text(alignment) as handle:
             records = parse_fasta(handle)
         self.sequences = {
             r.name: "".join("".join(r.raw.splitlines()[1:]).split()).upper()

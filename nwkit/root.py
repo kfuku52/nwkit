@@ -3007,6 +3007,19 @@ def reconciliation_rooting(
     return rooted, evaluation
 
 
+def _write_selected(tree, args, output_properties, **options):
+    if getattr(args, "label_internal", False):
+        from nwkit.label import _assign_unique_labels
+        from nwkit.util import get_target_nodes
+
+        _assign_unique_labels(tree, get_target_nodes(tree, "intnode"), "n", True)
+        if options["format"] == "auto":
+            options["format"] = 1
+        # Match root | label without serializing the tree a second time.
+        output_properties = None
+    write_tree(tree, args, props=output_properties, **options)
+
+
 def _write_reconciliation_candidates(tree, evaluation, args, output_properties):
     """Publish the selected tree and all optimal edges together."""
     from copy import copy
@@ -3035,11 +3048,11 @@ def _write_reconciliation_candidates(tree, evaluation, args, output_properties):
         if args.outfile != "-":
             selected_args = copy(args)
             selected_args.outfile = staged[args.outfile]
-            write_tree(
-                tree, selected_args, format=args.outformat, props=output_properties
+            _write_selected(
+                tree, selected_args, output_properties, format=args.outformat
             )
     if args.outfile == "-":
-        write_tree(tree, args, format=args.outformat, props=output_properties)
+        _write_selected(tree, args, output_properties, format=args.outformat)
 
 
 def _validate_vertlife_root_options(args):
@@ -3196,4 +3209,4 @@ def root_main(args):
                 output_properties.update(("dist", "support"))
             else:
                 parser = precise_tree_parser(format)
-        write_tree(tree, args, format=format, props=output_properties, parser=parser)
+        _write_selected(tree, args, output_properties, format=format, parser=parser)

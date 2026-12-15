@@ -845,3 +845,20 @@ refitted `null_grid`; JSON records per-point results, total work and the
 finite-grid restriction. Neither method calibrates an omitted inference-error
 process or arbitrary off-grid nuisance parameters.
 See [locus DL + ILS](MUL_LOCUS_MC.md) for the complete observation contract.
+
+## Chaining tree operations
+
+- `root --label-internal yes` assigns unique internal labels on the selected
+  tree. Reconciliation candidates keep the original unlabeled-output contract.
+- `subtree --smallest yes` reads a Newick collection. It emits the subtree
+  with the fewest leaves and reports the range and one-based winner on stderr.
+  The first minimum wins. Each tree must contain all seed leaves.
+- `prune --keep-file FILE` accepts literal leaf names, one per line. Blank
+  lines and duplicate names are ignored. An empty set is an error. Use
+  `--clean-root yes` to remove the root length and collapse singletons even
+  if no tips were removed. Use `--preserve-properties yes` for NHX trees.
+- `intersection` accepts gzip FASTA files with the `.gz` suffix for input
+  and output. `--drop-internal-support yes` leaves internal names intact.
+  `mark` and `sanitize` accept `--clear-internal yes` to clear internal names
+  and supports before processing. `mark --remove-singleton yes` collapses
+  single-child nodes after marking. RADTE can also read gzip FASTA alignments.

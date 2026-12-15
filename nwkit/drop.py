@@ -1,6 +1,13 @@
 from nwkit.util import get_target_nodes, get_tree_property_names, read_tree, write_tree
 
 
+def clear_internal(tree, *, names=True):
+    for node in get_target_nodes(tree, "intnode"):
+        if names:
+            node.name = None
+        node.support = None
+
+
 def drop_main(args):
     tree = read_tree(
         args.infile,

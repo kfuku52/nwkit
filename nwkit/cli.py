@@ -3389,6 +3389,14 @@ pintersection.add_argument(
     choices=["complete", "prefix", "backward"],
     help="default=%(default)s: Method for ID matching.",
 )
+pintersection.add_argument(
+    "--drop-internal-support",
+    "--drop_internal_support",
+    type=strtobool,
+    default=False,
+    metavar="yes|no",
+    help="Remove internal support values before restricting the tree.",
+)
 pintersection.set_defaults(handler=command_intersection)
 
 
@@ -4577,6 +4585,22 @@ pmark.add_argument(
     choices=["prefix", "suffix"],
     help="default=%(default)s: Place to insert --insert-text.",
 )
+pmark.add_argument(
+    "--clear-internal",
+    "--clear_internal",
+    type=strtobool,
+    default=False,
+    metavar="yes|no",
+    help="Clear internal names and support before marking.",
+)
+pmark.add_argument(
+    "--remove-singleton",
+    "--remove_singleton",
+    type=strtobool,
+    default=False,
+    metavar="yes|no",
+    help="Collapse unary nodes after marking.",
+)
 pmark.set_defaults(handler=command_mark)
 
 
@@ -5122,6 +5146,20 @@ pprune.add_argument(
     type=strtobool,
     help="default=%(default)s: Prune unmatched leaves.",
 )
+pprune.add_argument(
+    "--keep-file",
+    "--keep_file",
+    metavar="PATH",
+    help="Keep the literal leaf IDs in this one-ID-per-line file.",
+)
+pprune.add_argument(
+    "--clean-root",
+    "--clean_root",
+    type=strtobool,
+    default=False,
+    metavar="yes|no",
+    help="Clear the root length and collapse unary nodes, even when no leaves were removed.",
+)
 pprune.set_defaults(handler=command_prune)
 
 
@@ -5301,6 +5339,14 @@ proot.add_argument(
     type=str,
     help="default=%(default)s: Highest taxonomic rank retained when deriving the taxonomy tree for "
     '--method "taxonomy".',
+)
+proot.add_argument(
+    "--label-internal",
+    "--label_internal",
+    type=strtobool,
+    default=False,
+    metavar="yes|no",
+    help="Assign unique n0, n1, ... labels to internal nodes of the selected tree.",
 )
 proot.set_defaults(handler=command_root)
 
@@ -5534,6 +5580,14 @@ psanitize.add_argument(
     choices=["none", "single", "double"],
     help="default=%(default)s: Quotation of node and leaf names."
     "none = no quote, single = ', double = \" ",
+)
+psanitize.add_argument(
+    "--clear-internal",
+    "--clear_internal",
+    type=strtobool,
+    default=False,
+    metavar="yes|no",
+    help="Clear internal names and support before sanitizing.",
 )
 psanitize.set_defaults(handler=command_sanitize)
 
@@ -5825,6 +5879,13 @@ psubtree.add_argument(
     help="default=%(default)s: The threshold of duplication-confidence score for orthogroup delimitation. "
     "0 = most stringent, 1 = most relaxed. "
     "For the score, see https://www.ensembl.org/info/genome/compara/homology_types.html",
+)
+psubtree.add_argument(
+    "--smallest",
+    type=strtobool,
+    default=False,
+    metavar="yes|no",
+    help="Select the first smallest subtree across a collection of trees.",
 )
 psubtree.set_defaults(handler=command_subtree)
 

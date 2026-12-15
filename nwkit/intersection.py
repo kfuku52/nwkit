@@ -253,6 +253,22 @@ def _commit_staged_outputs(staged_outputs):
                 os.remove(staged["path"])
 
 
+def _write_fasta_stage(handle, target, records, seqformat):
+    if str(target).lower().endswith(".gz"):
+        import gzip
+        import io
+
+        with (
+            gzip.GzipFile(
+                fileobj=handle.buffer, mode="wb", mtime=0, filename="", compresslevel=1
+            ) as gz,
+            io.TextIOWrapper(gz, encoding="utf-8", newline="") as stream,
+        ):
+            write_seqs(records, stream, seqformat)
+    else:
+        write_seqs(records=records, outfile=handle, seqformat=seqformat, quiet=False)
+
+
 def _write_outputs_atomically(tree, args, new_seqs, seqout):
     staged_outputs = []
     try:
@@ -272,11 +288,8 @@ def _write_outputs_atomically(tree, args, new_seqs, seqout):
             seq_target = _resolve_output_target(seqout)
             staged_seq = _stage_file(
                 seq_target,
-                lambda handle: write_seqs(
-                    records=new_seqs,
-                    outfile=handle,
-                    seqformat=args.seqformat,
-                    quiet=False,
+                lambda handle: _write_fasta_stage(
+                    handle, seq_target, new_seqs, args.seqformat
                 ),
             )
             staged_outputs.append((seq_target, staged_seq))
@@ -317,6 +330,10 @@ def intersection_main(args):
         args.quoted_node_names,
         rooted=getattr(args, "input_rooted", "auto"),
     )
+    if getattr(args, "drop_internal_support", False):
+        from nwkit.drop import clear_internal
+
+        clear_internal(tree, names=False)
     leaf_names = get_leaf_names(tree, option_name="--infile")
     if has_infile2:
         tree2 = read_tree(

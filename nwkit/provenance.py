@@ -128,6 +128,7 @@ INPUT_PATH_ARGUMENTS = frozenset(
         "predictor_file",
         "infile",
         "infile2",
+        "keep_file",
         "data",
         "expression",
         "evolution_covariance",

@@ -542,7 +542,7 @@ def path_lengths(
 
 def patristic_rows(
     list names, const Py_ssize_t[::1] tips, const Py_ssize_t[::1] offsets,
-    const Py_ssize_t[::1] neighbours, const double[::1] lengths,
+    const Py_ssize_t[::1] neighbours, const double[::1] lengths, object reduce_row=None,
 ):
     """Walk from each tip in input order, keeping only one row of scratch space."""
     cdef Py_ssize_t n = offsets.shape[0] - 1
@@ -575,6 +575,9 @@ def patristic_rows(
                         distance[other] = distance[node] + lengths[edge]
                         stack[size] = other
                         size += 1
+        if reduce_row is not None:
+            result[names[i]] = reduce_row(i, np.asarray(distance)[np.asarray(tips)])
+            continue
         row = {}
         for j in range(count):
             node = ordered[j]

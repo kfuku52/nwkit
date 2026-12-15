@@ -1,11 +1,18 @@
+import gzip
 from dataclasses import dataclass
-from typing import Iterable, Iterator, TextIO
+from typing import Iterable, Iterator, Literal, TextIO
 
 
 @dataclass(frozen=True)
 class FastaRecord:
     name: str
     raw: str
+
+
+def open_fasta_text(path: str, mode: Literal["rt", "wt"] = "rt") -> TextIO:
+    if str(path).lower().endswith(".gz"):
+        return gzip.open(path, mode, encoding="utf-8", newline="")
+    return open(path, mode, encoding="utf-8", newline="")
 
 
 def iter_fasta(handle: Iterable[str]) -> Iterator[FastaRecord]:

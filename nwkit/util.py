@@ -28,7 +28,7 @@ from ete4 import Tree
 
 from nwkit import __version__
 from nwkit.conventions import DEFAULT_TABLE_MISSING_VALUES
-from nwkit.fasta import parse_fasta, write_fasta
+from nwkit.fasta import open_fasta_text, parse_fasta, write_fasta
 from nwkit.file_paths import (
     normalized_missing_path_key as normalized_missing_path_key,
 )
@@ -1857,7 +1857,7 @@ def read_seqs(seqfile, seqformat, quiet):
     if seqfile == "-":
         records = parse_fasta(sys.stdin)
     else:
-        with open(seqfile, newline="") as fh:
+        with open_fasta_text(seqfile) as fh:
             records = parse_fasta(fh)
     if not quiet:
         sys.stderr.write("Number of input sequences: {:,}\n".format(len(records)))
@@ -1878,7 +1878,7 @@ def write_seqs(records, outfile, seqformat="fasta", quiet=False):
     elif hasattr(outfile, "write"):
         write_fasta(records, outfile)
     else:
-        with open(outfile, "w", newline="") as fh:
+        with open_fasta_text(outfile, "wt") as fh:
             write_fasta(records, fh)
 
 

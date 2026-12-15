@@ -33,13 +33,25 @@ def _check_distances(data, names):
             raise ValueError("Distance matrix must be symmetric")
 
 
-def neighbor_joining(distances, names, *, method="bionj", negative_lengths="keep"):
+def neighbor_joining(
+    distances, names, *, method="bionj", negative_lengths="keep", overwrite=False
+):
     """Return an unrooted ETE tree. Matrix rows and columns follow names.
 
-    The input is preserved. Ties use the first pair in the live lower triangle.
+    By default the input is preserved. Pass overwrite=True to reuse a writable C-contiguous float64 array. Ties use the first pair in the live lower triangle.
     'clip' floors output branches at zero after all distance reductions.
     """
-    matrix = np.array(distances, dtype=np.float64, order="C", copy=True)
+    if overwrite:
+        if (
+            not isinstance(distances, np.ndarray)
+            or distances.dtype != np.float64
+            or not distances.flags.c_contiguous
+            or not distances.flags.writeable
+        ):
+            raise ValueError("overwrite requires a writable C-contiguous float64 array")
+        matrix = distances
+    else:
+        matrix = np.array(distances, dtype=np.float64, order="C", copy=True)
     return _build(matrix, list(names), method, negative_lengths)
 
 

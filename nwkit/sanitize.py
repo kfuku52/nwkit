@@ -18,6 +18,10 @@ def sanitize_main(args):
         args.quoted_node_names,
         rooted=getattr(args, "input_rooted", "auto"),
     )
+    if getattr(args, "clear_internal", False):
+        from nwkit.drop import clear_internal
+
+        clear_internal(tree)
     if args.remove_singleton:
         if getattr(args, "preserve_properties", False):
             preserve_collapsed_event_boundaries(tree)

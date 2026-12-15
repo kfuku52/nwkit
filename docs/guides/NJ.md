@@ -24,3 +24,12 @@ into each vacated position. At four clusters, complementary pairs tie
 mathematically. The pair excluding the last input taxon is considered.
 Use a stable input order for reproducible tied joins. Storage is quadratic
 and the exact pair search takes cubic time.
+
+Pass `overwrite=True` only for a disposable, writable C-contiguous float64
+NumPy matrix. The kernel reuses its storage for distances and variances.
+
+`nwkit.tree_features.nearest_tips(tree, count, priority=None)` returns a
+dictionary of tip names to ordered lists of other tip names. Distance ties
+favor larger values in the optional priority mapping, then lexical tip names.
+The implementation walks the tree once per tip, retaining one distance row
+and up to `count` neighbors per tip. It accepts ETE and Biopython trees.

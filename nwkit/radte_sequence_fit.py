@@ -3,7 +3,7 @@
 import numpy as np
 from scipy.optimize import minimize
 
-from nwkit.fasta import iter_fasta
+from nwkit.fasta import iter_fasta, open_fasta_text
 from nwkit.radte_initial import parse_initial_model
 from nwkit.radte_sequence import DNA_CODES
 from nwkit.site_rates import MixtureFit, fixed_mixture
@@ -12,7 +12,7 @@ from nwkit.site_rates import MixtureFit, fixed_mixture
 def default_sequence_model(path):
     ignored = str.maketrans("", "", "".join(DNA_CODES) + " \t")
     protein = False
-    with open(path, encoding="utf-8") as handle:
+    with open_fasta_text(path) as handle:
         for record in iter_fasta(handle):
             if not protein:
                 sequence = "".join(record.raw.splitlines()[1:]).upper()
