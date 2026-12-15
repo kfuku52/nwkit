@@ -1,17 +1,38 @@
 import re
 import sys
 
+from ete4.parser.newick import PARSERS
+
 from nwkit.reconciliation_properties import (
     preserve_collapsed_event_boundaries,
     preserve_pruning_event_boundaries,
 )
-from nwkit.util import get_tree_property_names, read_tree, remove_singleton, write_tree
+from nwkit.util import (
+    TREE_FORMAT_PROP,
+    get_tree_property_names,
+    read_tree,
+    remove_singleton,
+    write_tree,
+)
 
 
-def _output_properties(tree, args):
-    if not getattr(args, "preserve_properties", False):
-        return None
-    return get_tree_property_names(tree)
+def _write_pruned_tree(tree, args):
+    # ETE's default six significant digits can break a dated tree's equal
+    # root-to-tip distances. Keep shortest round-trip numbers for lengths.
+    fmt = args.outformat
+    if fmt == "auto":
+        fmt = tree.props.get(TREE_FORMAT_PROP, 0)
+    parser = {
+        key: [dict(item) for item in fields]
+        for key, fields in PARSERS[int(fmt)].items()
+    }
+    for fields in parser.values():
+        if fields[1]["pname"] == "dist":
+            fields[1]["write"] = lambda x: repr(float(x)).removesuffix(".0")
+    props = None
+    if getattr(args, "preserve_properties", False):
+        props = get_tree_property_names(tree)
+    write_tree(tree, args, format=fmt, props=props, parser=parser)
 
 
 def _prune_matcher(args):
@@ -60,12 +81,7 @@ def prune_main(args):
             "All leaves would be pruned. Update --pattern/--invert-match to retain at least one leaf."
         )
     if len(pruned_leaf_names) == 0 and not clean_root:
-        write_tree(
-            tree,
-            args,
-            format=args.outformat,
-            props=_output_properties(tree, args),
-        )
+        _write_pruned_tree(tree, args)
         return
     for node in tree.traverse(strategy="postorder"):
         if node.is_leaf:
@@ -87,9 +103,4 @@ def prune_main(args):
     tree = remove_singleton(tree, verbose=False, preserve_branch_length=True)
     if clean_root and pruned_leaf_names:
         tree.dist = None
-    write_tree(
-        tree,
-        args,
-        format=args.outformat,
-        props=_output_properties(tree, args),
-    )
+    _write_pruned_tree(tree, args)

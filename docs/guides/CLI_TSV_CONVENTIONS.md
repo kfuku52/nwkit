@@ -856,7 +856,8 @@ See [locus DL + ILS](MUL_LOCUS_MC.md) for the complete observation contract.
 - `prune --keep-file FILE` accepts literal leaf names, one per line. Blank
   lines and duplicate names are ignored. An empty set is an error. Use
   `--clean-root yes` to remove the root length and collapse singletons even
-  if no tips were removed. Use `--preserve-properties yes` for NHX trees.
+  if no tips were removed. Pruning writes branch lengths with round-trip
+  precision so dated trees retain equal root-to-tip distances. Use `--preserve-properties yes` for NHX trees.
 - `intersection` accepts gzip FASTA files with the `.gz` suffix for input
   and output. `--drop-internal-support yes` leaves internal names intact.
   `mark` and `sanitize` accept `--clear-internal yes` to clear internal names
