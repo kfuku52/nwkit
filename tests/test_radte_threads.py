@@ -144,3 +144,84 @@ def test_discarded_forward_passes_reuse_only_storage(monkeypatch):
         assert likelihood.workers.scratch() is workspace
         for a, b in zip(actual, reference, strict=True):
             np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12)
+
+
+def test_multiple_blocks_reuse_storage_and_tables_without_recomputing(monkeypatch):
+    monkeypatch.setattr(radte_pruning, "_available_cpus", lambda: 8)
+    monkeypatch.setattr(radte_pruning, "_WORKSPACE_BYTES", 21 * 14 * 8 * 19)
+    serial = _tree_model("gtr", 4, 4, 1)
+    parallel = _tree_model("gtr", 4, 4, 8)
+    sizes = [block.classes * 10 * 8 * 4 for _, block in parallel.blocks]
+    assert max(sizes) < sum(sizes)
+    x = np.linspace(0.06, 0.33, len(serial.edges))
+    monkeypatch.setattr(radte_pruning, "_FORWARD_CACHE_BYTES", 0)
+    expected = [serial._evaluate(x * scale, True) for scale in (1, 0.01, 8, 1)]
+    monkeypatch.setattr(radte_pruning, "_FORWARD_CACHE_BYTES", max(sizes))
+    calls = []
+    original = parallel._transition_tables
+
+    def record(lengths, rate, derivative, team):
+        calls.append((rate, derivative))
+        return original(lengths, rate, derivative, team)
+
+    monkeypatch.setattr(parallel, "_transition_tables", record)
+    buffers = parallel.workers.buffers(len(parallel.rates))
+    for scale, reference in zip((1, 0.01, 8, 1), expected, strict=True):
+        calls.clear()
+        actual = parallel._evaluate(x * scale, True)
+        assert len(calls) == len(set(calls)) == 8
+        for a, b in zip(actual, reference, strict=True):
+            np.testing.assert_array_equal(a, b)
+        assert parallel.workers.buffers(len(parallel.rates)) is buffers
+
+
+def test_pending_forward_passes_own_their_buffers():
+    from nwkit._sequence import PruningScratch
+
+    order = np.array([[0, -1, 0], [1, -1, 1], [2, 0, 1]], dtype=np.intp)
+    block = PatternBlock(order, np.array([[1], [2]], dtype=np.uint64), 4)
+    slots = np.zeros(2, dtype=np.intp)
+    scratch = PruningScratch()
+    a = np.full((1, 4, 4), 0.25)
+    b = 0.5 * (a + np.eye(4))
+    args = (slots, np.full(4, 0.25), np.empty(1))
+    pending = [block.evaluate(x, *args, scratch=scratch, save=True) for x in (a, b)]
+    for x, saved in zip((a, b), pending, strict=True):
+        expected = np.zeros(2)
+        actual = np.zeros(2)
+        block.evaluate(x, *args, b - a, np.ones(1), expected)
+        block.evaluate(x, *args, b - a, np.ones(1), actual, saved, scratch=scratch)
+        np.testing.assert_array_equal(actual, expected)
+        with pytest.raises(ValueError, match="consumed"):
+            block.evaluate(x, *args, b - a, np.ones(1), actual, saved, scratch=scratch)
+
+
+def test_dynamic_subtree_batches_preserve_large_dna_scores(monkeypatch):
+    monkeypatch.setattr(radte_pruning, "_available_cpus", lambda: 12)
+    rng = np.random.default_rng(347)
+    count = 701
+    forest = [Tree({"name": f"T{i}"}) for i in range(count)]
+    while len(forest) > 1:
+        rng.shuffle(forest)
+        parents = []
+        while len(forest) > 1:
+            parent = Tree()
+            parent.add_child(forest.pop())
+            parent.add_child(forest.pop())
+            parents.append(parent)
+        forest.extend(parents)
+    gene = forest[0]
+    c = SimpleNamespace(gene=gene, edges=list(gene.traverse())[1:])
+    matrix = np.left_shift(
+        np.uint64(1), rng.integers(4, size=(count, 43), dtype=np.uint64)
+    )
+    model = SequenceLikelihood(c, None, model="gtr", matrix=matrix, rate_mixture="free")
+    x = np.linspace(0.001, 0.1, len(c.edges))
+    expected = [model._evaluate(v, True) for v in (x, x.round(2) + 0.01)]
+    for threads in (8, 12):
+        model.sequence_threads = threads
+        for lengths, reference in zip((x, x.round(2) + 0.01), expected, strict=True):
+            for _ in range(3):
+                actual = model._evaluate(lengths, True)
+                for a, b in zip(actual, reference, strict=True):
+                    np.testing.assert_array_equal(a, b)

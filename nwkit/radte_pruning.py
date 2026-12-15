@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
+from functools import partial
 
 import numpy as np
 from scipy.special import logsumexp
@@ -67,6 +68,18 @@ class Workers:
             self.local.scratch = PruningScratch()
         return self.local.scratch
 
+    def buffers(self, count):
+        # One reusable buffer per category. Bind them to the caller, since
+        # the same category may visit different workers between traversals.
+        if not hasattr(self.local, "buffers") or len(self.local.buffers) != count:
+            self.local.buffers = [PruningScratch() for _ in range(count)]
+        return self.local.buffers
+
+    def release_buffers(self):
+        # A coordinator no longer doing its own traversals need not retain
+        # the point fit's storage while profile workers fit the same tree.
+        self.local.__dict__.pop("buffers", None)
+
     def team(self):
         if self.lanes == 1:
             return None
@@ -127,7 +140,14 @@ def _invariant_logp(likelihood):
         return np.log(allowed @ likelihood.pi)
 
 
-def _edge_slots(lengths):
+def _edge_slots(lengths, states):
+    # Most fitted DNA edges are distinct. Avoid sorting on the serial path
+    # when a sample shows little sharing and even dense tables are small.
+    if states == 4 and 1024 <= len(lengths) <= 65536:
+        sample = lengths[:: len(lengths) // 128]
+        if len(np.unique(sample)) >= 0.9 * len(sample):
+            return lengths, np.arange(len(lengths), dtype=np.intp)
+
     # Shared branch lengths need only one transition and derivative per category.
     unique, inverse = np.unique(lengths, return_inverse=True)
     return unique, np.ascontiguousarray(inverse, dtype=np.intp)
@@ -181,6 +201,65 @@ def _category_logsumexp(values):
     return np.log1p(mass.sum(axis=0) / multiplicity) + np.log(multiplicity) + peak
 
 
+def _block_gradient(likelihood, lengths, unique, slots, positive, values):
+    """Finish both passes on one block before reusing its storage."""
+    workers = likelihood.workers
+    rates, counts, pi = likelihood.rates, likelihood.counts, likelihood.pi
+    matrices = [None] * len(rates)
+    slopes = [None] * len(rates)
+    saved = [None] * len(rates)
+    buffers = workers.buffers(len(rates))
+    scores = np.zeros((len(rates), len(lengths)))
+    total = np.empty(len(counts))
+    mass = np.empty_like(values)
+    log_weights = np.log(likelihood.weights)[:, None]
+
+    def forward(block, columns, i):
+        team = workers.team()
+        if matrices[i] is None:
+            matrices[i] = likelihood._transition_tables(unique, rates[i], False, team)
+        saved[i] = block.evaluate(
+            matrices[i],
+            slots,
+            pi,
+            values[i, columns],
+            workers=team,
+            scratch=buffers[i],
+            save=True,
+        )
+
+    def backward(block, columns, i):
+        team = workers.team()
+        if slopes[i] is None:
+            slopes[i] = likelihood._transition_tables(unique, rates[i], True, team)
+        block.evaluate(
+            matrices[i],
+            slots,
+            pi,
+            values[i, columns],
+            slopes[i],
+            mass[i, columns],
+            scores[i],
+            saved[i],
+            team,
+            buffers[i],
+        )
+
+    for columns, block in likelihood.blocks:
+        workers.apply(partial(forward, block, columns), positive)
+        part = values[:, columns]
+        part += log_weights
+        total[columns] = _category_logsumexp(part)
+        mass[:, columns] = np.exp(part - total[columns]) * counts[columns]
+        workers.apply(partial(backward, block, columns), positive)
+    return (
+        -float(total @ counts),
+        -scores.sum(axis=0),
+        mass.sum(axis=1),
+        scores @ lengths,
+    )
+
+
 def evaluate(likelihood, lengths, derivatives):
     """Reduce pattern counts into class adjoints before differentiating edges.
 
@@ -196,7 +275,7 @@ def evaluate(likelihood, lengths, derivatives):
         or np.any(lengths <= 0)
     ):
         raise ValueError("Sequence likelihood requires finite positive branch lengths.")
-    unique, slots = _edge_slots(lengths)
+    unique, slots = _edge_slots(lengths, len(likelihood.pi))
     rates, counts, pi = likelihood.rates, likelihood.counts, likelihood.pi
     if len(rates) == 1:
         return _homogeneous(likelihood, lengths, unique, slots, derivatives)
@@ -209,7 +288,15 @@ def evaluate(likelihood, lengths, derivatives):
     retain = derivatives and table_bytes * len(positive) <= _TRANSITION_CACHE_BYTES
     workers = likelihood.workers
     blocks = likelihood.blocks
-    work_bytes = sum(b.classes for _, b in blocks) * (2 * len(pi) + 2) * 8
+    row_bytes = (2 * len(pi) + 2) * 8
+    if (
+        derivatives
+        and 2 * table_bytes * len(positive) <= _TRANSITION_CACHE_BYTES
+        and max(b.classes for _, b in blocks) * row_bytes * len(positive)
+        <= _FORWARD_CACHE_BYTES
+    ):
+        return _block_gradient(likelihood, lengths, unique, slots, positive, values)
+    work_bytes = sum(b.classes for _, b in blocks) * row_bytes
     keep = derivatives and work_bytes * len(positive) <= _FORWARD_CACHE_BYTES
     saved = [[None] * len(blocks) for _ in rates] if keep else None
 

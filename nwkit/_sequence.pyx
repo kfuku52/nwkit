@@ -27,7 +27,7 @@ cdef extern from "site_pruning.hpp" namespace "nwkit":
     void transition_batch(SequenceWorkers*, Tables, int, size_t, const double*, const double*,
                           const double*, double*, int) except + nogil
     cdef cppclass Workspace:
-        pass
+        void swap(Workspace&) noexcept
     cdef cppclass SiteBlock:
         SiteBlock(const Py_ssize_t*, Py_ssize_t, const uint64_t*, Py_ssize_t,
                   Py_ssize_t, Py_ssize_t, Gemm, size_t) except + nogil
@@ -84,21 +84,22 @@ cdef class PatternBlock:
                  const Py_ssize_t[::1] slots, const double[::1] pi, double[::1] logp,
                  const double[:, :, ::1] derivatives=None, const double[::1] mass=None,
                  double[::1] gradient=None, _Forward saved=None,
-                 SubtreeWorkers workers=None, PruningScratch scratch=None):
+                 SubtreeWorkers workers=None, PruningScratch scratch=None,
+                 bint save=False):
         cdef SequenceWorkers *team = NULL
         if workers is not None:
             team = workers.team
         cdef bint reuse = saved is not None
         cdef Workspace *workspace
-        if scratch is not None:
-            if reuse or scratch.busy:
-                raise ValueError("Scratch must be idle and separate from a saved forward pass.")
-            workspace = &scratch.workspace
-        elif reuse:
+        if scratch is not None and scratch.busy:
+            raise ValueError("Scratch must be idle.")
+        if reuse:
             workspace = &saved.workspace
             if saved.owner is not self or derivatives is None:
                 raise ValueError("Invalid or already consumed forward pass.")
             saved.owner = None
+        elif scratch is not None:
+            workspace = &scratch.workspace
         else:
             saved = _Forward()
             saved.owner = self
@@ -128,7 +129,15 @@ cdef class PatternBlock:
         finally:
             if scratch is not None:
                 scratch.busy = False
-        if derivatives is None and scratch is None:
+        # A pending forward pass exclusively owns its buffers, even if its
+        # reverse pass runs on a different worker. Only recycle storage.
+        if reuse and scratch is not None:
+            scratch.workspace.swap(saved.workspace)
+        if derivatives is None and scratch is not None and save:
+            saved = _Forward()
+            saved.owner = self
+            saved.workspace.swap(scratch.workspace)
+        if derivatives is None:
             return saved
 
 

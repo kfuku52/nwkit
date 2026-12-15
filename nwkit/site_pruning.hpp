@@ -4,12 +4,14 @@
 #pragma once
 #include "sequence_workers.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace nwkit {
@@ -22,6 +24,7 @@ struct Workspace {
     std::unique_ptr<double[]> partial, message, scale, norm, adj;
     std::size_t capacity = 0;
     int states = 0;
+    void swap(Workspace& other) noexcept { std::swap(*this, other); }
     void resize(std::size_t rows, int n) {
         if (states == n && rows <= capacity) return;
         // Invalidate the old capacity even if a later allocation throws.
@@ -64,13 +67,15 @@ class SiteBlock {
     // connecting nodes need to run after (or, in reverse, before) the team.
     struct Range { std::size_t first, end; };
     std::vector<Range> forest, trunk;
+    std::vector<std::size_t> batches;
 
     void partition(std::size_t lanes) {
         if (lanes <= 1) return;
-        // Allow modest variation in compression between similarly sized
-        // sisters, otherwise one half can be split into two smaller jobs.
+        // Leave several independent jobs per lane on large trees. Limit
+        // the connecting work (up to one row per site per connecting node).
         const auto average = (rows.size()+lanes-1)/lanes;
-        const auto target = average + average/8;
+        const auto target = std::min(average + average/8,
+                                     std::max(average/8, root.size()*8));
         auto end = nodes.size();
         while (end > 0) {
             const auto& node = nodes[end-1];
@@ -86,6 +91,17 @@ class SiteBlock {
                 --end;
             }
         }
+        // Batch tiny side branches on highly asymmetric trees.
+        std::size_t load = 0;
+        batches.push_back(0);
+        for (std::size_t j = 0; j < forest.size(); ++j) {
+            const auto& range = forest[j];
+            load += nodes[range.end-1].end - nodes[range.first].begin;
+            if (load >= target/2 || j+1 == forest.size()) {
+                batches.push_back(j+1);
+                load = 0;
+            }
+        }
     }
 
     template<class Function>
@@ -96,9 +112,14 @@ class SiteBlock {
         }
         if (reverse)
             for (const auto& range : trunk) visit(range);
-        team->run([&](std::size_t lane) {
-            for (auto j = lane; j < forest.size(); j += team->size())
-                visit(forest[j]);
+        std::atomic<std::size_t> next{0};
+        team->run([&](std::size_t) {
+            for (;;) {
+                const auto batch = next.fetch_add(1, std::memory_order_relaxed);
+                if (batch+1 >= batches.size()) break;
+                for (auto j = batches[batch]; j < batches[batch+1]; ++j)
+                    visit(forest[j]);
+            }
         });
         if (!reverse)
             for (auto it = trunk.rbegin(); it != trunk.rend(); ++it) visit(*it);
@@ -115,6 +136,18 @@ class SiteBlock {
         output += node.begin*N;
         if (N > 4 && !node.tip && count >= 4) {
             gemm(N, int(count), transpose, matrix, input, output);
+            return;
+        }
+        if (N == 4 && !node.tip) {
+            // Dense DNA partials. Keep all four accumulators in registers
+            // and retain the original summation order for each state.
+            for (std::size_t p = 0; p < count; ++p, input += N, output += N) {
+                double sum[4] = {};
+                for (int j = 0; j < 4; ++j)
+                    for (int i = 0; i < 4; ++i)
+                        sum[i] += input[j] * matrix[transpose ? i*4+j : j*4+i];
+                std::copy_n(sum, 4, output);
+            }
             return;
         }
         for (std::size_t p = 0; p < count; ++p, input += N, output += N) {
