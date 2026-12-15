@@ -114,3 +114,63 @@ Timing used a monotonic clock around process launch through exit.
 Both NWKIT worker counts produced byte-identical TSVs. Four workers
 increased peak memory. These timings exclude parameter estimation and
 cover a single alignment and runtime.
+
+## Multicore codon fitting and mapping
+
+The AHA case above was rerun with all 1,006 columns, 1,003 distinct
+patterns, 118 edges and GY+F3X4+G4. The comparison used NWKIT b8c8914
+and b34a6fc on the same Apple M2 Max with 12 CPUs available to the
+Linux arm64 GeneGalleon runtime (Python 3.12.15, NumPy 1.26.4, SciPy
+1.17.1). OpenBLAS and OpenMP each used one thread per worker.
+
+For each cell, a fresh process prepared the likelihood and discarded
+one warm-up. The table gives median wall times in milliseconds, excluding
+imports, initial alignment processing and file I/O.
+
+| Workers | Joint evaluation, old | Joint evaluation, new | Saved mapping, old | Saved mapping, new | New free fit |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 462.03 | 129.89 | 591.13 | 151.44 | 5826 |
+| 4 | 124.03 | 33.53 | 192.48 | 49.32 | 1543 |
+| 8 | 99.34 | 24.31 | 152.32 | 37.34 | 1115 |
+| 12 | 90.05 | 22.17 | 144.70 | 29.91 | 1062 |
+
+- Joint evaluation times include the objective and all gradients. At
+  the original lengths, update log kappa, log omega and log shape from
+  the default start by i × (0.0003, 0.0001, −0.0002) for i from 1 to 9.
+  Express length scores in log coordinates for comparison. Across these
+  points and the warm-up, the maximum absolute objective difference
+  was 3.21e−10 or less. Relative score differences were below 5.8e−8
+  against the earlier finite differences.
+- Mapping used seven calls to `map_branches` at the same b8c8914 fit.
+  The log likelihood and statuses agreed. The maximum relative
+  difference across dN, dS and omega was below 1.2e−14. At eight
+  workers, mapping peak RSS fell from 455 to 375 MiB. Reusing forward
+  partials raised peak RSS for the joint evaluation from 321 to 360 MiB
+  and for serial mapping from 200 to 319 MiB.
+- Free fits used three runs from the original lengths and defaults.
+  Each returned the same results across worker counts. The new search
+  converged after 40 iterations with kappa 1.59809, omega 0.046323,
+  shape 1.28078 and log likelihood −86,191.100. The earlier fit above
+  reached −86,328.374 after 227 iterations. The changed gradients and
+  coordinates can lead to a different local optimum. Use `--model-in`
+  to reproduce the earlier model. The two free fits are unsuitable
+  for a like-for-like speed comparison.
+
+Parallel efficiency is the one-worker time divided by the product of
+worker count and elapsed time. At eight workers it rose from 58.1% to
+66.8% for the joint evaluation and from 48.5% to 50.7% for mapping.
+These ratios depend on the runtime. On native macOS 27.0.1 (Python
+3.14.7, NumPy 2.5.3, SciPy 1.17.1) the corresponding eight-worker times
+fell from 67.73 to 15.68 ms and from 135.28 to 23.66 ms. Efficiencies
+changed from 41.2% to 40.0% and 34.3% to 33.9%. Native macOS produced
+byte-identical new TSVs and model JSON with 1, 4, 8, 12 and auto workers.
+
+For a process-level check, the same Linux runtime ran the two commands
+under [Save and replay](../guides/MAPDNDS.md#save-and-replay) with
+`--threads 1` or `--threads 8` on both commands. Median elapsed time
+over three pairs after one warm-up was 7.118 s or 2.292 s respectively.
+This includes two process launches and all input and output. It excludes
+container startup, GeneGalleon orchestration and archiving. Both runs
+produced byte-identical JSON, TSV and Newicks. The eight-worker replay
+command alone on the b8c8914 model took 0.727 s before and 0.613 s after
+the change. Startup and file processing account for much of its cost.
