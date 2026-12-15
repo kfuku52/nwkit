@@ -227,6 +227,16 @@ standard errors, intervals, and p-values are left missing with an explicit
 `inference_status`. Null-bootstrap tests do not require a nonsingular
 Wald covariance, but still require successful full and null fits.
 
+For dense, unpenalized binary logit models with one phylogenetic variance,
+fixed covariance shape and no predictor uncertainty, NWKIT uses whitened
+random effects and differentiates the mode and Laplace determinant analytically.
+The separation flag here tests for complete or quasi-complete separation of
+the fixed design. A large intercept alone does not set it. Wald inference
+is withheld at either log-variance limit, for separation, a nonstationary
+optimum or inadequate joint information. Check the coefficient-level
+`inference_status` and the boundary flag. A finite likelihood-ratio statistic
+at a boundary still requires calibration.
+
 Changing inference method is not a guarantee of calibrated small-sample tests.
 In particular, the current coefficient bootstrap uses centered coefficient
 samples for p-values and percentile intervals, not a null-constrained test or

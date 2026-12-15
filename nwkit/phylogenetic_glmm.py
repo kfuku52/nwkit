@@ -28,6 +28,7 @@ from scipy.stats import chi2
 from scipy.stats import nbinom as nbinom_distribution
 from scipy.stats import poisson as poisson_distribution
 
+from nwkit.binary_laplace import binary_covariance, binary_state
 from nwkit.bootstrap_workers import bootstrap_map, validate_bootstrap_workers
 from nwkit.evolution import EvolutionaryCovarianceFactory
 from nwkit.gaussian import finite_mean, symmetric_average
@@ -402,14 +403,21 @@ def _powell_fallback_candidates(objective, starts, bounds, maxiter):
     return results, [result for result in results if _valid_optimizer_result(result)]
 
 
-def _lbfgs_multistart_candidates(objective, starts, bounds, maxiter):
+def _optimizer_options(maxiter, gradient):
+    if gradient is not None:
+        return {"maxiter": maxiter, "ftol": 1e-14, "gtol": 1e-8}
+    return {"maxiter": maxiter, "ftol": 1e-10, "gtol": 1e-6}
+
+
+def _lbfgs_multistart_candidates(objective, starts, bounds, maxiter, gradient):
     results = [
         minimize(
             objective,
             start,
             method="L-BFGS-B",
+            jac=gradient,
             bounds=bounds,
-            options={"maxiter": maxiter, "ftol": 1e-10, "gtol": 1e-6},
+            options=_optimizer_options(maxiter, gradient),
         )
         for start in starts
     ]
@@ -424,6 +432,7 @@ def _robust_minimize(
     label: str,
     maxiter: int = 700,
     force_multistart: bool = False,
+    gradient=None,
 ):
     """Minimize a Laplace objective and never return a failed optimization."""
     candidates = []
@@ -439,8 +448,9 @@ def _robust_minimize(
             objective,
             np.asarray(initial, dtype=float),
             method="L-BFGS-B",
+            jac=gradient,
             bounds=bounds,
-            options={"maxiter": maxiter, "ftol": 1e-10, "gtol": 1e-6},
+            options=_optimizer_options(maxiter, gradient),
         )
         initial_value = float(objective(np.asarray(initial, dtype=float)))
         if _valid_optimizer_result(first) and first.fun <= initial_value + 1e-8 * max(
@@ -453,6 +463,7 @@ def _robust_minimize(
                 _bounded_perturbed_starts(initial, first, bounds)[2:],
                 bounds,
                 maxiter,
+                gradient,
             )
             fallback_results.extend(multistart_results)
             candidates.extend(multistart_candidates)
@@ -470,8 +481,9 @@ def _robust_minimize(
                     objective,
                     fallback.x,
                     method="L-BFGS-B",
+                    jac=gradient,
                     bounds=bounds,
-                    options={"maxiter": maxiter, "ftol": 1e-10, "gtol": 1e-6},
+                    options=_optimizer_options(maxiter, gradient),
                 )
                 if _valid_optimizer_result(refined):
                     candidates.append(refined)
@@ -3504,6 +3516,129 @@ def _fit_null_bootstrap_glmm(response_values, design, phylogenetic_covariance, o
     )
 
 
+def _binary_separation(counts, design):
+    """Test for a nonzero direction with nonnegative signed margins.
+
+    Two observations at one design point with opposite labels require a
+    zero margin there. A positive sum excludes the all-zero direction.
+    """
+    if design.shape[1] == 2 and np.all(design[:, 0] == 1):
+        a, b = (design[counts[:, i] > 0, 1] for i in (0, 1))
+        gap = max(a.min() - b.max(), b.min() - a.max())
+        if gap > 0:
+            return "complete"
+        if gap == 0 and np.ptp(design[:, 1]) > 0:
+            return "quasi"
+        return ""
+    margins = np.vstack((design[counts[:, 0] > 0], -design[counts[:, 1] > 0]))
+    if np.all(design[:, 0] == 1) and design.shape[1] == 1:
+        return ""
+    if _binary_separation_detected(counts, design):
+        return "complete"
+    test = linprog(
+        np.zeros(design.shape[1]),
+        A_ub=-np.vstack((margins, margins.sum(axis=0))),
+        b_ub=np.r_[np.zeros(len(margins)), -1.0],
+        bounds=(None, None),
+        method="highs",
+    )
+    if test.status not in (0, 2):
+        raise RuntimeError("Could not assess binomial separation.")
+    return "quasi" if test.success else ""
+
+
+def _fit_dense_binary(
+    counts,
+    design,
+    loading,
+    levels,
+    reference,
+    initial,
+    bounds,
+    evolution_parameter,
+    inference,
+    confidence_level,
+    coefficient_prior_sd,
+):
+    # The same point is typically requested for both the value and Jacobian.
+    @lru_cache(maxsize=1)
+    def evaluate(point):
+        x = np.asarray(point)
+        return binary_state(counts, design @ x[:-1], math.exp(0.5 * x[-1]) * loading)
+
+    def objective(x):
+        return evaluate(tuple(x)).value
+
+    def gradient(x):
+        return evaluate(tuple(x)).derivatives(design)[0]
+
+    result = _robust_minimize(
+        objective,
+        initial,
+        bounds,
+        label="Binomial phylogenetic GLMM",
+        force_multistart=True,
+        gradient=gradient,
+    )
+    state = evaluate(tuple(result.x))
+    coefficients = result.x[:-1, None]
+    log_variance = result.x[-1:]
+    boundary = _glmm_boundary_warning(log_variance, result.x, None)
+    separation = _binary_separation(counts, design)
+    covariance = np.full((len(coefficients), len(coefficients)), np.nan)
+    if inference == "none":
+        status = "not-requested"
+    elif separation:
+        status = separation + "-separation"
+    elif boundary:
+        status = (
+            "variance-upper-bound" if log_variance[0] > 0 else "variance-lower-bound"
+        )
+    else:
+        grad, hessian = state.derivatives(design, information=True)
+        if np.max(np.abs(grad)) > 1e-5:
+            status = "nonstationary-optimum"
+        else:
+            covariance, status = binary_covariance(hessian)
+    statistics, p_values, lower, upper = _coefficient_likelihood_inference(
+        objective,
+        result.x,
+        bounds,
+        len(coefficients),
+        covariance,
+        inference=inference,
+        confidence_level=confidence_level,
+    )
+    mode = state.mode[:, None]
+    return PhylogeneticGlmmFit(
+        family="binomial",
+        levels=tuple(levels),
+        reference=reference,
+        coefficients=coefficients,
+        coefficient_covariance=covariance,
+        thresholds=np.empty(0),
+        threshold_covariance=np.empty((0, 0)),
+        random_modes=mode,
+        component_random_modes={"phylogenetic": mode},
+        component_variances={"phylogenetic": math.exp(log_variance[0])},
+        evolution_parameter=evolution_parameter,
+        evolution_parameter_status="fixed",
+        log_likelihood=-state.value,
+        optimizer_converged=True,
+        optimizer_message=str(result.message),
+        boundary_warning=boundary,
+        coefficient_penalty="none",
+        coefficient_prior_sd=coefficient_prior_sd,
+        separation_warning=bool(separation),
+        coefficient_statistics=statistics,
+        coefficient_p_values=p_values,
+        coefficient_confidence_lower=lower,
+        coefficient_confidence_upper=upper,
+        coefficient_inference=inference,
+        coefficient_covariance_status=status,
+    )
+
+
 def fit_phylogenetic_glmm(
     response_values: Sequence[object],
     design: np.ndarray,
@@ -3682,6 +3817,31 @@ def fit_phylogenetic_glmm(
     initial, bounds = _constrain_coefficients(
         initial, bounds, coefficient_count, fixed_coefficients
     )
+
+    if (
+        family == "binomial"
+        and not use_sparse
+        and coefficient_penalty == "none"
+        and group_base is None
+        and not estimate_shape
+        and not predictor_uncertainties
+    ):
+        base = _scale_covariance_by_mean_variance(
+            phylogenetic_covariance(evolution_parameter), len(design), "Phylogenetic"
+        )
+        return _fit_dense_binary(
+            counts,
+            design,
+            _positive_definite_cholesky(base),
+            ordered_levels,
+            resolved_reference,
+            initial,
+            bounds,
+            evolution_parameter,
+            inference,
+            confidence_level,
+            coefficient_prior_sd,
+        )
 
     def unpack(parameters: np.ndarray):
         coefficients = parameters[:coefficient_count].reshape(
