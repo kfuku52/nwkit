@@ -331,7 +331,25 @@ the alphabet and the number of concurrent fits. Start with one fit at a time.
 
 ## Uncertainty and diagnostics
 
-`--uncertainty none` is the default. Optional methods are:
+The native default `--uncertainty none` reports missing values in both interval columns.
+For `profile` and `rate-slice`, the event determines which ages can vary.
+
+| Event in the reconciled gene tree | Age and interval when the method returns intervals |
+|---|---|
+| Duplication | One age per gene clade within the reconciliation and chronology bounds. A duplication above the species root needs `--max-age`. |
+| Speciation | The dated species tree fixes the age. With distinct `age_min` and `age_max` in `--species-node-bounds-tsv`, the copies mapped to that species event share one free age and one interval. |
+| Leaf | Age zero, with both endpoints zero. |
+
+The root follows its event type. Transfer and unresolved events are rejected.
+A loss has no separate dated node in the surviving gene tree. A fixed age
+appears as two equal endpoints. An unavailable interval has missing endpoints.
+The `interval_status` field describes the run, so a domain-limit flag can appear
+on rows whose individual endpoints did not reach a bound. External
+`--species-node-intervals-tsv` annotations leave the fitted ages fixed
+unless separate calibration bounds allow them to vary. See
+[species-age uncertainty](RADTE_SPECIES_UNCERTAINTY.md).
+
+The native methods have different interpretations.
 
 * `laplace`: conditional curvature intervals, refused at active bounds,
   singular information, or the strict-clock limit. This is an unadjusted normal
@@ -358,13 +376,17 @@ the alphabet and the number of concurrent fits. Start with one fit at a time.
   log rates change by the log ratio of old to new duration. The program
   brackets the first crossing on each side using the change in summed
   squared log-rate residuals divided by the fitted variance and a one-degree
-  chi-square threshold. A fixed set of vectorized passes over incident edges
-  suffices. No sequence likelihood reevaluation or dense Hessian is needed.
+  chi-square threshold. The Cython search releases the GIL and only visits
+  incident edges. It subdivides a bracket if curvature could hide an earlier
+  crossing. It needs no sequence likelihood reevaluation or dense Hessian.
   `conditional-rate-slice-domain-limited` flags a search reaching a chronology
-  limit. The slice ignores uncertainty in all held quantities and can be much
-  narrower than a profile interval. Nominal coverage is unvalidated. Use
-  `profile` when other parameters must be reoptimized. A strict clock has
-  no rate slice.
+  limit. The range ignores uncertainty in all held quantities. In a
+  [paired simulation](../../examples/radte/rate-slice-20261215/README.md),
+  nominal 95% slices included the true duplication age in 78.0% of short
+  and 78.4% of long GTR+R4 families. Use these ranges for sensitivity checks.
+  Choose `profile` to refit nuisance parameters. A strict clock has no rate
+  slice. With sequences, set `--inference joint-map` explicitly because
+  `auto` can select an incompatible marginal fit.
 * `exact-log-duration`: a finite-sample Gaussian contrast interval for branch-only
   input with one free age, where every affected duration is a positive multiple
   of `age - offset`. A root duplication above fixed species ages is a common

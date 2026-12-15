@@ -29,6 +29,8 @@ from nwkit.radte_calibrated import calibrated_profile_intervals
 from nwkit.radte_exact_interval import exact_log_duration_intervals
 from nwkit.radte_inputs import read_inputs
 from nwkit.radte_model import laplace_intervals
+from nwkit.radte_rate_slice import rate_slice_intervals
+from nwkit.radte_site_model import resolve_model
 from nwkit.radte_studentized import chronology_domain, studentized_intervals
 from nwkit.radte_uncertainty import profile_intervals
 
@@ -93,10 +95,8 @@ def dating_args(directory, options, family):
         str(directory / "species.nwk"),
         "--species-map-tsv",
         str(directory / "mapping.tsv"),
-        "--substitution-model",
+        "--model",
         options.fit_model,
-        "--gamma-categories",
-        "1",
         "--max-age",
         str(options.max_age),
         "--rate-correlation",
@@ -125,7 +125,7 @@ def dating_args(directory, options, family):
         arguments.extend(["--species-node-bounds-tsv", str(directory / "bounds.tsv")])
     if options.fit_rate_sd is not None:
         arguments.extend(["--rate-sd", str(options.fit_rate_sd)])
-    return parser.parse_args(arguments)
+    return resolve_model(parser.parse_args(arguments))
 
 
 def evaluate_family(directory, options, family):
@@ -167,6 +167,7 @@ def evaluate_family(directory, options, family):
     rows = []
     evaluators = {"laplace": laplace_intervals, "studentized": studentized_intervals}
     evaluators["exact-log-duration"] = exact_log_duration_intervals
+    evaluators["rate-slice"] = rate_slice_intervals
     for method in options.methods:
         result = copy.deepcopy(fit)
         error = None
@@ -307,8 +308,12 @@ def options():
     ap.add_argument("--shape", choices=["balanced", "pectinate"], default="balanced")
     ap.add_argument("--generate-rho", type=float, default=0.0)
     ap.add_argument("--fit-rho", type=float, default=0.0)
-    ap.add_argument("--generate-model", choices=["jc69", "hky"], default="jc69")
-    ap.add_argument("--fit-model", choices=["jc69", "hky", "gtr"], default="jc69")
+    ap.add_argument(
+        "--generate-model", choices=["jc69", "hky", "gtr+r4"], default="jc69"
+    )
+    ap.add_argument(
+        "--fit-model", choices=["jc69", "hky", "gtr", "gtr+r4"], default="jc69"
+    )
     ap.add_argument("--calibration-width", type=float, default=0.0)
     ap.add_argument("--copy-ratio", type=float, default=1.0)
     ap.add_argument("--branch-only", action="store_true")
@@ -327,6 +332,7 @@ def options():
             "laplace",
             "studentized",
             "profile",
+            "rate-slice",
             "exact-log-duration",
             "calibrated-profile",
         ],
@@ -405,6 +411,7 @@ def main():
             for path in sorted((ROOT / "nwkit").glob("*.py"))
         },
         "runner_sha256": file_hash(Path(__file__)),
+        "kernels_sha256": file_hash(ROOT / "nwkit/_kernels.pyx"),
         "simulator_sha256": file_hash(ROOT / "tools/benchmark_radte.py"),
         "scenario_generator_sha256": file_hash(ROOT / "tools/radte_benchmark_cases.py"),
         "protocol_sha256": file_hash(a.protocol) if a.protocol is not None else None,
