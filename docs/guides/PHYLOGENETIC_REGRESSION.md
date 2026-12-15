@@ -1239,3 +1239,26 @@ Validity under the stipulated conditional mixture does not guarantee
 calibration for other trait processes, observation bias, selected predictors
 or an adjusted multiple-testing procedure. Validate each study design.
 There is no regression slope, covariate adjustment or causal interpretation.
+
+#### Sensitivity to the number of gains
+
+```python
+histories = null.sample_histories(y, replicates=99999, seed=17)
+sensitivity = null.test(y, X, replicates=99999, seed=17, gain_count=7)
+print(sensitivity.effective_replicates)
+```
+
+Use a nonnegative integer seed. The history sampler returns the same tip
+patterns as `sample` for that seed and budget. A separate random stream
+draws CTMC bridges between successive node states, including changes that
+reverse within a branch. The counter records all 0-to-1 jumps below the
+first branching node. A positive root contributes zero gains. These are
+simulations under the conditional null. The resulting distribution of
+counts cannot estimate the observed trait's actual history.
+
+Specify a gain count independently of the association results. The example
+uses seven only to illustrate the API. The test retains matching histories
+within the fixed simulation budget, counts ties, and uses the retained count
+in the denominator. Fewer than two matching histories raise an error.
+Always check the Monte Carlo resolution of that subset. The ordinary
+conditional test integrates over possible gain counts and uses all draws.

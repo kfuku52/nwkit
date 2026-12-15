@@ -198,3 +198,55 @@ def test_missing_tip_paths_preserve_history_without_altering_the_tree():
         base, NAMES, rates=np.array([0.25, 1.0, 4.0, 16.0]) / 1.8
     )
     np.testing.assert_allclose(retained.model_weights(y), equivalent.model_weights(y))
+
+
+def test_bridge_gains_match_block_matrix_exponential():
+    from nwkit.conditional_binary import _bridge_gains
+
+    # Augment each state with a counter of 0, 1 or >=2 jumps from 0 to 1.
+    p = 0.34
+    q = np.zeros((6, 6))
+    for i in range(3):
+        q[2 * i, 2 * min(i + 1, 2) + 1] = p
+        q[2 * i + 1, 2 * i] = 1 - p
+    q -= np.diag(q.sum(axis=1))
+    duration = 3.1
+    probs = expm(q * duration)
+    rng = np.random.default_rng(776)
+    n = 60000
+    for a, b in product((0, 1), repeat=2):
+        exact = probs[a, b::2].copy()
+        exact /= exact.sum()
+        draws = _bridge_gains(
+            np.full(n, a), np.full(n, b), np.full(n, duration), np.full(n, p), rng
+        )
+        measured = np.bincount(np.minimum(draws, 2), minlength=3) / n
+        assert np.all(
+            abs(measured - exact) <= 6 * np.sqrt(exact * (1 - exact) / n) + 1e-12
+        )
+
+
+def test_optional_gains_condition_preserves_tips_and_uses_actual_denominator():
+    model = ConditionalBinaryNull(Tree(TREE, parser=1), NAMES)
+    y = np.array([1, 0, 0, 1, 0])
+    x = np.array([2.0, 1.0, 0.0, 3.0, 0.0])[:, None]
+    args = dict(replicates=4567, seed=789)
+    h = model.sample_histories(y, **args)
+    np.testing.assert_array_equal(h.tips, model.sample(y, **args))
+    assert np.all(h.gains[h.root == 0] > 0)
+    assert np.any(h.gains > len(y)) and np.any(h.gains == 0)
+    test = model.test(y, x, gain_count=2, **args)
+    d = h.tips[h.gains == 2]
+    assert 2 < test.effective_replicates == len(d) < args["replicates"]
+    for i, m in enumerate(model._projections):
+        null = (d @ m @ x).ravel() / np.sqrt(
+            np.sum(d * (d @ m), axis=1) * (x.T @ m @ x)[0, 0]
+        )
+        expected = (
+            1 + np.sum(np.abs(null) >= abs(test.correlations[i, 0]) - 1e-12)
+        ) / (1 + len(d))
+        assert test.component_p_values[i, 0] == expected
+    with pytest.raises(ValueError, match="matched"):
+        model.test(y, x, gain_count=100000, replicates=10, seed=98)
+    with pytest.raises(ValueError, match="gain count"):
+        model.test(y, x, gain_count=-1, **args)

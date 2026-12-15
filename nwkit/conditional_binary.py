@@ -25,6 +25,46 @@ class ConditionalTest:
     component_p_values: np.ndarray
     statistic: np.ndarray
     p_value: np.ndarray
+    effective_replicates: int
+
+
+@dataclass(frozen=True)
+class ConditionalHistories:
+    """Tip states, ancestral root and number of 0-to-1 jumps below that root."""
+
+    tips: np.ndarray
+    root: np.ndarray
+    gains: np.ndarray
+
+
+def _bridge_gains(start, end, time, freq, rng):
+    """Count actual gains, including multiple hits, on two-state CTMC bridges.
+
+    In units of the total rate, a unit-rate Poisson clock redraws the state
+    from the stationary distribution. Conditional on at least one redraw,
+    only the last state is fixed by the endpoint.
+    """
+    redraw = -np.expm1(-time)
+    hit = redraw * np.where(end == 1, freq, 1 - freq)
+    # An endpoint change requires a redraw. With equal endpoints the
+    # no-redraw path has probability exp(-time) before conditioning.
+    active = (start != end) | (rng.random(len(end)) < hit / (hit + np.exp(-time)))
+    gains = np.zeros(len(end), dtype=np.int64)
+    idx = np.flatnonzero(active)
+    # First event time on a nonempty interval, then an ordinary Poisson
+    # process for the remaining events. The last event always gives 'end'.
+    first = -np.log1p(-rng.random(len(idx)) * redraw[idx])
+    remaining = rng.poisson(np.maximum(0.0, time[idx] - first))
+    state = start[idx].copy()
+    p = freq[idx]
+    while np.any(remaining):
+        active_rows = np.flatnonzero(remaining)
+        new = rng.random(len(active_rows)) < p[active_rows]
+        gains[idx[active_rows]] += (state[active_rows] == 0) & new
+        state[active_rows] = new
+        remaining[active_rows] -= 1
+    gains[idx] += (state == 0) & (end[idx] == 1)
+    return gains
 
 
 def _projection(covariance):
@@ -44,7 +84,8 @@ def _unit_length(values, projection):
 class _Branch:
     """Probability of each summary given the parent's state, for every model."""
 
-    def __init__(self, transition, stride, tip=None, children=None):
+    def __init__(self, transition, stride, duration, tip=None, children=None):
+        self.duration = duration
         self.tip = tip
         self.children = children
         self.stride = stride
@@ -101,12 +142,16 @@ class _Branch:
             return self.size * self.stride + 1
         return code
 
-    def draw(self, rng, model, parent, index, output):
+    def draw(self, rng, model, parent, index, output, record):
         if self.tip is not None:
+            if record is not None:
+                record(self.duration, parent, index)
             output[:, self.tip] = index
             return
         left, right = self.children
         state = (rng.random(len(index)) < self.one[model, parent, index]).astype(int)
+        if record is not None:
+            record(self.duration, parent, state)
         # Sample only ambiguous splits. Grouping by summary avoids allocating
         # a draw-by-all-possible-splits matrix at the root.
         a = np.empty_like(index)
@@ -139,8 +184,8 @@ class _Branch:
             )
             pick = np.searchsorted(cdf.ravel(), u, side="right") % len(first)
             a[rows], b[rows] = first[pick], second[pick]
-        left.draw(rng, model, state, a, output)
-        right.draw(rng, model, state, b, output)
+        left.draw(rng, model, state, a, output, record)
+        right.draw(rng, model, state, b, output, record)
 
 
 class ConditionalBinaryNull:
@@ -215,7 +260,8 @@ class ConditionalBinaryNull:
             transition = np.stack((1 - gain, gain, loss, 1 - loss), axis=1).reshape(
                 -1, 2, 2
             )
-            branches[node] = _Branch(transition, self.n + 1, tip, children)
+            duration = None if parent is None else distance / height
+            branches[node] = _Branch(transition, self.n + 1, duration, tip, children)
         self._root = branches[tree]
         # Only the statistic uses Brownian weights. The simulation law is
         # the conditioned CTMC above. Normalize to make branch units immaterial.
@@ -249,21 +295,67 @@ class ConditionalBinaryNull:
 
     def sample(self, response, *, replicates, seed):
         """One row per simulated trait, with columns in the supplied tip order."""
+        return np.vstack(list(self._blocks(response, replicates, seed, False)))
+
+    @staticmethod
+    def _history_rng(seed):
+        if not isinstance(seed, (int, np.integer)) or seed < 0:
+            raise ValueError("History sampling requires a nonnegative integer seed.")
+        return np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1,)))
+
+    def sample_histories(self, response, *, replicates, seed):
+        """Draw conditional null traits and count CTMC gains on each history.
+
+        The auxiliary stream preserves the simulated tips for the same seed.
+        These are null histories, not reconstructions of the observed pattern.
+        """
+        blocks = list(self._blocks(response, replicates, seed, True))
+        return ConditionalHistories(
+            np.vstack([z.tips for z in blocks]),
+            np.concatenate([z.root for z in blocks]),
+            np.concatenate([z.gains for z in blocks]),
+        )
+
+    def _blocks(self, response, replicates, seed, histories):
         if not isinstance(replicates, (int, np.integer)) or replicates < 1:
             raise ValueError("Expected a positive integer number of replicates.")
         index, weights = self._condition(response)
         rng = np.random.default_rng(seed)
+        history_rng = self._history_rng(seed) if histories else None
+        for start in range(0, replicates, 4096):
+            yield self._sample(
+                index, weights, min(4096, replicates - start), rng, history_rng
+            )
+
+    def _sample(self, index, weights, replicates, rng, history_rng):
         model = rng.choice(len(weights), replicates, p=weights)
         simulated = np.empty((replicates, self.n), dtype=np.int8)
-        self._root.draw(rng, model, 0, np.full(replicates, index), simulated)
-        return simulated
+        if history_rng is None:
+            self._root.draw(rng, model, 0, np.full(replicates, index), simulated, None)
+            return simulated
+        root = np.empty(replicates, dtype=np.int8)
+        gains = np.zeros(replicates, dtype=np.int64)
+        rate, freq = self.models[model].T
 
-    def test(self, response, predictors, *, replicates, seed):
+        def record(duration, start, end):
+            if duration is None:
+                root[:] = end
+            else:
+                gains[:] += _bridge_gains(
+                    start, end, rate * duration, freq, history_rng
+                )
+
+        self._root.draw(rng, model, 0, np.full(replicates, index), simulated, record)
+        return ConditionalHistories(simulated, root, gains)
+
+    def test(self, response, predictors, *, replicates, seed, gain_count=None):
         """Test each predictor with two fixed phylogenetic correlations.
 
         Require sign concordance. Take the larger two-sided Monte Carlo P
         across both weightings. The statistic is the weaker signed correlation,
         or zero if discordant. All predictors and weights share each draw.
+        Optional gain_count conditions further on an independently specified
+        count of branch gains. Check effective_replicates for tail resolution.
         """
         positive, clades = self.summary(response)
         x = np.asarray(predictors, dtype=float)
@@ -271,6 +363,9 @@ class ConditionalBinaryNull:
             raise ValueError("Expected a finite tip by predictor matrix.")
         if not isinstance(replicates, (int, np.integer)) or replicates < 2:
             raise ValueError("At least two replicates are required.")
+        if gain_count is not None:
+            if not isinstance(gain_count, (int, np.integer)) or gain_count < 0:
+                raise ValueError("Expected a nonnegative integer gain count.")
         # Center before projecting so a large constant offset cancels.
         variable = x.max(axis=0) != x.min(axis=0)
         centered = x[:, variable].T
@@ -283,11 +378,15 @@ class ConditionalBinaryNull:
         # Ties can be displaced by equivalent floating-point dot products.
         threshold = np.abs(observed[:, variable]) - 64 * self.n * np.finfo(float).eps
         exceed = np.zeros(threshold.shape, dtype=np.int64)
-        rng = np.random.default_rng(seed)
-        for start in range(0, replicates, 4096):
-            draws = self.sample(
-                response, replicates=min(4096, replicates - start), seed=rng
-            )
+        accepted = 0
+        for block in self._blocks(response, replicates, seed, gain_count is not None):
+            if gain_count is None:
+                draws = block
+            else:
+                draws = block.tips[block.gains == gain_count]
+            accepted += len(draws)
+            if not len(draws):
+                continue
             centered_draws = draws - positive / self.n
             for i, p in enumerate(self._projections):
                 unit = _unit_length(centered_draws, p)
@@ -295,13 +394,17 @@ class ConditionalBinaryNull:
                     part = slice(begin, begin + 512)
                     null = unit @ weights[i][part].T
                     exceed[i, part] += (np.abs(null) >= threshold[i, part]).sum(axis=0)
+        if accepted < 2:
+            raise ValueError(
+                f"Only {accepted} histories matched the requested gain count."
+            )
         individual = np.full_like(observed, np.nan)
-        individual[:, variable] = (exceed + 1.0) / (replicates + 1)
+        individual[:, variable] = (exceed + 1.0) / (accepted + 1)
         p_value = individual.max(axis=0)
         statistic = np.sign(observed[0]) * np.abs(observed).min(axis=0)
         discordant = observed[0] * observed[1] <= 0
         statistic[discordant] = 0.0
         p_value[discordant] = 1.0
         return ConditionalTest(
-            positive, clades, observed, individual, statistic, p_value
+            positive, clades, observed, individual, statistic, p_value, accepted
         )
