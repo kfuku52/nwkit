@@ -224,6 +224,7 @@ class SequenceLikelihood:
         omega=0.5,
         codon_frequencies=None,
         genetic_code=1,
+        codon_profile=None,
     ):
         self.chronology = chronology
         self.fit_settings: dict[str, bool] = {}
@@ -238,7 +239,11 @@ class SequenceLikelihood:
         self.codon_frequencies = codon_frequencies or (
             "f3x4" if model == "gy94" else "model"
         )
-        if model in CODON_MODELS and genetic_code != 1:
+        self.codon_profile = codon_profile
+        if codon_profile is not None:
+            if model != "gy94" or matrix is None or genetic_code != codon_profile.code:
+                raise ValueError("A codon profile requires matching encoded GY94 data.")
+        elif model in CODON_MODELS and genetic_code != 1:
             raise ValueError("Codon models currently require standard genetic code 1.")
         self.names = [str(n.name) for n in chronology.gene.leaves()]
         alphabet = "protein" if model in {"poisson", "lg", "lg-f"} else "dna"
@@ -248,7 +253,7 @@ class SequenceLikelihood:
             matrix, self.states = read_alignment(alignment, self.names, alphabet)
         else:
             self.states = (
-                CODONS
+                (codon_profile.codons if codon_profile is not None else CODONS)
                 if alphabet == "codon"
                 else (AA_STATES if alphabet == "protein" else DNA_STATES)
             )
@@ -337,7 +342,10 @@ class SequenceLikelihood:
         )
         if self._matrix_settings == matrix_settings:
             return
-        if self.model in CODON_MODELS:
+        if self.codon_profile is not None:
+            self.q = self.codon_profile.generator(self.kappa, self.omega)
+            self.pi = self.codon_profile.pi
+        elif self.model in CODON_MODELS:
             self.q, self.pi = codon_matrix(
                 self.model,
                 self.patterns,
@@ -356,6 +364,9 @@ class SequenceLikelihood:
                 self.exchangeabilities,
             )
         rootpi = np.sqrt(self.pi)
+        # Empirical profiles can have unobserved codons. Their rows and
+        # columns are isolated, with no probability mass at the root.
+        rootpi[rootpi == 0] = 1.0
         symmetric = rootpi[:, None] * self.q / rootpi[None, :]
         self.eigenvalues, eigenvectors = np.linalg.eigh(symmetric)
         self.eigenvalues = np.minimum(self.eigenvalues, 0.0)
@@ -418,6 +429,7 @@ class SequenceLikelihood:
             omega=self.omega,
             codon_frequencies=self.codon_frequencies,
             genetic_code=self.genetic_code,
+            codon_profile=self.codon_profile,
             kappa=self.kappa,
             gamma_shape=self.gamma_shape,
             gamma_categories=self.gamma_categories,

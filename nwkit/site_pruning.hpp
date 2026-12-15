@@ -347,7 +347,7 @@ class SiteBlock {
 public:
     SiteBlock(const Index* order, Index count, const std::uint64_t* masks,
               Index tips, Index sites, Index alphabet, Gemm blas, std::size_t lanes) : states(alphabet), gemm(blas) {
-        if (states != 4 && states != 20 && states != 61)
+        if (states != 4 && states != 20 && (states < 60 || states > 63))
             throw std::invalid_argument("Invalid sequence alphabet.");
         // Postorder triples: (edge, left, right), or (edge, -1, taxon).
         std::vector<std::vector<std::size_t>> classes(count);
@@ -418,8 +418,14 @@ public:
             run<4>(matrices, derivatives, slots, pi, logp, mass, gradient, w, reuse, team);
         else if (states == 20)
             run<20>(matrices, derivatives, slots, pi, logp, mass, gradient, w, reuse, team);
-        else
+        else if (states == 60)
+            run<60>(matrices, derivatives, slots, pi, logp, mass, gradient, w, reuse, team);
+        else if (states == 61)
             run<61>(matrices, derivatives, slots, pi, logp, mass, gradient, w, reuse, team);
+        else if (states == 62)
+            run<62>(matrices, derivatives, slots, pi, logp, mass, gradient, w, reuse, team);
+        else
+            run<63>(matrices, derivatives, slots, pi, logp, mass, gradient, w, reuse, team);
     }
 };
 }

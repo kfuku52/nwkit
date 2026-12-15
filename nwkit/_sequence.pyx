@@ -152,7 +152,7 @@ cdef void build_tables(int n, size_t count, const double* left, const double* ri
     cdef size_t k
     cdef char trans = 84
     cdef double one = 1., zero = 0.
-    cdef double scaled[61 * 61]
+    cdef double scaled[63 * 63]
     for k in range(count):
         for i in range(n):
             for j in range(n):
@@ -175,7 +175,7 @@ def transition_tables(const double[:, ::1] left, const double[:, ::1] right,
     cdef SequenceWorkers *team = NULL
     if workers is not None:
         team = workers.team
-    if (n not in (4, 20, 61) or left.shape[1] != n or right.shape[0] != n
+    if (n not in (4, 20, 60, 61, 62, 63) or left.shape[1] != n or right.shape[0] != n
             or right.shape[1] != n or factors.shape[1] != n):
         raise ValueError("Incompatible sequence eigenbasis.")
     result = np.empty((factors.shape[0], n, n))

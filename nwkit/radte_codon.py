@@ -18,12 +18,12 @@ DISTANCES = np.array(
 )
 
 
-def encode_codons(seqs, names, codes):
+def encode_codons(seqs, names, codes, codons=CODONS, *, mask_stops=False):
     length = len(seqs[names[0]])
     if length % 3:
         raise ValueError("Codon alignment length must be divisible by three.")
     matrix = np.empty((len(names), length // 3), dtype=np.uint64)
-    ids = {c: i for i, c in enumerate(CODONS)}
+    ids = {c: i for i, c in enumerate(codons)}
 
     def decode(token, name, j):
         if "-" in token and token != "---":
@@ -32,6 +32,8 @@ def encode_codons(seqs, names, codes):
             raise ValueError(f"Unsupported codon in {name} at codon {j + 1}: {token}")
         possible = map("".join, product(*(codes[c] for c in token)))
         mask = sum(1 << ids[c] for c in possible if c in ids)
+        if not mask and mask_stops:
+            return (1 << len(ids)) - 1
         if not mask:
             raise ValueError(f"Stop codon in {name} at codon {j + 1}: {token}")
         return mask
@@ -43,7 +45,7 @@ def encode_codons(seqs, names, codes):
     cache = np.zeros((len(alphabet) + 1,) * 3, dtype=np.uint64)
     for i, name in enumerate(names):
         encode_codon_row(seqs[name], name, symbols, cache, matrix[i], decode)
-    return matrix, CODONS
+    return matrix, codons
 
 
 @lru_cache(maxsize=2)
@@ -84,13 +86,17 @@ def state_counts(patterns, weights, states):
 
 @lru_cache(maxsize=1)
 def _gy94_edges():
-    source, target = np.nonzero(DISTANCES == 1)
+    return gy94_edges(CODONS, TRANSLATION, DISTANCES)
+
+
+def gy94_edges(codons, translation, distances):
+    source, target = np.nonzero(distances == 1)
     transitions, nonsynonymous = [], []
     for i, j in zip(source, target, strict=True):
-        a, b = CODONS[i], CODONS[j]
+        a, b = codons[i], codons[j]
         x, y = next((x, y) for x, y in zip(a, b, strict=True) if x != y)
         transitions.append({x, y} in ({"A", "G"}, {"C", "T"}))
-        nonsynonymous.append(TRANSLATION[a] != TRANSLATION[b])
+        nonsynonymous.append(translation[a] != translation[b])
     return source, target, np.asarray(transitions), np.asarray(nonsynonymous)
 
 
@@ -98,21 +104,7 @@ def codon_matrix(model, patterns, weights, kappa, omega, frequency):
     if frequency == "f":
         pi = state_counts(patterns, weights, len(CODONS)) + 0.5
     elif frequency in {"f1x4", "f3x4"}:
-        # Count known bases even when another position in the codon is ambiguous.
-        nt = np.full((3, 4), 0.5)
-        for pos in range(3):
-            for base_index, base in enumerate("ACGT"):
-                mask = np.uint64(
-                    sum(1 << i for i, c in enumerate(CODONS) if c[pos] == base)
-                )
-                known = (patterns & mask) == patterns
-                nt[pos, base_index] += np.sum(weights * np.sum(known, axis=0))
-        if frequency == "f1x4":
-            nt[:] = nt.sum(axis=0)
-        nt /= nt.sum(axis=1, keepdims=True)
-        pi = np.array(
-            [np.prod([nt[p, "ACGT".index(b)] for p, b in enumerate(c)]) for c in CODONS]
-        )
+        pi = position_frequencies(patterns, weights, CODONS, frequency)
     elif frequency == "fq":
         pi = np.ones(len(CODONS))
     elif frequency == "model" and model != "gy94":
@@ -123,13 +115,7 @@ def codon_matrix(model, patterns, weights, kappa, omega, frequency):
         )
     pi /= pi.sum()
     if model == "gy94":
-        if not np.isfinite([kappa, omega]).all() or min(kappa, omega) <= 0:
-            raise ValueError("GY94 kappa and omega must be finite and positive.")
-        exchange = np.zeros((len(CODONS), len(CODONS)))
-        source, target, transition, nonsynonymous = _gy94_edges()
-        exchange[source, target] = np.where(transition, kappa, 1.0) * np.where(
-            nonsynonymous, omega, 1.0
-        )
+        exchange = gy94_exchange(len(CODONS), _gy94_edges(), kappa, omega)
     else:
         exchange = empirical_matrix(model)[0]
     q = exchange * pi[None, :]
@@ -139,3 +125,32 @@ def codon_matrix(model, patterns, weights, kappa, omega, frequency):
     q /= np.sum(pi[:, None] * q * DISTANCES)
     np.fill_diagonal(q, -q.sum(axis=1))
     return q, pi
+
+
+def gy94_exchange(size, edges, kappa, omega):
+    if not np.isfinite([kappa, omega]).all() or min(kappa, omega) <= 0:
+        raise ValueError("GY94 kappa and omega must be finite and positive.")
+    exchange = np.zeros((size, size))
+    source, target, transition, nonsynonymous = edges
+    exchange[source, target] = np.where(transition, kappa, 1.0) * np.where(
+        nonsynonymous, omega, 1.0
+    )
+    return exchange
+
+
+def position_frequencies(patterns, weights, codons, frequency):
+    # Count known bases even when another position in the codon is ambiguous.
+    nt = np.full((3, 4), 0.5)
+    for pos in range(3):
+        for base_index, base in enumerate("ACGT"):
+            mask = np.uint64(
+                sum(1 << i for i, c in enumerate(codons) if c[pos] == base)
+            )
+            known = (patterns & mask) == patterns
+            nt[pos, base_index] += np.sum(weights * np.sum(known, axis=0))
+    if frequency == "f1x4":
+        nt[:] = nt.sum(axis=0)
+    nt /= nt.sum(axis=1, keepdims=True)
+    return np.array(
+        [np.prod([nt[p, "ACGT".index(b)] for p, b in enumerate(c)]) for c in codons]
+    )
