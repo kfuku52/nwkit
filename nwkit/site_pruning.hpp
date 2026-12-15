@@ -22,20 +22,29 @@ using Gemm = void (*)(int, int, int, const double*, const double*, double*);
 struct Workspace {
     // Each inside lane initializes its own rows, avoiding a serial zero-fill.
     std::unique_ptr<double[]> partial, message, scale, norm, adj;
-    std::size_t capacity = 0;
+    std::size_t capacity = 0, slots = 0;
     int states = 0;
     void swap(Workspace& other) noexcept { std::swap(*this, other); }
-    void resize(std::size_t rows, int n) {
-        if (states == n && rows <= capacity) return;
+    void resize(std::size_t rows, std::size_t live, int n) {
+        if (states != n) {
+            slots = capacity = 0;
+            states = n;
+        }
+        if (slots < live) {
+            // A DNA row's partial is cheap to reconstruct from the two
+            // child messages and stored norm during the reverse pass.
+            scale.reset(new double[live]);
+            if (n == 4) partial.reset(new double[live*n]);
+            adj.reset();
+            slots = live;
+        }
+        if (rows <= capacity) return;
         // Invalidate the old capacity even if a later allocation throws.
         capacity = 0;
-        adj.reset();
-        partial.reset(new double[rows*n]);
+        if (n != 4) partial.reset(new double[rows*n]);
         message.reset(new double[rows*n]);
-        scale.reset(new double[rows]);
         norm.reset(new double[rows]);
         capacity = rows;
-        states = n;
     }
 };
 
@@ -54,6 +63,11 @@ class SiteBlock {
         Index edge;
         std::size_t begin, end, first;
         bool tip;
+        std::size_t slot = 0;
+        std::size_t width() const { return end - begin; }
+        std::size_t local(std::size_t row) const { return slot + (row - begin); }
+        template<int N>
+        std::size_t partial(std::size_t row) const { return N == 4 ? local(row) : row; }
     };
     std::vector<Node> nodes;
     std::vector<Row> rows;
@@ -69,8 +83,31 @@ class SiteBlock {
     std::vector<Range> forest, trunk;
     std::vector<std::size_t> batches;
 
+    std::size_t live = 0;
+
+    // A serial postorder only needs the left child's own rows while
+    // processing the right subtree. Its descendants' slots are free.
+    // Reverse postorder has the same lifetimes in reverse. Give each
+    // independently scheduled subtree a disjoint region for both passes.
+    void layout(std::size_t first, std::size_t end) {
+        nodes[end-1].slot = live;
+        for (auto j = end; j > first; --j) {
+            const auto& node = nodes[j-1];
+            const auto next = node.slot + node.width();
+            live = std::max(live, next);
+            if (node.tip) continue;
+            auto& right = nodes[j-2];
+            auto& left = nodes[right.first-1];
+            left.slot = next;
+            right.slot = next + left.width();
+        }
+    }
+
     void partition(std::size_t lanes) {
-        if (lanes <= 1) return;
+        if (lanes <= 1) {
+            layout(0, nodes.size());
+            return;
+        }
         // Leave several independent jobs per lane on large trees. Limit
         // the connecting work (up to one row per site per connecting node).
         const auto average = (rows.size()+lanes-1)/lanes;
@@ -78,12 +115,15 @@ class SiteBlock {
                                      std::max(average/8, root.size()*8));
         auto end = nodes.size();
         while (end > 0) {
-            const auto& node = nodes[end-1];
+            auto& node = nodes[end-1];
             const auto size = node.end - nodes[node.first].begin;
             if (node.tip || size <= target) {
+                layout(node.first, end);
                 forest.push_back({node.first, end});
                 end = node.first;
             } else {
+                node.slot = live;
+                live += node.width();
                 if (!trunk.empty() && trunk.back().first == end)
                     --trunk.back().first;
                 else
@@ -132,7 +172,7 @@ class SiteBlock {
     void project(const Node& node, const double* matrix, const double* input,
                  double* output, bool transpose = false) const {
         const auto count = node.end - node.begin;
-        input += node.begin*N;
+        input += (transpose ? node.slot : node.partial<N>(node.begin))*N;
         output += node.begin*N;
         if (N > 4 && !node.tip && count >= 4) {
             gemm(N, int(count), transpose, matrix, input, output);
@@ -181,10 +221,12 @@ class SiteBlock {
         for (auto index = range.first; index < range.end; ++index) {
             const auto& node = nodes[index];
             if (node.tip) {
-                std::fill(w.scale.get()+node.begin, w.scale.get()+node.end, 0.);
+                std::fill_n(w.scale.get()+node.slot, node.width(), 0.);
             } else {
+                const auto& right = nodes[index-1];
+                const auto& left = nodes[right.first-1];
                 for (auto id = node.begin; id < node.end; ++id) {
-                    double* v = w.partial.get()+id*N;
+                    double* v = w.partial.get()+node.partial<N>(id)*N;
                     const auto& row = rows[id];
                     const double* a = w.message.get()+row.left()*N;
                     const double* b = w.message.get()+row.right()*N;
@@ -197,7 +239,8 @@ class SiteBlock {
                         throw std::domain_error("Sequence likelihood underflow in a subtree.");
                     w.norm[id] = peak;
                     for (int i = 0; i < N; ++i) v[i] /= peak;
-                    w.scale[id] = w.scale[row.left()] + w.scale[row.right()] + std::log(peak);
+                    w.scale[node.local(id)] = w.scale[left.local(row.left())]
+                        + w.scale[right.local(row.right())] + std::log(peak);
                 }
             }
             if (node.edge >= 0)
@@ -213,15 +256,15 @@ class SiteBlock {
         // contributions before visiting a child.
         for (auto index = range.end; index > range.first; --index) {
             const auto& node = nodes[index-1];
-            if (node.edge >= 0) {
+            if (node.edge >= 0 && (node.tip || N != 4)) {
                 const auto offset = slots[node.edge]*N*N;
                 // The parent has consumed both child messages. Reuse the
                 // message for dP/dt times the partial, then the partial for
                 // the incoming adjoint after applying the transposed matrix.
                 project<N>(node, derivatives+offset, w.partial.get(), w.message.get());
                 double score = 0.;
-                for (auto j = node.begin*N; j < node.end*N; ++j)
-                    score += adj[j] * w.message[j];
+                for (std::size_t j = 0; j < node.width()*N; ++j)
+                    score += adj[node.slot*N+j] * w.message[node.begin*N+j];
                 gradient[node.edge] += score;
                 if (node.tip) continue;
                 project<N>(node, matrices+offset, adj, w.partial.get(), true);
@@ -230,17 +273,43 @@ class SiteBlock {
             // in parallel, before adding that parent's contributions.
             const auto& right = nodes[index-2];
             const auto& left = nodes[right.first-1];
-            std::fill(adj+left.begin*N, adj+left.end*N, 0.);
-            std::fill(adj+right.begin*N, adj+right.end*N, 0.);
+            std::fill_n(adj+left.slot*N, left.width()*N, 0.);
+            std::fill_n(adj+right.slot*N, right.width()*N, 0.);
+            // DNA: contract the derivative and transpose directly into the
+            // row's edge score and child adjoints, without materializing
+            // either projection for the whole node.
+            double score = 0.;
             for (auto id = node.begin; id < node.end; ++id) {
                 const auto& row = rows[id];
-                const auto* incoming = (node.edge < 0 ? adj : w.partial.get())+id*N;
+                const auto* a = w.message.get()+row.left()*N;
+                const auto* b = w.message.get()+row.right()*N;
+                const auto* g = adj+node.local(id)*N;
+                double incoming_dna[4] = {};
+                const auto* incoming = g;
+                if (node.edge >= 0) {
+                    if constexpr (N == 4) {
+                        const auto offset = slots[node.edge]*16;
+                        double slope[4] = {};
+                        for (int j = 0; j < 4; ++j) {
+                            const auto partial = a[j]*b[j] / w.norm[id];
+                            for (int i = 0; i < 4; ++i) {
+                                slope[i] += partial * derivatives[offset+j*4+i];
+                                incoming_dna[i] += g[j] * matrices[offset+i*4+j];
+                            }
+                        }
+                        for (int i = 0; i < 4; ++i) score += g[i]*slope[i];
+                        incoming = incoming_dna;
+                    } else {
+                        incoming = w.partial.get()+id*N;
+                    }
+                }
                 for (int i = 0; i < N; ++i) {
                     const double scaled = incoming[i] / w.norm[id];
-                    adj[row.left()*N+i] += scaled * w.message[row.right()*N+i];
-                    adj[row.right()*N+i] += scaled * w.message[row.left()*N+i];
+                    adj[left.local(row.left())*N+i] += scaled * b[i];
+                    adj[right.local(row.right())*N+i] += scaled * a[i];
                 }
             }
+            if (N == 4 && node.edge >= 0) gradient[node.edge] += score;
         }
     }
 
@@ -249,23 +318,25 @@ class SiteBlock {
              const double* pi, double* logp, const double* mass, double* gradient,
              Workspace& w, bool reuse, SequenceWorkers* team) const {
         if (!reuse) {
-            w.resize(rows.size(), N);
+            w.resize(rows.size(), live, N);
             traverse(team, false, [&](Range range) {
                 inside<N>(matrices, slots, w, range);
             });
         }
         auto& adj = w.adj;
         if (mass) {
-            if (!adj) adj.reset(new double[w.capacity*N]);
-            std::fill(adj.get()+nodes.back().begin*N, adj.get()+rows.size()*N, 0.);
+            if (!adj) adj.reset(new double[w.slots*N]);
+            std::fill_n(adj.get()+nodes.back().slot*N, nodes.back().width()*N, 0.);
         }
         for (std::size_t p = 0; p < root.size(); ++p) {
             const auto id = root[p];
+            const auto slot = nodes.back().local(id);
             double total = 0.;
-            for (int i = 0; i < N; ++i) total += pi[i] * w.partial[id*N+i];
-            if (!reuse) logp[p] = std::log(total) + w.scale[id];
+            const auto* partial = w.partial.get() + nodes.back().partial<N>(id)*N;
+            for (int i = 0; i < N; ++i) total += pi[i] * partial[i];
+            if (!reuse) logp[p] = std::log(total) + w.scale[slot];
             if (mass)
-                for (int i = 0; i < N; ++i) adj[id*N+i] += mass[p] * pi[i] / total;
+                for (int i = 0; i < N; ++i) adj[slot*N+i] += mass[p] * pi[i] / total;
         }
         if (mass)
             traverse(team, true, [&](Range range) {
@@ -336,6 +407,7 @@ public:
     }
 
     std::size_t size() const { return rows.size(); }
+    std::size_t live_rows() const { return live; }
     void evaluate(const double* matrices, const double* derivatives, const Index* slots,
                   Index unique, const double* pi, double* logp, const double* mass,
                   double* gradient, Workspace& w, bool reuse, SequenceWorkers* team) const {

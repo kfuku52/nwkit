@@ -225,3 +225,48 @@ def test_dynamic_subtree_batches_preserve_large_dna_scores(monkeypatch):
                 actual = model._evaluate(lengths, True)
                 for a, b in zip(actual, reference, strict=True):
                     np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("derivative", [False, True])
+def test_batched_dna_tables_match_dense_products(derivative):
+    from nwkit._sequence import transition_tables
+
+    rng = np.random.default_rng(773)
+    left, right = rng.normal(size=(2, 4, 4))
+    factors = rng.normal(size=(1031, 4))
+    expected = (left * factors[:, None, :]) @ right
+    if not derivative:
+        expected = np.maximum(expected + np.eye(4), 0)
+    serial = transition_tables(left, right, factors, derivative)
+    parallel = transition_tables(left, right, factors, derivative, SubtreeWorkers(3))
+    np.testing.assert_allclose(
+        serial, expected.transpose(0, 2, 1), rtol=1e-13, atol=1e-14
+    )
+    np.testing.assert_array_equal(serial, parallel)
+
+
+def test_compact_dna_blocks_and_live_rows(monkeypatch):
+    # A column varies in just a few subtrees. The whole alignment fits even
+    # when the dense layout would put it in four separate blocks.
+    monkeypatch.setattr(radte_pruning, "_available_cpus", lambda: 8)
+    tree = _tree_model("gtr", 4, 1, 1).chronology
+    matrix = np.ones((11, 64), dtype=np.uint64)
+    for row, stride in zip([0, 1, 2], [1, 4, 16], strict=True):
+        matrix[row] <<= (np.arange(64, dtype=np.uint64) // stride) % 4
+    model = SequenceLikelihood(
+        tree, None, model="gtr", matrix=matrix, gamma_categories=1
+    )
+    x = np.linspace(0.01, 0.2, len(tree.edges))
+    budget = 21 * 14 * 8 * 16
+    monkeypatch.setattr(radte_pruning, "_WORKSPACE_BYTES", budget)
+    expected = model._evaluate(x, True)
+    assert model.blocks[0][1].live_rows < model.blocks[0][1].classes
+    assert model.blocks[0][0].stop > 16
+    model.sequence_threads = 8
+    for a, b in zip(model._evaluate(x, True), expected, strict=True):
+        np.testing.assert_array_equal(a, b)
+    monkeypatch.setattr(radte_pruning, "_WORKSPACE_BYTES", 21 * 14 * 8)
+    model.sequence_threads = 1
+    assert len(model.blocks) == 64
+    for a, b in zip(model._evaluate(x, True), expected, strict=True):
+        np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12)

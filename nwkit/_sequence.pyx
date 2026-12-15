@@ -32,6 +32,7 @@ cdef extern from "site_pruning.hpp" namespace "nwkit":
         SiteBlock(const Py_ssize_t*, Py_ssize_t, const uint64_t*, Py_ssize_t,
                   Py_ssize_t, Py_ssize_t, Gemm, size_t) except + nogil
         size_t size() noexcept nogil
+        size_t live_rows() noexcept nogil
         void evaluate(const double*, const double*, const Py_ssize_t*, Py_ssize_t,
                       const double*, double*, const double*, double*, Workspace&, bint, SequenceWorkers*) except + nogil
 
@@ -79,6 +80,10 @@ cdef class PatternBlock:
     @property
     def classes(self):
         return self.block.size()
+
+    @property
+    def live_rows(self):
+        return self.block.live_rows()
 
     def evaluate(self, const double[:, :, ::1] transitions,
                  const Py_ssize_t[::1] slots, const double[::1] pi, double[::1] logp,

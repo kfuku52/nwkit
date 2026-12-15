@@ -48,6 +48,7 @@ class Workers:
     def __init__(self, likelihood):
         positive = int(np.count_nonzero(likelihood.rates))
         limit = _thread_limit(likelihood, positive)
+        self.limit = limit
         # Both P and dP can be live for each category. At 10k tips a
         # single codon pair of tables can already exceed 1 GiB. Assign
         # additional cores to subtrees instead of duplicating those tables.
@@ -104,6 +105,18 @@ class Workers:
             raise
 
 
+def workspace_bytes(states, rows, live, *, derivatives):
+    """Double buffers in SiteBlock, including the reverse pass if requested."""
+    # Messages and norms persist. Scales and adjoints live only across
+    # adjacent levels of the traversal. DNA can also recycle partials.
+    partials = live if states == 4 else rows
+    return 8 * (
+        rows * (states + 1)
+        + partials * states
+        + live * (states + 1 if derivatives else 1)
+    )
+
+
 def pattern_blocks(likelihood):
     tips = {n: i for i, n in enumerate(likelihood.chronology.gene.leaves())}
     order = np.asarray(
@@ -122,14 +135,29 @@ def pattern_blocks(likelihood):
     )
     states = len(likelihood.pi)
     per_pattern = len(order) * (3 * states + 2) * 8
-    width = max(1, min(1024, _WORKSPACE_BYTES // per_pattern))
+    dense = max(1, min(1024, _WORKSPACE_BYTES // per_pattern))
+    # A DNA tip often needs just four rows regardless of block width.
+    # Try a wider block to share those rows across more sites. Make the
+    # partition independent of lane count and constrain the compressed size
+    # before allocating any floating-point workspaces.
+    width = min(1024, 4 * dense) if states == 4 else dense
+    positive = np.count_nonzero(likelihood.rates)
+    capacity = _WORKSPACE_BYTES // (
+        8 * max(3 * states + 2, positive * (2 * states + 1))
+    )
     blocks = []
-    for start in range(0, len(likelihood.counts), width):
-        columns = slice(start, start + width)
+    start = 0
+    while start < len(likelihood.counts):
+        stop = min(start + width, len(likelihood.counts))
+        columns = slice(start, stop)
         masks = np.ascontiguousarray(likelihood.patterns[:, columns], dtype=np.uint64)
-        blocks.append(
-            (columns, PatternBlock(order, masks, states, likelihood.workers.lanes))
-        )
+        block = PatternBlock(order, masks, states, likelihood.workers.lanes)
+        if stop - start > dense and block.classes > capacity:
+            width = max(dense, (stop - start) // 2)
+            del block
+            continue
+        blocks.append((columns, block))
+        start = stop
     return blocks
 
 
@@ -288,15 +316,17 @@ def evaluate(likelihood, lengths, derivatives):
     retain = derivatives and table_bytes * len(positive) <= _TRANSITION_CACHE_BYTES
     workers = likelihood.workers
     blocks = likelihood.blocks
-    row_bytes = (2 * len(pi) + 2) * 8
+    sizes = [
+        workspace_bytes(len(pi), b.classes, b.live_rows, derivatives=False)
+        for _, b in blocks
+    ]
     if (
         derivatives
         and 2 * table_bytes * len(positive) <= _TRANSITION_CACHE_BYTES
-        and max(b.classes for _, b in blocks) * row_bytes * len(positive)
-        <= _FORWARD_CACHE_BYTES
+        and max(sizes) * len(positive) <= _FORWARD_CACHE_BYTES
     ):
         return _block_gradient(likelihood, lengths, unique, slots, positive, values)
-    work_bytes = sum(b.classes for _, b in blocks) * row_bytes
+    work_bytes = sum(sizes)
     keep = derivatives and work_bytes * len(positive) <= _FORWARD_CACHE_BYTES
     saved = [[None] * len(blocks) for _ in rates] if keep else None
 

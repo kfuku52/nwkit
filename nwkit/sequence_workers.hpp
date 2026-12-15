@@ -1,6 +1,7 @@
 // A synchronous team for native tree traversals. The calling thread is lane 0.
 // No worker accesses Python objects or outlives its owning category worker.
 #pragma once
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <exception>
@@ -90,9 +91,38 @@ public:
 using Tables = void (*)(int, std::size_t, const double*, const double*,
                         const double*, double*, int);
 
+// For DNA, one call to a general matrix product per edge costs more than
+// the product itself. Accumulate four parent states together, in eigenvalue
+// order, with the same transposed output layout as the BLAS path.
+inline void dna_tables(int, std::size_t count, const double* left, const double* right,
+                       const double* factors, double* output, int derivative) {
+    for (std::size_t edge = 0; edge < count; ++edge, factors += 4, output += 16) {
+        double result[16] = {};
+        for (int k = 0; k < 4; ++k) {
+            for (int parent = 0; parent < 4; ++parent) {
+                const auto value = left[parent*4+k] * factors[k];
+                for (int child = 0; child < 4; ++child) {
+                    auto& element = result[child*4+parent];
+#if defined(FP_FAST_FMA) || defined(__ARM_FEATURE_FMA) || defined(__FMA__)
+                    element = std::fma(value, right[k*4+child], element);
+#else
+                    element += value * right[k*4+child];
+#endif
+                }
+            }
+        }
+        if (!derivative) {
+            for (int i = 0; i < 4; ++i) result[i*5] += 1.;
+            for (auto& element : result) if (element < 0.) element = 0.;
+        }
+        for (int i = 0; i < 16; ++i) output[i] = result[i];
+    }
+}
+
 inline void transition_batch(SequenceWorkers* team, Tables build, int n,
                              std::size_t count, const double* left, const double* right,
                              const double* factors, double* output, int derivative) {
+    if (n == 4) build = dna_tables;
     if (!team || count*n*n < 16384) {
         build(n, count, left, right, factors, output, derivative);
         return;
