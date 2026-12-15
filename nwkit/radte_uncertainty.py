@@ -13,7 +13,7 @@ from scipy.optimize import brentq
 from scipy.stats import chi2
 
 from nwkit.bootstrap_workers import bootstrap_map, validate_bootstrap_workers
-from nwkit.radte_large import use_limited_memory
+from nwkit.radte_large import ProfileCoordinates, use_limited_memory
 from nwkit.radte_model import (
     DatingOptimizationError,
     DatingProblem,
@@ -444,6 +444,13 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
     isolated = _isolated_ages(c)
     check = _InteriorCheck(problem, fit, baseline, threshold)
 
+    precondition = (
+        check.active
+        and problem.likelihood is not None
+        and isolated[problem.free].all()
+        and use_limited_memory(problem, len(fit.parameters) - 1)
+    )
+
     def search(index, problem, fit):
         group = problem.free[index]
         boundary_limited = False
@@ -500,9 +507,17 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
                 )
                 if reusable:
                     fixed_profile = profile
-                    if len(profile.free) or profile.likelihood is not None:
-                        geometry = SolverGeometry(profile)
             start = np.concatenate([initial[profile.free], nuisance])
+            if (
+                reusable
+                and geometry is None
+                and (len(profile.free) or profile.likelihood is not None)
+            ):
+                geometry = SolverGeometry(profile)
+                if precondition:
+                    geometry.coordinates = ProfileCoordinates(
+                        profile, geometry.bounds, start
+                    )
             restart = None
             if (
                 reusable

@@ -4,10 +4,12 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy.optimize import approx_fprime
 from scipy.stats import chi2
 
 from nwkit import radte_model
 from nwkit import radte_uncertainty as uncertainty
+from nwkit.radte_large import ProfileCoordinates
 from nwkit.radte_model import (
     DatingOptimizationError,
     DatingProblem,
@@ -23,6 +25,36 @@ def paired_chronology():
     return small_chronology(
         gene_text="((A_1:0.05,A_2:0.06)P:0.05,(B_1:0.04,B_2:0.03)Q:0.07)S;"
     )
+
+
+@pytest.mark.parametrize("sd", [0.1, 0.9, 3.8])
+def test_profile_coordinates_preserve_objective_gradient_and_bounds(tmp_path, sd):
+    c = paired_chronology()
+    fasta = write_alignment(tmp_path, simulated_alignment(c, sites=128))
+    model = SequenceLikelihood(c, fasta, model="jc69", gamma_categories=1)
+    problem = DatingProblem(c, likelihood=model, rate_sd=sd)
+    bounds = problem.bounds_and_constraint()[0]
+    x = problem.initial_parameters()
+    axes = ProfileCoordinates(problem, bounds, x)
+    n = len(problem.free)
+    # Move both ages, the mean, and all deviations away from the reference.
+    x[:n] = axes.lower + (axes.upper - axes.lower) * np.array([0.13, 0.92])
+    x[n] += 0.4
+    x[n + 1 :] += np.linspace(-0.3, 0.5, len(c.edges))
+    z = axes.encode(x)
+    np.testing.assert_allclose(axes.decode(z)[0], x, atol=1e-12)
+    value, gradient = axes.objective(z)
+    assert value == pytest.approx(problem.value(x))
+    numeric = approx_fprime(z, lambda t: axes.objective(t)[0], 1e-7)
+    np.testing.assert_allclose(gradient, numeric, atol=1e-5, rtol=1e-5)
+    for age_limit, rate_limit in [(axes.lower, bounds.ub), (axes.upper, bounds.lb)]:
+        x[:n] = age_limit
+        x[n + 1 :] = rate_limit[n + 1 :]
+        z = axes.encode(x)
+        assert np.all((axes.bounds.lb <= z) & (z <= axes.bounds.ub))
+        decoded = axes.decode(z)[0]
+        np.testing.assert_allclose(decoded, x, atol=1e-12)
+        np.testing.assert_array_equal(decoded[n + 1 :], x[n + 1 :])
 
 
 def fixed_problem(problem, fit, group, age):
@@ -119,8 +151,9 @@ def test_proposal_never_substitutes_for_full_profile(proposal):
     assert list(cache) == [0.0]
 
 
+@pytest.mark.parametrize("limited_memory", [False, True])
 def test_near_calibration_sequence_endpoint_keeps_length_preserving_basin(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, limited_memory
 ):
     """A very high rate SD allows a long substitution edge in little time."""
     from pathlib import Path
@@ -160,7 +193,11 @@ def test_near_calibration_sequence_endpoint_keeps_length_preserving_basin(
         free_weights=[0.25] * 4,
     )
     fit, problem = fit_dates(c, likelihood=exact, rate_sd=3.8)
-    uncertainty.profile_intervals(fit, problem)
+    with monkeypatch.context() as patch:
+        if limited_memory:
+            patch.setattr(uncertainty, "use_limited_memory", lambda *_: True)
+            patch.setattr(radte_model, "use_limited_memory", lambda *_: True)
+        uncertainty.profile_intervals(fit, problem)
     (group,) = problem.free
     age = fit.interval_lower[group]
     assert 0 < age - c.lower[group] < 0.001
@@ -183,14 +220,20 @@ def test_parallel_native_profiles_keep_order_and_limits(tmp_path, monkeypatch):
     from nwkit import radte_pruning
 
     monkeypatch.setattr(radte_pruning, "_available_cpus", lambda: 8)
-    monkeypatch.setattr(uncertainty, "use_limited_memory", lambda *_: True)
     c = paired_chronology()
     fasta = write_alignment(tmp_path, simulated_alignment(c, sites=1000))
     model = SequenceLikelihood(c, fasta, model="jc69", gamma_categories=2)
     fit, problem = fit_dates(c, likelihood=model, rate_sd=0.3)
+    direct = replace(fit, attempts=[], diagnostics=[])
+    uncertainty.profile_intervals(direct, problem, starts=2)
+    monkeypatch.setattr(uncertainty, "use_limited_memory", lambda *_: True)
     monkeypatch.setattr(radte_model, "use_limited_memory", lambda *_: True)
     reference = replace(fit, attempts=[], diagnostics=[])
     uncertainty.profile_intervals(reference, problem, starts=2)
+    for side in ("interval_lower", "interval_upper"):
+        np.testing.assert_allclose(
+            getattr(reference, side), getattr(direct, side), atol=1e-6, rtol=0
+        )
     model.sequence_threads = 4
     isolated = uncertainty._isolated_ages(c)
     assert uncertainty._profile_teams(problem, fit, isolated) == 2
@@ -201,6 +244,7 @@ def test_parallel_native_profiles_keep_order_and_limits(tmp_path, monkeypatch):
     def solve(profile, **kw):
         calls.append(profile.likelihood.sequence_threads)
         assert profile.likelihood.blocks is model.blocks
+        assert isinstance(kw["profile_geometry"].coordinates, ProfileCoordinates)
         return original(profile, **kw)
 
     monkeypatch.setattr(uncertainty, "solve_problem", solve)

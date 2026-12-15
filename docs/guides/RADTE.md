@@ -452,6 +452,16 @@ several groups at once when all free ages have only fixed neighbors.
 Coupled ages still benefit from parallel likelihood evaluations within
 each search.
 
+For native joint-MAP sequence profiles with independent branch rates,
+positive log-rate SD and only fixed neighbors around each free age, the
+limited-memory solver also adjusts its coordinates. A change in age can
+be offset by a change in branch rate. RADTE estimates this relationship
+at the first refit for each target and uses it to scale and move the
+variables together. Each evaluation still uses the full likelihood,
+rate penalty and analytic gradient. The age and rate bounds, requested
+starts and interval cutoff are unchanged. Iteration counts and the final
+digits of the endpoints can differ.
+
 RADTE allocates threads to keep rate categories and optimizers busy. For
 example, a large `GTR+R4` fit with `--sequence-threads 8` can run four
 searches with two threads each. Each pair processes the four categories in

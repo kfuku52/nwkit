@@ -29,6 +29,8 @@ class AgeCoordinates:
     representation. The reverse pass follows the limiting parent.
     """
 
+    sequence_limit = 4.0
+
     def __init__(self, problem, bounds):
         self.problem = problem
         c = problem.chronology
@@ -67,7 +69,7 @@ class AgeCoordinates:
         self.limit = (
             np.clip(np.ptp(problem.log_observed), 4.0, 30.0)
             if problem.likelihood is None
-            else 4.0
+            else self.sequence_limit
         )
         self.left, self.right = expit([-self.limit, self.limit])
         if problem.likelihood is not None:
@@ -152,3 +154,100 @@ class AgeCoordinates:
         )
         result.x = self.decode(result.x)[0]
         return result
+
+
+class ProfileCoordinates(AgeCoordinates):
+    """Precondition independent ages and log rates near a fitted chronology.
+
+    A change in age or mean rate can be offset by a change in a branch's
+    log-rate deviation. Estimate that direction once, then optimize across
+    and along it with the original likelihood and exact chain rule.
+    """
+
+    # Keep a larger slope near a hard bound when restarting many ages.
+    sequence_limit = 3.0
+
+    def __init__(self, problem, bounds, reference):
+        super().__init__(problem, bounds)
+        n = self.count
+        self.radius = bounds.ub[n + 1]
+        self.center = super().encode(reference)[:n] / self.scale[:n]
+        self.mean = reference[n]
+        duration = problem.chronology.durations(problem.unpack_ages(reference))
+        lengths = duration * np.exp(self.mean + reference[n + 1 :])
+
+        # Approximate log-length curvature by expected changes, limiting
+        # leverage on saturated branches. The independent Gaussian penalty
+        # adds precision to the deviation diagonal.
+        weight = problem.likelihood.counts.sum() * np.minimum(lengths, 1.0)
+        precision = problem.rate_sd**-2
+        diagonal = weight + precision
+        self.share = weight / diagonal
+        remaining = precision * self.share
+
+        # No edge joins two free ages. The derivative of log duration
+        # with respect to its endpoint logit is at most one for an open
+        # logistic interval. Cap the linear approximation near closed ends.
+        design = problem.free_design.tocoo()
+        self.edge, self.age = design.row, design.col
+        slope = expit(self.center) * expit(-self.center) / (self.right - self.left)
+        width = self.upper - self.lower
+        self.leverage = np.clip(
+            design.data * (slope * width)[self.age] / duration[self.edge], -1, 1
+        )
+        age_weight = np.bincount(
+            self.age, weights=self.leverage**2 * remaining[self.edge], minlength=n
+        )
+        self.scale = np.sqrt(np.r_[age_weight, remaining.sum(), diagonal])
+        self.scale /= np.median(self.scale[n + 1 :])
+        # Keep even nearly uninformative or multiply shared ages on a
+        # comparable scale to the rates when a restart moves far from the fit.
+        self.scale[:n] = np.clip(self.scale[:n], 0.2, 1.5)
+        lo, hi = bounds.lb.copy(), bounds.ub.copy()
+        lo[:n], hi[:n] = -self.limit, self.limit
+        self.bounds = Bounds(lo * self.scale, hi * self.scale)
+
+    def _shift(self, coordinates):
+        n = self.count
+        shift = np.full(len(self.share), coordinates[n] / self.scale[n] - self.mean)
+        delta = coordinates[:n] / self.scale[:n] - self.center
+        shift[self.edge] += self.leverage * delta[self.age]
+        # The tanh addition formula translates a bounded deviation while
+        # fixing both endpoints and gives a closed-form inverse.
+        return np.tanh(self.share * shift / self.radius)
+
+    def encode(self, native):
+        coordinates = np.clip(super().encode(native), self.bounds.lb, self.bounds.ub)
+        shift = self._shift(coordinates)
+        rates = slice(self.count + 1, None)
+        limit = self.bounds.ub[rates]
+        d = coordinates[rates] / limit
+        coordinates[rates] = limit * ((d + shift) / (1 + d * shift))
+        return coordinates
+
+    def _trial(self, coordinates):
+        decoded = super().decode(coordinates)
+        rates = slice(self.count + 1, None)
+        shift = self._shift(coordinates)
+        d = coordinates[rates] / self.bounds.ub[rates]
+        decoded[0][rates] = self.radius * ((d - shift) / (1 - d * shift))
+        return decoded, d, shift
+
+    def decode(self, coordinates):
+        return self._trial(coordinates)[0]
+
+    def objective(self, coordinates):
+        (native, _, width, _, slope), d, shift = self._trial(coordinates)
+        value, gradient = self.problem.value_gradient(native)
+        n = self.count
+        rate_gradient = gradient[n + 1 :]
+        correction = (
+            self.share * rate_gradient * (1 - (native[n + 1 :] / self.radius) ** 2)
+        )
+        gradient[n] -= correction.sum()
+        gradient[:n] *= width * slope
+        gradient[:n] -= np.bincount(
+            self.age, weights=self.leverage * correction[self.edge], minlength=n
+        )
+        rate_gradient *= (1 - shift**2) / (1 - d * shift) ** 2
+        return value, gradient / self.scale
