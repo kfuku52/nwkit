@@ -61,8 +61,25 @@ confidence interval or nonstationary model is fitted.
   parameter bounds are 0.05–100, 0.001–100 and 0.02–50 respectively.
   Inspect `fit` in the model JSON for convergence and boundary diagnostics.
   Supply `--kappa`, `--omega` or `--gamma-shape` to fix individual values.
-  `--fixed-branches yes` requires all applicable values. `--threads` sets
-  the sequence worker budget (default 1).
+  `--fixed-branches yes` requires all applicable values.
+
+## CPU usage
+
+`--threads auto` (default) chooses up to eight available CPUs based on
+tree size, distinct site patterns and rate categories. Small jobs can
+run serially. Set `--threads 1` to run serially or supply a positive
+integer to cap workers per alignment. GeneGalleon passes its task CPU
+budget explicitly. When running several jobs, budget CPUs for all jobs
+and set `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1` to avoid nested
+parallelism in threaded numerical libraries.
+
+Workers share the budget between rate categories and subtrees. A single
+reverse traversal per category and site block supplies all four mapping
+expectations or the likelihood derivatives for fitting. The optimizer
+uses square-root branch lengths and differentiates the shared parameters
+through the generator and category rates. Refitting can reach a different
+local optimum from earlier versions. Replay a saved fit to hold the model
+and branch lengths constant.
 
 ## Save and replay
 

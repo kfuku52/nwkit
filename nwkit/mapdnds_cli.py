@@ -1,5 +1,7 @@
 """Parser registration without numerical imports."""
 
+from nwkit.radte_cli import sequence_threads
+
 MODELS = ("GY+F3X4+G4", "GY+F3X4", "YN98+F+G4", "YN98+F")
 
 
@@ -55,7 +57,11 @@ def register_mapdnds(subparsers, tree_input, table_output, boolean, finite_float
         help="Keep input branch lengths and require all model parameters (default no).",
     )
     parser.add_argument(
-        "--threads", type=int, default=1, help="Maximum sequence workers (default 1)."
+        "--threads",
+        type=sequence_threads,
+        default="auto",
+        metavar="N|auto",
+        help="Maximum CPU workers. Default auto selects up to 8 based on input size.",
     )
     parser.add_argument(
         "--fit-only",

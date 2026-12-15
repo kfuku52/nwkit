@@ -26,7 +26,7 @@ _NORMALIZATION = "neutral-omega-1-per-nucleotide"
 
 
 def _outputs(args):
-    if args.threads < 1:
+    if args.threads != "auto" and args.threads < 1:
         raise ValueError("--threads must be positive.")
     if args.fit_only and (
         not args.model_out

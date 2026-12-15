@@ -45,6 +45,9 @@ def test_joint_fit_and_replay(tmp_path, capsys):
     assert main([*args, "-o", str(mapped)]) == 0
     dn, ds = tmp_path / "dn.nwk", tmp_path / "ds.nwk"
     replay = ["mapdnds", "--alignment", args[-1], "--model-in", str(model)]
+    for threads in ("1", "auto"):
+        assert main([*replay, "--threads", threads]) == 0
+        assert capsys.readouterr().out == mapped.read_text()
     assert (
         main(
             [

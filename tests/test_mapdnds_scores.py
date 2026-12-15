@@ -111,7 +111,10 @@ def test_parallel_block_order_and_reuse(tmp_path, monkeypatch):
     ref = fit_scores(model, lengths, params)
     mapped, mapping_ll = map_branches(model, lengths)
     monkeypatch.setattr("nwkit.radte_pruning._available_cpus", lambda: 8)
-    model.sequence_threads = 8
+    monkeypatch.setattr(
+        "nwkit.radte_pruning.multiprocessing.parent_process", lambda: None
+    )
+    model.sequence_threads = "auto"
     assert model.workers.categories == 4 and model.workers.lanes == 2
     for cached in (True, False):
         if not cached:
