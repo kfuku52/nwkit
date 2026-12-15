@@ -190,7 +190,14 @@ def test_mad_word_carries_rounding_and_precision_limits(bits, wide_ratio):
     actual = _kernels.mad_exact_pair_sums(
         indices, minima, levels, depths, 0.875, unit, shift
     )
-    assert actual == _explicit_mad_sums(tree, tips, index, depths, 0.875, unit, shift)
+    parallel = _kernels.mad_exact_pair_sums(
+        indices, minima, levels, depths, 0.875, unit, shift, workers=3
+    )
+    assert (
+        parallel
+        == actual
+        == _explicit_mad_sums(tree, tips, index, depths, 0.875, unit, shift)
+    )
 
 
 def _explicit_mad_sums(tree, tips, index, depths, scale, unit, shift):
@@ -220,3 +227,34 @@ def _explicit_mad_sums(tree, tips, index, depths, scale, unit, shift):
         delta = depths[a] - depths[b]
         objective += weight * delta * delta
     return weights, constants, objective
+
+
+def test_mad_parallel_pipeline_preserves_order_across_reused_blocks():
+    from nwkit.clade_index import preorder_lca_table
+
+    n = 1300
+    rng = np.random.default_rng(12)
+    minima, levels = preorder_lca_table([0] * (1 + n))
+    tips = rng.permutation(np.arange(1, n + 1, dtype=np.intp))
+    depths = np.r_[0.0, rng.uniform(0.06, 1, n)]
+    args = tips, minima, levels, depths, 0.3
+    serial = _kernels.mad_pair_sums(*args)
+    assert _kernels.mad_pair_sums(*args, workers=4) == serial
+    assert _kernels.mad_pair_sums(*args, workers=2) == serial
+    depths[tips[-2:]] = 0
+    with pytest.raises(ValueError, match="effective leaves"):
+        _kernels.mad_pair_sums(*args, workers=3)
+
+
+def test_mad_thread_budget(monkeypatch):
+    from nwkit import root
+
+    monkeypatch.setenv("NWKIT_MAD_THREADS", "2")
+    monkeypatch.setattr(root.os, "process_cpu_count", lambda: 4, raising=False)
+    assert root._mad_workers(1024) == 1
+    assert root._mad_workers(10000) == 2
+    with ThreadPoolExecutor(2) as pool:
+        assert pool.submit(root._mad_workers, 10000).result() == 1
+    monkeypatch.setenv("NWKIT_MAD_THREADS", "0")
+    with pytest.raises(ValueError, match="NWKIT_MAD_THREADS"):
+        root._mad_workers(10000)

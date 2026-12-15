@@ -160,9 +160,13 @@ cdef inline Py_ssize_t _preorder_lca(
 
 def mad_pair_sums(
     const Py_ssize_t[::1] tips, const Py_ssize_t[:, ::1] minima,
-    const unsigned char[::1] levels, const double[::1] depths, double scale,
+    const unsigned char[::1] levels, const double[::1] depths, double scale, int workers=1,
 ):
     """Accumulate all effective pairs in tip-name order without a pair matrix."""
+    if workers < 1 or workers > max(1, tips.shape[0]):
+        raise ValueError("Invalid MAD worker count.")
+    if workers > 1:
+        return _mad_parallel(tips, minima, levels, depths, scale, workers)
     weights = np.zeros(depths.shape[0])
     constants = np.zeros(depths.shape[0])
     cdef double[::1] cut = weights, offset = constants
@@ -190,6 +194,94 @@ def mad_pair_sums(
                 difference = depths[a] - depths[b]
                 objective += weight * difference * difference
     return weights.tolist(), constants.tolist(), objective
+
+
+def _mad_terms(
+    const Py_ssize_t[::1] tips, const Py_ssize_t[:, ::1] minima,
+    const unsigned char[::1] levels, const double[::1] depths, double scale,
+    Py_ssize_t first, Py_ssize_t end, double[:, ::1] terms,
+):
+    cdef Py_ssize_t i, j, a, b, ancestor, k = 0
+    cdef double distance, ratio, weight, difference
+    with nogil:
+        for i in range(first, end):
+            a = tips[i]
+            for j in range(i + 1, tips.shape[0]):
+                b = tips[j]
+                ancestor = _preorder_lca(a, b, minima, levels)
+                distance = depths[a] + depths[b] - 2 * depths[ancestor]
+                if distance <= 0:
+                    raise ValueError("MAD rooting requires at least 3 effective leaves.")
+                ratio = scale / distance
+                weight = ratio * ratio
+                difference = depths[a] - depths[b]
+                terms[k, 0] = ancestor
+                terms[k, 1] = weight
+                terms[k, 2] = weight * (distance - 2 * depths[a])
+                terms[k, 3] = weight * (distance - 2 * depths[b])
+                terms[k, 4] = weight * difference * difference
+                k += 1
+
+
+cdef double _mad_reduce(
+    const Py_ssize_t[::1] tips, Py_ssize_t first, Py_ssize_t end,
+    const double[:, ::1] terms, double[::1] cut, double[::1] offset, double objective,
+) except? -1 nogil:
+    cdef Py_ssize_t i, j, a, b, ancestor, k = 0
+    cdef double weight, ca, cb, a_cut, a_offset
+    for i in range(first, end):
+        a = tips[i]
+        a_cut = cut[a]
+        a_offset = offset[a]
+        for j in range(i + 1, tips.shape[0]):
+            b = tips[j]
+            ancestor = <Py_ssize_t>terms[k, 0]
+            weight = terms[k, 1]
+            ca = terms[k, 2]
+            cb = terms[k, 3]
+            a_cut += weight
+            cut[b] += weight
+            cut[ancestor] -= 2 * weight
+            a_offset += ca
+            offset[b] += cb
+            offset[ancestor] -= ca + cb
+            objective += terms[k, 4]
+            k += 1
+        cut[a] = a_cut
+        offset[a] = a_offset
+    return objective
+
+
+cdef object _mad_parallel(tips, minima, levels, depths, scale, int workers):
+    # Compute independent terms concurrently. Consume rows in tip-name
+    # order to preserve the serial rounding of every sum, even at near ties.
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    cdef Py_ssize_t n = len(tips), width = max(1, 65536 // n)
+    cdef Py_ssize_t first, end, start = 0, stop
+    cdef double[::1] cut = np.zeros(len(depths)), offset = np.zeros(len(depths))
+    cdef double[:, ::1] terms
+    cdef const Py_ssize_t[::1] indices = tips
+    cdef double objective = 0.
+    pending = deque()
+    # The caller is the reduction lane. Keep one reusable block per lane,
+    # each at most 65536 pairs or one row for still larger trees.
+    with ThreadPoolExecutor(workers - 1) as pool:
+        while start < n or pending:
+            if len(pending) == workers or start >= n:
+                first, end, terms, job = pending.popleft()
+                job.result()
+                with nogil:
+                    objective = _mad_reduce(indices, first, end, terms, cut, offset, objective)
+                if start >= n:
+                    continue
+            else:
+                terms = np.empty((n * width, 5))
+            stop = min(start + width, n)
+            job = pool.submit(_mad_terms, tips, minima, levels, depths, scale, start, stop, terms)
+            pending.append((start, stop, terms, job))
+            start = stop
+    return list(cut), list(offset), objective
 
 
 cdef inline void _multiply_words(
@@ -229,11 +321,12 @@ cdef inline double _scaled_distance(
     return ldexp(<double><int64_t>prefix, shift - denominator_bits)
 
 
-cdef bint _mad_word_sums(
+def _mad_word_rows(
     const Py_ssize_t[::1] tips, const Py_ssize_t[:, ::1] minima,
     const unsigned char[::1] levels, const uint32_t[:, ::1] depths,
     double scale, int denominator_bits, int ratio_shift, uint64_t[:, ::1] totals,
-) except -1 nogil:
+    Py_ssize_t lane, Py_ssize_t lanes,
+):
     cdef Py_ssize_t i, j, a, b, ancestor
     cdef int k
     cdef int64_t carry
@@ -244,57 +337,75 @@ cdef bint _mad_word_sums(
     cdef double distance, scaled_ratio
     cdef double multiplier = ldexp(1.0, ratio_shift)
     cdef double lower = ldexp(1.0, <int>DBL_MANT_DIG - 1), upper = ldexp(1.0, 64)
-    for i in range(tips.shape[0]):
-        a = tips[i]
-        for j in range(i + 1, tips.shape[0]):
-            b = tips[j]
-            ancestor = _preorder_lca(a, b, minima, levels)
-            carry = 0
-            for k in range(3):
-                carry += (<int64_t>depths[a, k] + depths[b, k]
-                          - 2 * <int64_t>depths[ancestor, k])
-                pair[k] = <uint32_t>carry
-                carry >>= 32
-            distance = _scaled_distance(pair, denominator_bits)
-            if carry or distance <= 0:
-                raise ValueError("MAD rooting requires at least 3 effective leaves.")
-            # In this range every binary64 value is an integer that fits
-            # exactly in uint64_t. Preserve the original division rounding.
-            scaled_ratio = (scale / distance) * multiplier
-            if not (lower <= scaled_ratio < upper):
-                return False
-            scaled = <uint64_t>scaled_ratio
-            factor[0] = <uint32_t>scaled
-            factor[1] = <uint32_t>(scaled >> 32)
-            _multiply_words(factor, 2, factor, 2, terms)
-            _multiply_words(terms, 4, pair, 3, terms + 4)
-            # Accumulate w and w*distance, deferring carries until the end.
-            for k in range(11):
-                totals[a, k] += terms[k]
-                totals[b, k] += terms[k]
-                totals[ancestor, k] += terms[k]
+    if lanes < 1 or lane < 0 or lane >= lanes:
+        raise ValueError("Invalid MAD row partition.")
+    with nogil:
+        i = lane
+        while i < tips.shape[0]:
+            a = tips[i]
+            for j in range(i + 1, tips.shape[0]):
+                b = tips[j]
+                ancestor = _preorder_lca(a, b, minima, levels)
+                carry = 0
+                for k in range(3):
+                    carry += (<int64_t>depths[a, k] + depths[b, k]
+                              - 2 * <int64_t>depths[ancestor, k])
+                    pair[k] = <uint32_t>carry
+                    carry >>= 32
+                distance = _scaled_distance(pair, denominator_bits)
+                if carry or distance <= 0:
+                    raise ValueError("MAD rooting requires at least 3 effective leaves.")
+                # In this range every binary64 value is an integer that fits
+                # exactly in uint64_t. Preserve the original division rounding.
+                scaled_ratio = (scale / distance) * multiplier
+                if not (lower <= scaled_ratio < upper):
+                    with gil:
+                        return False
+                scaled = <uint64_t>scaled_ratio
+                factor[0] = <uint32_t>scaled
+                factor[1] = <uint32_t>(scaled >> 32)
+                _multiply_words(factor, 2, factor, 2, terms)
+                _multiply_words(terms, 4, pair, 3, terms + 4)
+                # Accumulate w and w*distance, deferring carries until the end.
+                for k in range(11):
+                    totals[a, k] += terms[k]
+                    totals[b, k] += terms[k]
+                    totals[ancestor, k] += terms[k]
+            i += lanes
     return True
 
 
 cdef object _mad_fixed_point(
     const Py_ssize_t[::1] tips, const Py_ssize_t[:, ::1] minima,
     const unsigned char[::1] levels, list depths, double scale,
-    int denominator_bits, int ratio_shift,
+    int denominator_bits, int ratio_shift, int workers,
 ):
     cdef uint32_t[:, ::1] words = np.empty((len(depths), 3), dtype=np.uint32)
-    cdef uint64_t[:, ::1] totals = np.zeros((len(depths), 11), dtype=np.uint64)
+    storage = np.zeros((workers, len(depths), 11), dtype=np.uint64)
+    cdef uint64_t[:, ::1] totals = storage[0]
     cdef Py_ssize_t i
     cdef int k
-    cdef bint fits
     cdef object d, w, wd, objective = 0
     for i, d in enumerate(depths):
         for k in range(3):
             words[i, k] = (d >> (32 * k)) & 0xffffffff
-    with nogil:
-        fits = _mad_word_sums(tips, minima, levels, words, scale, denominator_bits,
-                              ratio_shift, totals)
-    if not fits:
-        return None
+    cdef tuple args = (tips, minima, levels, words, scale, denominator_bits, ratio_shift)
+    if workers == 1:
+        if not _mad_word_rows(*args, storage[0], 0, 1):
+            return None
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        # Interleave triangular rows. Each lane owns its accumulator and
+        # the existing pair-count bound also covers the exact integer sum.
+        with ThreadPoolExecutor(workers) as pool:
+            jobs = []
+            for lane in range(workers):
+                jobs.append(pool.submit(_mad_word_rows, *args, storage[lane], lane, workers))
+            for job in jobs:
+                if not job.result():
+                    return None
+        for lane in range(1, workers):
+            storage[0] += storage[lane]
 
     # For depths x,y and LCA z, D=x+y-2z. Each pair contributes
     # w*(x-y)**2 = w*(2*x*x + 2*y*y - 4*z*z - (x+y+2*z)*D).
@@ -323,9 +434,11 @@ cdef object _mad_fixed_point(
 def mad_exact_pair_sums(
     const Py_ssize_t[::1] tips, const Py_ssize_t[:, ::1] minima,
     const unsigned char[::1] levels, list depths, double scale,
-    object depth_denominator, int weight_shift,
+    object depth_denominator, int weight_shift, int workers=1,
 ):
     """Use fixed-point sums where they are exact, Python integers otherwise."""
+    if workers < 1 or workers > max(1, tips.shape[0]):
+        raise ValueError("Invalid MAD worker count.")
     # Two 95-bit depths fit a 96-bit pair. At 92,682 tips there are fewer
     # than 2**32 pairs, so a 64-bit sum of 32-bit words cannot overflow.
     # Keep scaled distances normal and skip conversion for small trees.
@@ -335,7 +448,7 @@ def mad_exact_pair_sums(
             and depth_denominator.bit_count() == 1
             and min(depths) >= 0 and max(depths).bit_length() <= 95):
         result = _mad_fixed_point(tips, minima, levels, depths, scale,
-                                  depth_denominator.bit_length() - 1, weight_shift // 2)
+                                  depth_denominator.bit_length() - 1, weight_shift // 2, workers)
         if result is not None:
             return result
 

@@ -60,6 +60,14 @@ a Python multiprocessing worker. The pool is also limited by the available
 CPU count and one thread per 128 rows. This setting leaves BLAS and command
 worker options unchanged.
 
+`NWKIT_MAD_THREADS` sets a positive integer thread limit for
+`root --method mad` (default four). Set it to one for serial calculation.
+Parallel pair calculations require at least 2,048 effective tips, on the
+main thread outside a multiprocessing worker. The limit is also bounded by
+available CPUs and one thread per 1,024 tips. Floating-point terms are
+summed in serial tip order. The fixed-point path uses independent integer
+accumulators. Extreme distances that need Python integers remain serial.
+
 `image` also reads `NWKIT_IMAGE_LOOKUP_WORKERS` and
 `NWKIT_IMAGE_DOWNLOAD_WORKERS` as positive integer worker counts, capped at the
 number of species. Download workers default to four; lookup workers default to

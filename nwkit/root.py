@@ -1,7 +1,10 @@
 import json
 import math
+import multiprocessing
+import os
 import re
 import sys
+import threading
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
@@ -1160,6 +1163,23 @@ def _mad_pair_distance_extrema(tree, tips, node_index_by_id, root_distances):
     return minimum_pair_distance, maximum_pair_distance
 
 
+def _mad_workers(count):
+    if (
+        count < 2048
+        or multiprocessing.parent_process() is not None
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        return 1
+    try:
+        limit = int(os.environ.get("NWKIT_MAD_THREADS", "4"))
+        if limit < 1:
+            raise ValueError
+    except ValueError:
+        raise ValueError("NWKIT_MAD_THREADS must be a positive integer.") from None
+    available = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    return min(available, limit, count // 1024)
+
+
 def _mad_objective_data(
     tree, all_nodes, node_index_by_id, tips, tree_index, use_float_arithmetic
 ):
@@ -1185,6 +1205,7 @@ def _mad_objective_data(
             levels,
             np.asarray(root_distances),
             weight_distance_scale,
+            workers=_mad_workers(len(tips)),
         )
         normalizer: float | Fraction = pair_count * weight_distance_scale**2
     else:
@@ -1205,6 +1226,7 @@ def _mad_objective_data(
             weight_distance_scale,
             depth_denominator,
             weight_shift,
+            workers=_mad_workers(len(tips)),
         )
         # Objective units are weight units times squared depth units.
         normalizer = (
