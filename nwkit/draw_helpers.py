@@ -938,7 +938,19 @@ def _fit_artists_within_figure(
         if attempt == 0 and extents:
             bounds = [extents[id(artist)] for artist in artists]
         else:
-            renderer = measure_figure_renderer(figure)
+            if (
+                attempt
+                and axes.get_axes_locator() is None
+                and hasattr(figure, "get_layout_engine")
+                and figure.get_layout_engine() is None
+            ):
+                # Only the axes rectangle changed. Apply its aspect constraint
+                # before querying each artist in the new transform. Font and
+                # offset-box geometry were initialized by the first render.
+                axes.apply_aspect()
+                renderer = figure.canvas.get_renderer()
+            else:
+                renderer = measure_figure_renderer(figure)
             bounds = [artist.get_window_extent(renderer=renderer) for artist in artists]
         if attempt == 4:
             break

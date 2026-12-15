@@ -615,8 +615,6 @@ def test_crossing_sweep_matches_exhaustive_branch_pairs():
 
 
 def test_collision_iterations_remeasure_only_moved_annotations(monkeypatch):
-    import matplotlib.pyplot as plt
-
     from nwkit import draw_quality
 
     fig, ax = plt.subplots()
@@ -648,3 +646,33 @@ def test_collision_iterations_remeasure_only_moved_annotations(monkeypatch):
         assert check["final_collision_count"] == 0
     finally:
         plt.close(fig)
+
+
+def test_fitting_reuses_initialized_renderer_after_axes_resize(monkeypatch):
+    from nwkit import draw_helpers
+
+    figure, axes = plt.subplots(figsize=(3, 2))
+    text = axes.annotate(
+        "wide annotation", xy=(1, 0.5), xytext=(1.0, 0), textcoords="offset points"
+    )
+    calls = []
+    measure = draw_helpers.measure_figure_renderer
+
+    def record(fig):
+        calls.append(fig)
+        return measure(fig)
+
+    monkeypatch.setattr(draw_helpers, "measure_figure_renderer", record)
+    try:
+        width = axes.get_position().width
+        report = draw_helpers._fit_artists_within_figure(figure, axes, [text])
+        assert axes.get_position().width < width
+        if hasattr(figure, "get_layout_engine") and figure.get_layout_engine() is None:
+            assert calls == [figure]
+        renderer = measure(figure)
+        right = text.get_window_extent(renderer).x1
+        assert report["overflow_right_points"] == pytest.approx(
+            max(0, (right - figure.bbox.x1) * 72 / figure.dpi + 2)
+        )
+    finally:
+        plt.close(figure)
