@@ -4,6 +4,14 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.5] - 2026-12-15
+
+- Infer unrooted BioNJ and neighbor-joining trees directly from square distance
+  tables with [`nj`](docs/guides/NJ.md). Choose whether to retain negative
+  branch lengths or clip them to zero.
+- Combine tree preparation steps when pruning, marking and rooting trees.
+  Stream gzip FASTA input and bound storage for nearest-tip searches.
+
 ## [0.50.4] - 2026-12-15
 
 - Add [`mapdnds`](docs/guides/MAPDNDS.md) to fit a shared codon model
