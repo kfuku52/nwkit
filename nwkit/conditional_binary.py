@@ -74,6 +74,48 @@ def _projection(covariance):
     return precision - np.outer(direction, direction) / direction.sum()
 
 
+class ConditionalTestUnavailable(ValueError):
+    """A valid cohort lacks information for a conditional association test."""
+
+
+def _adjustment_basis(n, covariates, strata):
+    z = np.empty((n, 0)) if covariates is None else np.asarray(covariates, dtype=float)
+    if z.ndim != 2 or z.shape[0] != n or not np.isfinite(z).all():
+        raise ValueError("Expected finite tip by covariate data without an intercept.")
+    if strata is not None:
+        if strata.shape != (n,) or set(strata) != {0, 1}:
+            raise ValueError("Expected binary strata with both 0 and 1 represented.")
+        z = np.column_stack((z, strata))
+    if not z.shape[1]:
+        return None
+    if n <= z.shape[1] + 2:
+        raise ConditionalTestUnavailable(
+            "No residual degrees of freedom after adjustment."
+        )
+    z = z - z[0]
+    z -= z.mean(axis=0)
+    scale = np.linalg.norm(z, axis=0)
+    if np.any(scale == 0) or np.linalg.matrix_rank(z / scale) != z.shape[1]:
+        raise ConditionalTestUnavailable("Rank-deficient adjustment design.")
+    return np.linalg.qr(z / scale, mode="reduced")[0]
+
+
+def _residuals(values, basis):
+    # Project out an ordinary basis first to avoid cancellation in GLS
+    # lengths for predictors that nearly reproduce the covariates.
+    residual = values - (values @ basis) @ basis.T
+    tolerance = np.finfo(float).eps * values.shape[1] * np.linalg.norm(values, axis=1)
+    valid = np.linalg.norm(residual, axis=1) > tolerance
+    residual[~valid] = 0.0
+    return residual, valid
+
+
+def _adjusted_projection(projection, basis):
+    z = projection @ basis
+    adjusted = projection - z @ np.linalg.solve(basis.T @ z, z.T)
+    return 0.5 * (adjusted + adjusted.T)
+
+
 def _unit_length(values, projection):
     length = np.sqrt(np.sum(values * (values @ projection), axis=1))
     if not np.isfinite(length).all() or np.any(length <= 0):
@@ -348,14 +390,27 @@ class ConditionalBinaryNull:
         self._root.draw(rng, model, 0, np.full(replicates, index), simulated, record)
         return ConditionalHistories(simulated, root, gains)
 
-    def test(self, response, predictors, *, replicates, seed, gain_count=None):
+    def test(
+        self,
+        response,
+        predictors,
+        *,
+        replicates,
+        seed,
+        gain_count=None,
+        covariates=None,
+        strata=None,
+    ):
         """Test each predictor with two fixed phylogenetic correlations.
 
         Require sign concordance. Take the larger two-sided Monte Carlo P
         across both weightings. The statistic is the weaker signed correlation,
         or zero if discordant. All predictors and weights share each draw.
         Optional gain_count conditions further on an independently specified
-        count of branch gains. Check effective_replicates for tail resolution.
+        count of branch gains. Binary strata preserve the positive count
+        within each stratum and enter the GLS adjustment automatically.
+        Continuous covariates enter the statistic only. Check
+        effective_replicates for the actual Monte Carlo resolution.
         """
         positive, clades = self.summary(response)
         x = np.asarray(predictors, dtype=float)
@@ -371,32 +426,54 @@ class ConditionalBinaryNull:
         centered = x[:, variable].T
         centered = centered - centered.mean(axis=1, keepdims=True)
         y = np.asarray(response, dtype=float)[None, :] - positive / self.n
-        weights = [_unit_length(centered, p) @ p for p in self._projections]
+        strata = None if strata is None else np.asarray(strata, dtype=float)
+        basis = _adjustment_basis(self.n, covariates, strata)
+        projections = self._projections
+        if basis is not None:
+            y, valid = _residuals(y, basis)
+            if not valid[0]:
+                raise ConditionalTestUnavailable(
+                    "Response is explained by the adjustment design."
+                )
+            centered, valid = _residuals(centered, basis)
+            centered = centered[valid]
+            variable[variable] = valid
+            projections = tuple(_adjusted_projection(p, basis) for p in projections)
+        weights = [_unit_length(centered, p) @ p for p in projections]
         observed = np.full((2, x.shape[1]), np.nan)
-        for i, p in enumerate(self._projections):
+        for i, p in enumerate(projections):
             observed[i, variable] = (_unit_length(y, p) @ weights[i].T)[0]
         # Ties can be displaced by equivalent floating-point dot products.
         threshold = np.abs(observed[:, variable]) - 64 * self.n * np.finfo(float).eps
         exceed = np.zeros(threshold.shape, dtype=np.int64)
         accepted = 0
+        target = None if strata is None else np.asarray(response, dtype=float) @ strata
         for block in self._blocks(response, replicates, seed, gain_count is not None):
             if gain_count is None:
                 draws = block
             else:
                 draws = block.tips[block.gains == gain_count]
+            if strata is not None:
+                draws = draws[draws @ strata == target]
             accepted += len(draws)
             if not len(draws):
                 continue
             centered_draws = draws - positive / self.n
-            for i, p in enumerate(self._projections):
+            if basis is not None:
+                # A simulated response entirely explained by adjustments
+                # has zero residual association. Keep its ties in the test.
+                centered_draws, valid = _residuals(centered_draws, basis)
+                exceed += (~valid).sum() * (threshold <= 0)
+                centered_draws = centered_draws[valid]
+            for i, p in enumerate(projections):
                 unit = _unit_length(centered_draws, p)
                 for begin in range(0, weights[i].shape[0], 512):
                     part = slice(begin, begin + 512)
                     null = unit @ weights[i][part].T
                     exceed[i, part] += (np.abs(null) >= threshold[i, part]).sum(axis=0)
         if accepted < 2:
-            raise ValueError(
-                f"Only {accepted} histories matched the requested gain count."
+            raise ConditionalTestUnavailable(
+                f"Only {accepted} histories matched the requested conditioning counts."
             )
         individual = np.full_like(observed, np.nan)
         individual[:, variable] = (exceed + 1.0) / (accepted + 1)

@@ -250,3 +250,89 @@ def test_optional_gains_condition_preserves_tips_and_uses_actual_denominator():
         model.test(y, x, gain_count=100000, replicates=10, seed=98)
     with pytest.raises(ValueError, match="gain count"):
         model.test(y, x, gain_count=-1, **args)
+
+
+def test_stratified_adjustment_matches_independent_gls_and_exact_counts():
+    null = ConditionalBinaryNull(Tree(TREE, parser=1), NAMES)
+    y = np.array([1, 0, 0, 1, 0])
+    source = np.array([1, 0, 0, 0, 1])
+    z = np.array([91.5, 89.0, 96.0, 90.2, 84.0])
+    x = np.array([0.0, 1.0, 5.0, 1.0, 3.0])
+    args = dict(replicates=4173, seed=92)
+    draws = null.sample(y, **args)
+    draws = draws[draws @ source == y @ source]
+    r = null.test(
+        y,
+        np.column_stack([x, source, z, np.ones(5)]),
+        covariates=z[:, None],
+        strata=source,
+        **args,
+    )
+    assert len(draws) == r.effective_replicates < args["replicates"]
+    assert np.isnan(r.p_value[1:]).all()
+    assert np.isfinite(r.p_value[0])
+    k = np.array(
+        [
+            [1, 0.8, 0.2, 0, 0],
+            [0.8, 1, 0.2, 0, 0],
+            [0.2, 0.2, 1, 0, 0],
+            [0, 0, 0, 1, 0.5],
+            [0, 0, 0, 0.5, 1],
+        ]
+    )
+    for i, noise in enumerate([0.1, 1.0]):
+        # Compute weighted residuals in whitened coordinates, using a
+        # separate least-squares solve instead of the precision update.
+        root = np.linalg.cholesky(k + np.eye(5) * noise)
+        design = np.linalg.solve(root, np.column_stack([np.ones(5), z, source]))
+        v = np.linalg.solve(root, np.column_stack([x, y, draws.T]))
+        residual = v - design @ np.linalg.lstsq(design, v, rcond=None)[0]
+        unit = residual / np.linalg.norm(residual, axis=0)
+        correlations = unit[:, 0] @ unit[:, 1:]
+        assert r.correlations[i, 0] == pytest.approx(correlations[0])
+        expected = (
+            1 + np.sum(abs(correlations[1:]) >= abs(correlations[0]) - 1e-10)
+        ) / (1 + len(draws))
+        assert r.component_p_values[i, 0] == expected
+    recoded = null.test(
+        y, x[:, None], covariates=((z - 89.0) / 5.0)[:, None], strata=1 - source, **args
+    )
+    np.testing.assert_equal(r.p_value[:1], recoded.p_value)
+    assert r.effective_replicates == recoded.effective_replicates
+
+
+def test_adjustment_design_errors_and_unavailable_inference():
+    from nwkit.conditional_binary import ConditionalTestUnavailable
+
+    null = ConditionalBinaryNull(Tree(TREE, parser=1), NAMES)
+    y = np.array([1, 0, 0, 1, 0])
+    x = np.array([2.0, 1.0, 0.0, 3.0, 0.0])[:, None]
+    args = dict(replicates=100, seed=971)
+    for bad in (np.ones(4), np.zeros(5), [1, 0, 0, np.nan, 1], [1, 0, 0, 0, 2]):
+        with pytest.raises(ValueError, match="strata"):
+            null.test(y, x, strata=bad, **args)
+    for bad in (np.ones(5), np.ones((3, 2)), np.full((5, 1), np.inf)):
+        with pytest.raises(ValueError, match="covariate"):
+            null.test(y, x, covariates=bad, **args)
+    with pytest.raises(ConditionalTestUnavailable, match="Rank-deficient"):
+        null.test(y, x, covariates=np.column_stack((x, x + 1)), **args)
+    with pytest.raises(ConditionalTestUnavailable, match="Response"):
+        null.test(y, x, strata=y, **args)
+    with pytest.raises(ConditionalTestUnavailable, match="degrees of freedom"):
+        null.test(y, x, covariates=np.eye(5)[:, :3], **args)
+    with pytest.raises(ConditionalTestUnavailable, match="matched"):
+        null.test(y, x, strata=[1, 0, 1, 0, 0], gain_count=1000, **args)
+
+
+def test_explained_null_draws_are_kept_and_collinear_predictors_are_missing():
+    null = ConditionalBinaryNull(Tree(TREE, parser=1), NAMES)
+    y = np.array([1, 0, 0, 1, 0])
+    z = np.array([0, 1, 0, 0, 1])[:, None]
+    args = dict(replicates=199, seed=77)
+    draws = null.sample(y, **args)
+    assert np.any((draws == z.T).all(axis=1))
+    test = null.test(y, np.column_stack([z, y]), covariates=z, **args)
+    assert test.effective_replicates == args["replicates"]
+    assert np.isnan(test.p_value[0]) and np.isfinite(test.p_value[1])
+    missing = null.test(y, z, covariates=z, **args)
+    assert np.isnan(missing.p_value).all()

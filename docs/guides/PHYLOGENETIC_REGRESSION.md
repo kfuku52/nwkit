@@ -1238,7 +1238,38 @@ This conservative rule targets stability across two phylogenetic weightings.
 Validity under the stipulated conditional mixture does not guarantee
 calibration for other trait processes, observation bias, selected predictors
 or an adjusted multiple-testing procedure. Validate each study design.
-There is no regression slope, covariate adjustment or causal interpretation.
+The statistic has no regression slope or causal interpretation.
+
+#### Binary strata and continuous covariates
+
+For a complete tip-aligned binary source vector and a numeric quality column:
+
+```python
+adjusted = null.test(
+    y, X, replicates=99999, seed=17,
+    strata=source_indicator,
+    covariates=quality[:, None],
+)
+print(adjusted.effective_replicates)
+```
+
+Both strata must be represented. The binary indicator
+enters both GLS projections automatically. The test keeps only simulated
+responses matching the observed positive count in each stratum, in addition
+to the overall count and clade constraints. The fixed budget counts proposals.
+The returned effective count, after any gain-count restriction too, determines
+the P-value denominator and attainable resolution. Fewer than two matching
+draws raise `ConditionalTestUnavailable`.
+
+Supply continuous covariates as an n-by-k array without an intercept or the
+stratum column. Partial GLS correlations remove their linear effects from
+predictors, the observed response and each simulated response under both
+weightings. Continuous covariate balance is not a simulation constraint.
+A simulated response fully explained by the design contributes a zero
+statistic including ties. An explained observed response or a deficient
+adjustment design makes the test unavailable. Predictors explained by the
+design receive missing values individually. The procedure cannot identify
+unobserved detection probabilities or remove arbitrary trait-dependent bias.
 
 #### Sensitivity to the number of gains
 
