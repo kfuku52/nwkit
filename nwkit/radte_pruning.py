@@ -167,6 +167,20 @@ def _homogeneous(likelihood, lengths, unique, slots, derivatives):
     )
 
 
+def _category_logsumexp(values):
+    """Reduce real category log probabilities while keeping small tails."""
+    peak = values.max(axis=0)
+    if not np.isfinite(peak).all():
+        return logsumexp(values, axis=0)
+    # Separate tied maxima, so a tiny additional category is retained even
+    # when adding its mass to one would have rounded it away.
+    maxima = values == peak
+    multiplicity = maxima.sum(axis=0, dtype=float)
+    mass = np.exp(values - peak)
+    mass[maxima] = 0
+    return np.log1p(mass.sum(axis=0) / multiplicity) + np.log(multiplicity) + peak
+
+
 def evaluate(likelihood, lengths, derivatives):
     """Reduce pattern counts into class adjoints before differentiating edges.
 
@@ -241,7 +255,7 @@ def evaluate(likelihood, lengths, derivatives):
 
     workers.apply(forward, positive)
     values += np.log(likelihood.weights)[:, None]
-    total = logsumexp(values, axis=0)
+    total = _category_logsumexp(values)
     nll = -float(total @ counts)
     if not derivatives:
         return nll, None, None, None

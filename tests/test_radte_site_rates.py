@@ -4,11 +4,23 @@ import numpy as np
 import pytest
 from scipy.special import logsumexp
 
+from nwkit.radte_pruning import _category_logsumexp
 from nwkit.radte_sequence import SequenceLikelihood
 from nwkit.radte_sequence_fit import fit_sequence_model
 from nwkit.site_rates import MixtureFit
 from tests.test_radte import small_chronology
 from tests.test_radte_sequence import simulated_alignment, write_alignment
+
+
+def test_category_logsumexp_preserves_ties_and_tiny_tail():
+    x = np.array(
+        [[0.0, -5000.0, -np.inf], [-45.0, -5000.0, -2.0], [-np.inf, -5030.0, -3.0]]
+    )
+    np.testing.assert_allclose(
+        _category_logsumexp(x), logsumexp(x, axis=0), atol=1e-14, rtol=1e-15
+    )
+    assert _category_logsumexp(x)[0] == pytest.approx(np.log1p(np.exp(-45)), abs=1e-30)
+    assert _category_logsumexp(np.full((2, 1), -np.inf))[0] == -np.inf
 
 
 def example(tmp_path, model="jc69", **kwargs):
