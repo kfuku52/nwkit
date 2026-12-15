@@ -175,12 +175,24 @@ def fit_sequence_model(
                 getattr(likelihood, attribute)[index] = np.exp(value)
         likelihood.update_parameters()
 
+    coordinate_scale = 1.0
     if use_codon_scores:
-        from nwkit.mapdnds_pruning import fit_scores
+        from nwkit.mapdnds_pruning import fit_scores, use_tiles
 
         shared_names = [s[0] for s in settings]
+        if use_tiles(likelihood):
+            # In sqrt(length) coordinates the Poisson information per
+            # site is four. Without scaling, the initial L-BFGS-B step
+            # can hit all shared bounds and return to the starting point
+            # with a spurious relative-reduction convergence message.
+            coordinate_scale = 2.0 * np.sqrt(likelihood.counts.sum())
+            bounds = [
+                (lo * coordinate_scale, hi * coordinate_scale) for lo, hi in bounds
+            ]
 
     def objective(x):
+        if coordinate_scale != 1.0:
+            x = x / coordinate_scale
         shared = x[count:] / shared_scale
         assign(shared)
         branch_lengths = branch_values(x)[mapping] * fractions
@@ -200,6 +212,7 @@ def fit_sequence_model(
             gradient[:count] *= 2 / x[:count]
         if use_codon_scores:
             gradient[count:] = shared_gradient / shared_scale
+            gradient /= coordinate_scale
             return nll, gradient
         gradient[count + len(settings) :] = -mixture.gradient(mass, scores)
         for j in range(len(settings)):
@@ -222,6 +235,7 @@ def fit_sequence_model(
                 # Keep the independent second start and any bootstrap refits intact.
                 point[count:] = first_shared
             point[count:] *= shared_scale
+            point *= coordinate_scale
             yield point
 
     results = [
@@ -231,7 +245,11 @@ def fit_sequence_model(
             jac=True,
             method="L-BFGS-B",
             bounds=bounds,
-            options={"maxiter": maxiter, "ftol": 1e-11, "gtol": 1e-4},
+            options={
+                "maxiter": maxiter,
+                "ftol": 1e-11,
+                "gtol": 1e-4 / coordinate_scale,
+            },
         )
         for start in scaled_starts()
     ]
@@ -241,9 +259,10 @@ def fit_sequence_model(
             "Unclocked sequence fit did not converge: " + str(results[0].message)
         )
     result = min(converged, key=lambda r: r.fun)
-    shared = result.x[count:] / shared_scale
+    optimum = result.x / coordinate_scale
+    shared = optimum[count:] / shared_scale
     assign(shared)
-    unrooted = branch_values(result.x)
+    unrooted = branch_values(optimum)
     likelihood.initial_lengths = unrooted[mapping] * fractions
     labels = [s[0] for s in settings] + mixture.names
     active = [
@@ -263,7 +282,7 @@ def fit_sequence_model(
         boundary_unrooted_branches=[
             j
             for j, value in enumerate(
-                np.log(unrooted) if sqrt_lengths else result.x[:count]
+                np.log(unrooted) if sqrt_lengths else optimum[:count]
             )
             if min(abs(value + 18.0), abs(value - 4.0)) < 1e-4
         ],

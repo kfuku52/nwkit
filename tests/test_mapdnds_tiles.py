@@ -8,6 +8,7 @@ from nwkit._sequence import PruningScratch, codon_sweep
 from nwkit import mapdnds_pruning as pruning
 from nwkit.mapdnds_codon import prepare_likelihood
 from nwkit.mapdnds_mapping import map_branches
+from nwkit.radte_sequence_fit import fit_sequence_model
 from tests.test_mapdnds_mapping import reference_inputs
 
 
@@ -105,6 +106,34 @@ def test_tile_buffer_checks(tmp_path, monkeypatch):
     ]:
         with pytest.raises(ValueError, match=message):
             codon_sweep(**{**inputs, name: value})
+
+
+def test_large_codon_first_step_and_reported_objective(tmp_path, monkeypatch):
+    # Repeated sites increase the score without adding patterns. The
+    # first L-BFGS-B step must respect the number of observations.
+    tree, path = reference_inputs(tmp_path, repeats=64)
+    model, _ = prepare_likelihood(tree, path, code=1, sites="all", empirical=False)
+    lengths = np.array([e.dist for e in model.edges])
+    start = model.negative_log_likelihood(lengths)
+    steps = []
+    original = pruning.fit_scores
+
+    def record(model, lengths, names):
+        steps.append((model.kappa, model.omega, model.gamma_shape))
+        return original(model, lengths, names)
+
+    monkeypatch.setattr(pruning, "_TILE_EDGES", 1)
+    monkeypatch.setattr(pruning, "fit_scores", record)
+    result = fit_sequence_model(
+        model, lengths, fit_kappa=True, fit_omega=True, fit_gamma=True
+    )
+    kappa, omega, shape = steps[1]
+    assert 0.05 < kappa < 100 and 0.001 < omega < 100 and 0.02 < shape < 50
+    assert result["objective"] < start
+    assert result["objective"] == pytest.approx(
+        model.negative_log_likelihood(model.initial_lengths), rel=1e-10
+    )
+    assert model.initial_lengths[0] / model.initial_lengths[1] == pytest.approx(0.8)
 
 
 @pytest.mark.slow
