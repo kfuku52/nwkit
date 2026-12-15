@@ -399,3 +399,81 @@ def codon_sweep(PatternBlock block not None, const double[::1] pi, double[::1] l
                                     team, &checkpoints[0])
     finally:
         scratch.busy = False
+
+
+# Neighbor joining. D is stored below the diagonal and BioNJ variance above it.
+# Each merge packs the final live slot into the retired slot. The caller owns
+# this scratch matrix, so BioNJ needs no second square allocation.
+cimport cython
+from libc.math cimport INFINITY, isfinite
+
+
+@cython.boundscheck(False)
+@cython.cdivision(True)
+def nj_steps(double[:, ::1] matrix, double[::1] totals, bint bionj):
+    cdef Py_ssize_t m = matrix.shape[0]
+    cdef Py_ssize_t i, j, a, b, c, last
+    cdef double best, q, dij, left, right, lam, vij, va, vb, da, db, d, v
+    cdef list merges = []
+    cdef Py_ssize_t final_tip = m - 1
+    if m < 3 or matrix.shape[1] != m or totals.shape[0] != m:
+        raise ValueError("Invalid NJ scratch buffers")
+    while m > 3:
+        best = INFINITY
+        a = b = -1
+        with nogil:
+            for i in range(1, m):
+                # At four taxa complementary pairs have identical Q. Prefer
+                # the pair excluding the final input taxon, as in BioNJ's
+                # lower-triangle scan with the higher live label retained.
+                if m == 4 and i == final_tip:
+                    continue
+                for j in range(i):
+                    if m == 4 and j == final_tip:
+                        continue
+                    q = (m-2)*matrix[i,j] - (totals[i]+totals[j])
+                    if q < best:
+                        best, a, b = q, j, i
+        if a < 0 or not isfinite(best):
+            raise ValueError("Numerical overflow in neighbor joining")
+        dij = matrix[b,a]
+        left = (dij + (totals[a]-totals[b])/(m-2))*0.5
+        right = dij-left
+        vij = matrix[a,b]
+        lam = 0.5
+        if bionj and vij > 0:
+            v = 0.
+            for c in range(m):
+                if c != a and c != b:
+                    v += matrix[min(c,b),max(c,b)] - matrix[min(c,a),max(c,a)]
+            lam = max(0., min(1., 0.5 + v / (2*(m-2)*vij)))
+        totals[a] = 0
+        for c in range(m):
+            if c == a or c == b:
+                continue
+            da = matrix[max(a,c),min(a,c)]
+            db = matrix[max(b,c),min(b,c)]
+            d = lam*(da-left) + (1.-lam)*(db-right)
+            if bionj:
+                va = matrix[min(a,c),max(a,c)]
+                vb = matrix[min(b,c),max(b,c)]
+                matrix[min(a,c),max(a,c)] = lam*va+(1.-lam)*vb-lam*(1.-lam)*vij
+            matrix[max(a,c),min(a,c)] = d
+            totals[c] += d - (da+db)
+            totals[a] += d
+        last = m-1
+        if final_tip == b:
+            final_tip = a
+        elif final_tip == last:
+            final_tip = b
+        if b != last:
+            for c in range(last):
+                if c != b:
+                    matrix[max(b,c),min(b,c)] = matrix[last,c]
+                    if bionj:
+                        matrix[min(b,c),max(b,c)] = matrix[c,last]
+            totals[b] = totals[last]
+        merges.append((a,b,left,right))
+        m -= 1
+    left = (matrix[1,0] + matrix[2,0] - matrix[2,1])*0.5
+    return merges, (left, matrix[1,0]-left, matrix[2,0]-left)

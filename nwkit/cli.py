@@ -2095,6 +2095,33 @@ pdiff.add_argument(
 pdiff.set_defaults(handler=command_diff)
 
 
+def command_nj(args):
+    from nwkit.nj import nj_main
+
+    nj_main(args)
+
+
+pnj = subparsers.add_parser(
+    "nj",
+    help="Infer an unrooted BioNJ or NJ tree from a square distance TSV",
+    parents=[p_table_input],
+)
+pnj.add_argument(
+    "--method",
+    choices=("bionj", "nj"),
+    default="bionj",
+    help="Distance reduction (default: bionj).",
+)
+pnj.add_argument(
+    "--negative-lengths",
+    "--negative_lengths",
+    choices=("keep", "clip"),
+    default="keep",
+    help="Keep or clip negative output branches to zero (default: keep).",
+)
+pnj.set_defaults(handler=command_nj)
+
+
 def command_dist(args):
     from nwkit.dist import dist_main
 

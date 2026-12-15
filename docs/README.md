@@ -11,6 +11,7 @@ in [`guides/`](guides/):
 - [Partial constraints and inferred-tree verification](guides/PARTIAL_CONSTRAINTS.md)
 - [All optimal reconciliation roots and loss exports](guides/RECONCILIATION_EXPORTS.md)
 - [ASR and ancestral-trait models](guides/ASR.md)
+- [BioNJ and neighbor joining](guides/NJ.md)
 - [Adaptive MCMCtree runs](guides/MCMCTREE_RUN.md)
 - [AngioCal fossil minimum-age constraints](guides/ANGIOCAL.md)
 - [Bounded conditional MUL/MSC estimation](guides/MUL_MSC_FIT.md)

@@ -177,6 +177,7 @@ CASES = {
     "transfer": ["-i2", "{other}"],
     "validate": [],
     "table2nwk": [],
+    "nj": [],
     "help": ["asr"],
 }
 
@@ -333,7 +334,11 @@ def test_command_parser_reaches_its_real_handler(
         assert any("leaf_name" in path.read_text() for path in manifests)
         return
     output = tmp_path / ("drawing.svg" if command == "draw" else "result.txt")
-    if command == "table2nwk":
+    if command == "nj":
+        table = tmp_path / "distances.tsv"
+        table.write_text("taxon\tA\tB\tC\nA\t0\t1\t2\nB\t1\t0\t2\nC\t2\t2\t0\n")
+        arguments += ["-i", str(table)]
+    elif command == "table2nwk":
         table = tmp_path / "tree.tsv"
         main(["nwk2table", "-i", str(tree), "-o", str(table)])
         arguments += ["-i", str(table)]
