@@ -413,3 +413,221 @@ def test_complete_and_legacy_model_dating_agree(tmp_path, capsys):
             main([*common, "-m", "GY+R4", *extra])
     with pytest.raises(ValueError, match="gamma-shape"):
         main([*common, "-m", "GTR", "--gamma-shape", "1"])
+
+
+@pytest.mark.parametrize("large", [False, True])
+@pytest.mark.parametrize("model", ["gtr", "lg"])
+@pytest.mark.parametrize("free", [True, False])
+def test_initial_model_only_changes_first_shared_start(large, model, free, monkeypatch):
+    from types import SimpleNamespace
+
+    from nwkit import radte_sequence_fit
+    from tests.test_radte_large import large_chronology
+
+    c = large_chronology() if large else small_chronology()
+    lengths = np.full(len(c.edges), 0.12)
+    matrix = (
+        1 << np.random.default_rng(88).integers(4, size=(len(c.edges) // 2 + 1, 12))
+    ).astype(np.uint32)
+    starts = []
+
+    def inspect(fun, start, **kwargs):
+        starts.append(start.copy())
+        return SimpleNamespace(success=True, fun=fun(start)[0], x=start, nit=0)
+
+    monkeypatch.setattr(radte_sequence_fit, "minimize", inspect)
+    gtr = model == "gtr"
+    prefix = "GTR{2,4,3,8,1,2}+F" if gtr else "LG"
+    suffix = "+R2{0.8,4,0.2,1}" if free else "+G6{0.37}"
+    nstarts = 2 if free else 1
+    for initial in [None, prefix + suffix]:
+        likelihood = SequenceLikelihood(
+            c,
+            None,
+            model=model,
+            matrix=matrix,
+            rate_mixture="free" if free else "gamma",
+            gamma_categories=2 if free else 6,
+        )
+        result = fit_sequence_model(
+            likelihood,
+            lengths,
+            fit_gtr=gtr,
+            fit_free=free,
+            fit_gamma=not free,
+            initial_model=initial,
+        )
+        assert result["starts"] == result["converged_starts"] == nstarts
+        assert likelihood.fit_settings["fit_free"] == free
+        assert likelihood.fit_settings["fit_gamma"] != free
+        assert likelihood.fit_settings["fit_gtr"] == gtr
+        assert "initial_model" not in likelihood.fit_settings
+    if free:
+        np.testing.assert_array_equal(starts[1], starts[3])
+    expected = ([1, 2, 1.5, 4, 0.5] if gtr else []) + ([0.25, 0.25] if free else [0.37])
+    n = len(expected)
+    np.testing.assert_array_equal(starts[0][:-n], starts[nstarts][:-n])
+    scale = np.sqrt(lengths.sum() / 4) if large else 1
+    np.testing.assert_allclose(starts[nstarts][-n:], scale * np.log(expected))
+
+
+def test_initial_model_cli_reestimates_rates_and_rejects_conflicts(tmp_path):
+    import json
+
+    from nwkit.cli import main
+    from tests.test_radte import cli_inputs
+
+    alignment = write_alignment(
+        tmp_path, simulated_alignment(small_chronology(), sites=1200)
+    )
+    initial = "GTR{1.1,2,3,1,5}+F{0.7,0.1,0.1,0.1}+R2{0.2,0.4,0.8,1.15}"
+    common = [
+        "radte",
+        *cli_inputs(tmp_path),
+        "--reconcile",
+        "lca",
+        "--rate-sd",
+        "0.4",
+        "--starts",
+        "1",
+        "--out-prefix",
+        str(tmp_path / "started"),
+        "--initial-model",
+        initial,
+    ]
+    options = ["--alignment", str(alignment), "--likelihood", "exact"]
+    main([*common, *options, "-m", "GTR+R2"])
+    path = tmp_path / "started.manifest.json"
+    before = path.read_bytes()
+    manifest = json.loads(before)
+    assert manifest["options"]["initial_model"] == initial
+    model = manifest["sequence_model"]
+    assert model["prefit"]["starts"] == 2
+    assert model["free_rate_estimated"]
+    assert not np.allclose(model["exchangeabilities"], [1.1, 2, 3, 1, 5, 1])
+    assert not np.allclose(model["frequencies"], [0.7, 0.1, 0.1, 0.1])
+    assert not np.allclose(model["free_rates"], [0.4, 1.15])
+    for extra in [
+        ["-m", "GTR+G4"],
+        ["-m", "GTR+I+R2"],
+        ["-m", "LG+R2"],
+        ["-m", "GTR+R4"],
+        ["-m", "GTR+R2", "--gtr-exchangeabilities", "1,2,3,4,5,6"],
+        ["-m", "GTR+R2", "--free-rate-rates", "1,2", "--free-rate-weights", "1,1"],
+    ]:
+        with pytest.raises(ValueError, match="--initial-model"):
+            main([*common, *options, *extra])
+    with pytest.raises(ValueError, match="native sequence"):
+        main([*common, *options, "-m", "GTR+R2", "--sequence-engine", "iqtree"])
+    with pytest.raises(ValueError, match="require --alignment"):
+        main(common)
+    assert path.read_bytes() == before
+    gamma = "GTR{1.1,2,3,1,5}+F+G4{0.3}"
+    common[-1] = gamma
+    main([*common, *options, "-m", "GTR+G4"])
+    model = json.loads(path.read_text())["sequence_model"]
+    assert model["prefit"]["starts"] == 1
+    assert model["gamma_shape"] != pytest.approx(0.3)
+    assert not np.allclose(model["exchangeabilities"], [1.1, 2, 3, 1, 5, 1])
+    for extra in [
+        ["-m", "GTR+G5"],
+        ["-m", "GTR+R4"],
+        ["-m", "GTR+G4", "--gamma-shape", "0.4"],
+        ["-m", "GTR+I+G4"],
+    ]:
+        with pytest.raises(ValueError, match="--initial-model"):
+            main([*common, *options, *extra])
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "GTR{1,2,3,4,5}+R2{0.5,1,0.5}",
+        "GTR{1,2,3,4,5}+R2{0,1,1,2}",
+        "GTR{1,2,3,4,5}+R2{1,0,1,2}",
+        "GTR{1,2,3,4,1e999}+R2{1,2,3,4}",
+        "GTR{1,2,3,4,5}+F{1,2}+R2{1,2,3,4}",
+        "GTR{1,2,3,4,-1}+R2{1,2,3,4}",
+        "GTR{1,2,3,4,5}+R2{1,2,3,4}+I",
+        "GTR{1,2,3,4,5}+R2{nan,2,3,4}",
+    ],
+)
+def test_initial_model_validation(model):
+    from nwkit.radte_initial import parse_initial_model
+
+    with pytest.raises(ValueError, match="--initial-model"):
+        parse_initial_model(model, 2)
+
+
+def test_protein_defaults_and_freerate_initialization(tmp_path):
+    import json
+
+    from nwkit.cli import main, parser
+    from nwkit.radte_iqtree import requested_model
+    from tests.test_radte import cli_inputs
+
+    rng = np.random.default_rng(18)
+    alphabet = list("ARNDCQEGHILKMFPSTWYV")
+    ancestor = rng.choice(alphabet, 240)
+    sequences = {}
+    for name in ["A_1", "A_2", "B_1", "B_2"]:
+        seq = ancestor.copy()
+        seq[rng.choice(240, 35, replace=False)] = rng.choice(alphabet, 35)
+        sequences[name] = "".join(seq)
+    path = write_alignment(tmp_path, sequences)
+    common = [
+        "radte",
+        *cli_inputs(tmp_path),
+        "--reconcile",
+        "lca",
+        "--alignment",
+        str(path),
+        "--out-prefix",
+        str(tmp_path / "a"),
+        "--likelihood",
+        "exact",
+        "--starts",
+        "1",
+        "--rate-sd",
+        "0.4",
+    ]
+
+    def fit(*flags):
+        main([*common, *flags])
+        return json.loads((tmp_path / "a.manifest.json").read_text())["sequence_model"]
+
+    auto = fit()
+    assert auto == fit("-m", "LG+R4")
+    assert (
+        auto["model"] == "lg"
+        and auto["rate_categories"] == 4
+        and auto["free_rate_estimated"]
+    )
+    start = "LG+R4{0.1,0.25,0.2,0.75,0.3,1.25,0.4,1.5}"
+    model = fit("--initial-model", start)
+    assert model["prefit"]["starts"] == 2 and model["free_rate_estimated"]
+    assert model["frequencies"] == auto["frequencies"]
+    assert not np.allclose(model["free_weights"], [0.1, 0.2, 0.3, 0.4])
+    assert fit("-m", "LG")["rate_mixture"] == "constant"
+    assert fit("--gamma-shape", "0.8")["gamma_shape"] == 0.8
+    assert fit("--substitution-model", "lg") == fit("-m", "LG+G4")
+    gamma = fit("-m", "LG+G5", "--initial-model", "LG+G5{0.27}")
+    assert gamma["gamma_shape"] != pytest.approx(0.27)
+    assert gamma["rate_categories"] == 5
+    for flags in [
+        ["--initial-model", "GTR{1,1,1,1,1}+R4{1,2,3,4,5,6,7,8}"],
+        ["-m", "LG+F+R4", "--initial-model", start],
+        ["-m", "LG+R2", "--initial-model", start],
+        ["-m", "LG+G4", "--initial-model", start],
+        ["-m", "LG+G4", "--initial-model", "LG+G4{0}"],
+        ["-m", "LG+G4", "--initial-model", "LG+G4{1,2}"],
+    ]:
+        with pytest.raises(ValueError, match="--initial-model"):
+            fit(*flags)
+    for extra, expected in [
+        ([], "LG+R4"),
+        (["--gamma-shape", "0.8"], "LG+G4{0.8}"),
+        (["--substitution-model", "lg"], "LG+G4"),
+    ]:
+        args = parser.parse_args([*common, "--sequence-engine", "iqtree", *extra])
+        assert requested_model(args) == expected

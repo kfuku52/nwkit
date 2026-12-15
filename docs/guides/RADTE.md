@@ -68,8 +68,9 @@ split, branch lengths, topology, and calibration domain; it does not measure
 sequence sampling uncertainty.
 
 Add `--alignment aligned.fasta` to use sequence information. The alignment
-must contain exactly the gene tips. DNA defaults to GTR and proteins to LG,
-with four gamma categories. Explicit choices include JC69, HKY, F81, Poisson,
+must contain exactly the gene tips. DNA defaults to `GTR+G4` and proteins to
+`LG+R4` with four fitted FreeRate classes. Use `-m LG+G4` to reproduce the
+previous protein default. Explicit choices include JC69, HKY, F81, Poisson,
 and LG-F. HKY kappa, GTR relative exchangeabilities, and gamma shape are fitted
 on the unclocked tree unless fixed with their corresponding options. Frequencies
 and other fitted substitution parameters are conditional in the dating step.
@@ -90,6 +91,7 @@ Append a site model to any native DNA, protein or codon model in
 | Model string | Site rates |
 |---|---|
 | `GTR+R4` | Four estimated rates and weights (FreeRate) |
+| `LG+R4` | Four estimated rates and weights with the LG matrix and frequencies |
 | `LG+I+R6` | Invariant sites and six variable classes |
 | `GY+F3X4+R4` | Four classes shared across codon sites |
 | `ECMK07+R4` | Four classes, retaining the native nucleotide-change unit |
@@ -99,8 +101,9 @@ Append a site model to any native DNA, protein or codon model in
 A bare model such as `-m GTR` uses one homogeneous rate. Use `-m GTR+G4`
 to request four gamma categories. `GY` and `JC` are aliases for native
 `GY94` and `JC69`. `GTR+F`, `HKY+F` and `F81+F` make their existing
-empirical frequency estimates explicit. Omitting the model altogether keeps
-automatic alphabet detection and the four-category gamma default.
+empirical frequency estimates explicit. Omitting the model enables automatic
+alphabet detection. An explicit gamma shape or category count keeps gamma
+rates even when the detected alphabet is protein.
 
 The legacy `--substitution-model`, `--gamma-categories`, `--codon-frequencies`
 and `--iqtree-model` options still work with their previous defaults and
@@ -140,6 +143,45 @@ Native pruning groups sites with identical observations below each node.
 The C++17 kernel releases the Python GIL and calls SciPy BLAS for dense protein
 and codon projections. NWKIT builds this kernel with the package. There is no
 separate aioi installation. See [aioi attribution](../../LICENSE.aioi).
+
+### Starting a native GTR or LG fit from previous estimates
+
+Keep `-m` as the model to fit. Pass IQ-TREE's fitted parameter string from
+the AliSim example in its `.iqtree` report separately, for example
+
+```sh
+nwkit radte --gene-tree family.nwk --species-tree species.nwk \
+  --species-map-tsv species-map.tsv --reconcile lca --max-age 100 \
+  --alignment family.fasta -m GTR+R4 \
+  --initial-model 'GTR{1,2,1,1,3}+F+R4{0.2,0.1,0.3,0.6,0.3,1,0.2,2.5}' \
+  --out-prefix results/family
+```
+
+For proteins, use the same command with a protein alignment and the model
+arguments `-m LG+R4 --initial-model 'LG+R4{0.2,0.1,0.3,0.6,0.3,1,0.2,2.5}'`.
+LG retains its published exchangeabilities and amino acid frequencies.
+
+For discrete gamma rates, the number in braces is the initial shape α.
+For example, `-m GTR+G4 --initial-model 'GTR{1,2,1,1,3}+F+G4{0.6}'` or
+`-m LG+G6 --initial-model 'LG+G6{0.8}'` starts a single fit that re-estimates
+α. The separate `--gamma-shape` option fixes α and cannot be combined with
+these starts.
+
+Use estimates from the same alignment. Each FreeRate pair is a weight
+followed by its rate. All values must be finite and positive. The base model,
+rate distribution (`+R` or `+G`) and category count must match. For GTR, supply AC, AG, AT, CG, CT and
+optionally GT (default 1). RADTE recomputes empirical nucleotide frequencies
+even if the string includes the optional `+F{...}`.
+
+The first start uses the supplied parameters within the existing optimizer
+bounds. FreeRate retains its independent second start and selects the best
+converged fit. Every fit re-estimates branch lengths, site-rate parameters
+and, for GTR, exchangeabilities. Local optima, run time and inferred dates can change. The run
+manifest records the supplied string under `options.initial_model`.
+Bootstrap refits follow the usual procedure. This option requires native
+alignment inference with GTR or LG and `+Rk` or `+Gk`, no `+I` and no fixed GTR
+exchangeabilities or FreeRate vectors. `LG+F` is a different model and
+cannot use an LG start.
 
 ### Using multiple CPU cores
 
@@ -554,8 +596,9 @@ standard genetic code 1, and IQ-TREE requires at least three sequences. Unsuppor
 models or failed evaluations raise errors; they do not select the native engine
 implicitly.
 
-Without `--model` or `--iqtree-model`, the existing substitution/frequency/gamma options build
-the IQ-TREE model; GY94 still defaults to F3x4 and four gamma categories. For that
+Without `--model` or `--iqtree-model`, automatic detection uses `LG+R4` for
+proteins and `GTR+G4` for DNA. Explicit substitution, frequency and gamma
+options keep their legacy behavior. GY94 still defaults to F3x4 and four gamma categories. For that
 interface, fix both GY94 kappa and omega or estimate both. A complete
 `--iqtree-model` cannot be combined with separate frequency/gamma/parameter
 controls. It takes precedence over `--substitution-model`.

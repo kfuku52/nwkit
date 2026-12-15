@@ -22,7 +22,11 @@ from nwkit.radte_sequence import (
     SequenceLikelihood,
     build_quadratic,
 )
-from nwkit.radte_sequence_fit import default_sequence_model, fit_sequence_model
+from nwkit.radte_sequence_fit import (
+    default_lg_freerate,
+    default_sequence_model,
+    fit_sequence_model,
+)
 from nwkit.radte_site_model import native_model_options, resolve_model, site_metadata
 from nwkit.radte_studentized import studentized_intervals
 from nwkit.radte_uncertainty import (
@@ -131,6 +135,8 @@ def validate_options(args):
         "sequence_threads",
     )
     if args.backend != "native" or getattr(args, "sequence_engine", None) == "iqtree":
+        if getattr(args, "initial_model", None) is not None:
+            raise ValueError("--initial-model requires native sequence inference.")
         if "+" in (args.substitution_model or "") or any(
             getattr(args, name, None) is not None for name in native_controls
         ):
@@ -139,6 +145,7 @@ def validate_options(args):
             )
     sequence_options = [
         *native_controls,
+        "initial_model",
         "sequence_engine",
         "iqtree_model",
         "iqtree_executable",
@@ -156,7 +163,7 @@ def validate_options(args):
         "gtr_exchangeabilities",
     ]
     if not args.alignment and any(
-        getattr(args, name) is not None for name in sequence_options
+        getattr(args, name, None) is not None for name in sequence_options
     ):
         raise ValueError(
             "Sequence model/likelihood options require --alignment; a summary already specifies its likelihood."
@@ -307,8 +314,9 @@ def prepare_sequence_likelihood(c, args):
         exact, metadata = prepare_iqtree(c, args)
         metadata["alignment_sha256"] = sha256_file(args.alignment)
         return exact, metadata
+    model = args.substitution_model or default_sequence_model(args.alignment)
     options = native_model_options(
-        args, args.substitution_model or default_sequence_model(args.alignment)
+        args, "lg+r4" if default_lg_freerate(args, model) else model
     )
     metadata = dict(model=options["model"])
     if args.kappa is not None and metadata["model"] not in {"hky", "gy94"}:
@@ -346,6 +354,7 @@ def prepare_sequence_likelihood(c, args):
         fit_free=exact.rate_mixture == "free" and options["free_rates"] is None,
         fit_invariant=exact.invariant_fraction is not None
         and getattr(args, "invariant_fraction", None) is None,
+        initial_model=getattr(args, "initial_model", None),
         maxiter=args.maxiter,
     )
     metadata.update(

@@ -121,9 +121,9 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         "-m",
         "--model",
         metavar="MODEL",
-        help="Complete sequence model, e.g. GY+F3X4+R4, GTR+R4 or LG+G4. "
+        help="Complete sequence model, e.g. GY+F3X4+R4, GTR+R4 or LG+R4. "
         "A bare model has homogeneous rates. Without a model the native default "
-        "is GTR+G4 for DNA or LG+G4 for protein.",
+        "is GTR+G4 for DNA or LG+R4 for protein.",
     )
     add(
         "iqtree_model",
@@ -197,6 +197,13 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         type=int,
         default=None,
         help="Codon translation table; currently only standard code 1 is supported.",
+    )
+    add(
+        "initial_model",
+        metavar="MODEL",
+        help="Initialize the first native fit from IQ-TREE estimates "
+        "(GTR{AC,AG,AT,CG,CT}+F or LG followed by +Rk{weight,rate,...} or +Gk{alpha}). "
+        "Re-estimates the supplied parameters and keeps the second FreeRate start.",
     )
     add(
         "gtr_exchangeabilities",

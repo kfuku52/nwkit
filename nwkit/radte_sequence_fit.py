@@ -4,8 +4,9 @@ import numpy as np
 from scipy.optimize import minimize
 
 from nwkit.fasta import iter_fasta
+from nwkit.radte_initial import parse_initial_model
 from nwkit.radte_sequence import DNA_CODES
-from nwkit.site_rates import MixtureFit
+from nwkit.site_rates import MixtureFit, fixed_mixture
 
 
 def default_sequence_model(path):
@@ -17,6 +18,16 @@ def default_sequence_model(path):
                 sequence = "".join(record.raw.splitlines()[1:]).upper()
                 protein = bool(sequence.translate(ignored))
     return "lg" if protein else "gtr"
+
+
+def default_lg_freerate(args, base):
+    """Only automatic protein detection without explicit gamma controls uses LG+R4."""
+    return (
+        base == "lg"
+        and args.substitution_model is None
+        and args.gamma_categories is None
+        and args.gamma_shape is None
+    )
 
 
 def unrooted_lengths(likelihood, lengths):
@@ -34,6 +45,29 @@ def unrooted_lengths(likelihood, lengths):
     return mapping, combined, fractions
 
 
+def _initial_parameters(model, likelihood):
+    categories = likelihood.gamma_categories
+    exchanges, params = parse_initial_model(
+        model, categories, base=likelihood.model, mixture=likelihood.rate_mixture
+    )
+    blocks = []
+    if exchanges:
+        blocks.append(np.asarray(exchanges))
+    if likelihood.rate_mixture == "free":
+        rates, weights = fixed_mixture(params[1::2], params[::2], categories)
+        order = np.argsort(rates, kind="stable")
+        blocks.extend([rates[order], weights[order]])
+    # GTR and FreeRate use anchored ratios. Gamma shape is a single log parameter.
+    with np.errstate(over="ignore", divide="ignore"):
+        values = [a[:-1] / a[-1] for a in blocks]
+        if likelihood.rate_mixture == "gamma":
+            values.append(np.asarray(params))
+        point = np.log(np.concatenate(values))
+    if not np.isfinite(point).all():
+        raise ValueError("--initial-model ratios exceed the supported numeric range.")
+    return point
+
+
 def fit_sequence_model(
     likelihood,
     lengths,
@@ -44,6 +78,7 @@ def fit_sequence_model(
     fit_gtr=False,
     fit_free=False,
     fit_invariant=False,
+    initial_model=None,
     maxiter=1000,
 ):
     likelihood.fit_settings = dict(
@@ -90,6 +125,19 @@ def fit_sequence_model(
     mapping, combined, fractions = unrooted_lengths(likelihood, np.asarray(lengths))
     count = len(combined)
     mixture = MixtureFit(likelihood, fit_free, fit_invariant)
+    first_shared = None
+    if initial_model is not None:
+        if (
+            likelihood.model not in {"gtr", "lg"}
+            or fit_gtr != (likelihood.model == "gtr")
+            or not (fit_free or (fit_gamma and likelihood.gamma_categories > 1))
+            or likelihood.invariant_fraction is not None
+        ):
+            raise ValueError(
+                "--initial-model requires native GTR or LG with estimated +Rk or "
+                "+Gk, no +I and no fixed GTR exchangeabilities."
+            )
+        first_shared = _initial_parameters(initial_model, likelihood)
     # With thousands of short branches the log-length score vanishes
     # prematurely near the lower bound. Square roots stabilize the local
     # information for rare changes. Keep the original physical bounds.
@@ -150,8 +198,11 @@ def fit_sequence_model(
         return nll, gradient
 
     def scaled_starts():
-        for start in mixture.starts(initial):
+        for index, start in enumerate(mixture.starts(initial)):
             point = start.copy()
+            if index == 0 and first_shared is not None:
+                # Keep the independent second start and any bootstrap refits intact.
+                point[count:] = first_shared
             point[count:] *= shared_scale
             yield point
 

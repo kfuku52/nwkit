@@ -4,6 +4,14 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.2] - 2026-12-15
+
+- Add `radte --initial-model` to start native GTR and LG fits from
+  matching IQ-TREE estimates for FreeRate or discrete gamma models.
+  Re-estimate the supplied parameters and keep the second FreeRate start.
+- Use `LG+R4` for automatically detected protein alignments in RADTE.
+  Explicit models and legacy gamma settings keep their previous behavior.
+
 ## [0.50.1] - 2026-12-15
 
 - Add opt-in WGD joint position refinement and repeated full-search

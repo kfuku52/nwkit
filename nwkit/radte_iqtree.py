@@ -100,7 +100,7 @@ def requested_model(args):
             )
         model_tokens(args.iqtree_model)
         return args.iqtree_model
-    from nwkit.radte_sequence_fit import default_sequence_model
+    from nwkit.radte_sequence_fit import default_lg_freerate, default_sequence_model
 
     base = args.substitution_model or default_sequence_model(args.alignment)
     model = ALIASES.get(base, base.upper())
@@ -131,7 +131,9 @@ def requested_model(args):
     categories = args.gamma_categories if args.gamma_categories is not None else 4
     if categories < 1:
         raise ValueError("Gamma categories must be positive.")
-    if categories > 1:
+    if default_lg_freerate(args, base):
+        model += "+R4"
+    elif categories > 1:
         model += f"+G{categories}"
         if args.gamma_shape is not None:
             model += f"{{{args.gamma_shape}}}"
