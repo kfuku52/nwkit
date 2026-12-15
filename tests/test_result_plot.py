@@ -447,3 +447,37 @@ def test_paml_unestimated_species_nodes_use_explicit_input_positions():
         assert data.species_rows[sid]["estimated_age"] is None
     finally:
         plt.close(fig)
+
+
+def test_pdf_collections_keep_ordered_event_positions_and_branches(reference):
+    from matplotlib.collections import LineCollection, PathCollection
+
+    data = load_data(reference)
+    individual = build_result_figure(data)
+    grouped = build_result_figure(data, _batch=True)
+    try:
+        for first, second in zip(individual.axes[:2], grouped.axes[:2], strict=True):
+
+            def positions(axis):
+                return [
+                    tuple(xy)
+                    for c in axis.collections
+                    if isinstance(c, PathCollection)
+                    for xy in c.get_offsets()
+                ]
+
+            assert positions(first) == positions(second)
+            lines = [
+                line.get_xydata().tolist()
+                for line in first.lines
+                if (line.get_gid() or "").startswith("branch:")
+            ]
+            branches = next(
+                c for c in second.collections if isinstance(c, LineCollection)
+            )
+            assert lines == [s.tolist() for s in branches.get_segments()]
+            assert first.get_xlim() == second.get_xlim()
+            assert first.get_ylim() == second.get_ylim()
+    finally:
+        plt.close(individual)
+        plt.close(grouped)

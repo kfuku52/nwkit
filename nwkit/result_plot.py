@@ -3,10 +3,12 @@
 import math
 import textwrap
 from collections import Counter
+from itertools import groupby
 from pathlib import Path
 
 import matplotlib
 import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
@@ -242,7 +244,32 @@ def _species_point_style(ax, row, age, y, color, fill, marker, *, reference_spec
     return point_age, color, fill, marker
 
 
-def _draw_tree_panel(ax, data, *, gene, font_size, extent=None):
+def _plot_events(ax, events, *, batch):
+    # SVG and interactive figures expose an identifier for every event. PDF
+    # has no such identifiers. Combine consecutive runs of identical styling
+    # there, retaining paint order even when two events overlap.
+    for style, run in groupby(events, key=lambda event: event[0]):
+        marker, fill, color, size = style
+        options = dict(
+            s=size,
+            marker=marker,
+            facecolors=fill,
+            edgecolors=color,
+            linewidths=1.1,
+            zorder=4,
+        )
+        if batch:
+            x, y = zip(*((a, b) for _, a, b, _ in run), strict=True)
+            ax.scatter(x, y, **options)
+        else:
+            for _, a, b, gid in run:
+                ax.scatter([a], [b], **options).set_gid(gid)
+
+
+def _draw_tree_panel(ax, data, *, gene, font_size, extent=None, batch=False):
+    # Both limits are set explicitly below. Recomputing sticky edges after
+    # each collection otherwise visits every preceding artist.
+    ax.set_autoscale_on(False)
     tree = data.gene if gene else data.species
     reference_species = not gene and _uses_reference_species(data)
     index = data.gene_index if gene else data.species_index
@@ -268,8 +295,25 @@ def _draw_tree_panel(ax, data, *, gene, font_size, extent=None):
                 age, color="#a8bfd3", linestyle="--", linewidth=0.8, zorder=0
             )
             line.set_gid("shared-speciation-age")
+    if batch:
+        branches = [
+            [(x[n.up], y[n.up]), (x[n.up], y[n]), (x[n], y[n])]
+            for n in tree.traverse()
+            if n is not tree
+        ]
+        ax.add_collection(
+            LineCollection(
+                branches,
+                colors="#94a3b8" if reference_species else INK,
+                linewidths=1.05,
+                capstyle="round",
+                joinstyle="round",
+                zorder=2,
+            ),
+            autolim=False,
+        )
     for node in tree.traverse():
-        if node is not tree:
+        if not batch and node is not tree:
             (line,) = ax.plot(
                 [x[node.up], x[node.up], x[node]],
                 [y[node.up], y[node], y[node]],
@@ -283,7 +327,9 @@ def _draw_tree_panel(ax, data, *, gene, font_size, extent=None):
             sid = index.clade_id_for_node(node)
             _draw_node_intervals(ax, rows[sid], y[node], sid, gene, node.is_leaf, data)
     span = extent if data.dated else max(x.values(), default=1.0) or 1.0
-    label_x = -0.035 * span if data.dated else max(x.values()) + 0.05 * span
+    deepest = max(x.values())
+    label_x = -0.035 * span if data.dated else deepest + 0.05 * span
+    events = []
     for node in tree.traverse():
         row = rows[index.clade_id_for_node(node)] if rows else {}
         kind = row.get("event_type", "leaf" if node.is_leaf else "speciation")
@@ -306,19 +352,16 @@ def _draw_tree_panel(ax, data, *, gene, font_size, extent=None):
             marker,
             reference_species=reference_species,
         )
-        point = ax.scatter(
-            [point_age],
-            [y[node]],
-            s=size,
-            marker=marker,
-            facecolors=fill,
-            edgecolors=color,
-            linewidths=1.1,
-            zorder=4,
+        events.append(
+            (
+                (marker, fill, color, size),
+                point_age,
+                y[node],
+                "event:" + kind + ":" + index.clade_id_for_node(node),
+            )
         )
-        point.set_gid("event:" + kind + ":" + index.clade_id_for_node(node))
         if node.is_leaf:
-            if not data.dated and x[node] < max(x.values()):
+            if not data.dated and x[node] < deepest:
                 ax.plot(
                     [x[node], label_x],
                     [y[node], y[node]],
@@ -353,6 +396,7 @@ def _draw_tree_panel(ax, data, *, gene, font_size, extent=None):
             bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=0.2),
         )
         annotation.set_gid("node-label:" + index.clade_id_for_node(node))
+    _plot_events(ax, events, batch=batch)
     ymax = max(y.values(), default=0.0)
     ax.set_ylim(ymax + 0.65, -0.85)
     if data.dated:
@@ -572,23 +616,32 @@ def _draw_age_summary(ax, data, labels, font_size):
         )
         ax.axis("off")
         return
+    ax.set_autoscale_on(False)
+    ax.hlines(
+        range(len(rows)),
+        [r["age_min"] for _, r in rows],
+        [r["age_max"] for _, r in rows],
+        color="#d4dce6",
+        linewidth=6,
+        zorder=1,
+    )
+    intervals = [
+        (y, r["interval_lower"], r["interval_upper"])
+        for y, (_, r) in enumerate(rows)
+        if r["interval_lower"] is not None
+    ]
+    if intervals:
+        ax.hlines(*zip(*intervals, strict=True), color=INTERVAL, linewidth=3, zorder=2)
+    ax.scatter(
+        [r["estimated_age"] for _, r in rows],
+        range(len(rows)),
+        marker="s",
+        color=EVENT_STYLE["duplication"][0],
+        s=24,
+        zorder=3,
+    )
     for y, (node, row) in enumerate(rows):
-        ax.hlines(
-            y, row["age_min"], row["age_max"], color="#d4dce6", linewidth=6, zorder=1
-        )
-        if row["interval_lower"] is not None:
-            ax.hlines(
-                y,
-                row["interval_lower"],
-                row["interval_upper"],
-                color=INTERVAL,
-                linewidth=3,
-                zorder=2,
-            )
         age = row["estimated_age"]
-        ax.scatter(
-            [age], [y], marker="s", color=EVENT_STYLE["duplication"][0], s=24, zorder=3
-        )
         tolerance = max(1.0, row["age_max"]) * 1e-6
         at_bound = (
             min(abs(age - row["age_min"]), abs(age - row["age_max"])) <= tolerance
@@ -630,7 +683,9 @@ def _draw_age_summary(ax, data, labels, font_size):
     )
 
 
-def build_result_figure(data, *, width=None, height=None, font_size=8.0, time_unit=""):
+def build_result_figure(
+    data, *, width=None, height=None, font_size=8.0, time_unit="", _batch=False
+):
     for label, value in (
         ("figure width", width),
         ("figure height", height),
@@ -745,10 +800,20 @@ def build_result_figure(data, *, width=None, height=None, font_size=8.0, time_un
                     [0.07, species_bottom, 0.87, species_top - species_bottom]
                 )
                 labels = _draw_tree_panel(
-                    gene_ax, data, gene=True, font_size=font_size, extent=extent
+                    gene_ax,
+                    data,
+                    gene=True,
+                    font_size=font_size,
+                    extent=extent,
+                    batch=_batch,
                 )
                 _draw_tree_panel(
-                    species_ax, data, gene=False, font_size=font_size, extent=extent
+                    species_ax,
+                    data,
+                    gene=False,
+                    font_size=font_size,
+                    extent=extent,
+                    batch=_batch,
                 )
                 gene_ax.set_title(
                     "Dated gene tree",
@@ -834,7 +899,7 @@ def build_result_figure(data, *, width=None, height=None, font_size=8.0, time_un
 
 def save_result_figure(data, path, *, image_format="auto", **options):
     fmt = figure_format(path, image_format)
-    fig = build_result_figure(data, **options)
+    fig = build_result_figure(data, _batch=fmt == "pdf", **options)
     try:
         with matplotlib.rc_context(
             {"svg.fonttype": "none", "svg.hashsalt": "nwkit-results"}
