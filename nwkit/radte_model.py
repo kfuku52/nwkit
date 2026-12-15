@@ -5,6 +5,7 @@ mean/variance. Sequence mode fits a penalized likelihood conditional on the
 tree-only estimate of rate variance (an empirical-Bayes MAP, not MCMC).
 """
 
+from copy import copy
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -377,8 +378,67 @@ def _age_start_vertex(problem, bounds, direction):
     return result.x if result.success else None
 
 
+class SolverGeometry:
+    """Reusable solver inputs while the free variables and constraints stay fixed."""
+
+    def __init__(self, problem, *, reuse=True):
+        self.bounds, self.constraint = problem.bounds_and_constraint()
+        self.coordinates = None
+        self.vertices: dict[bytes, np.ndarray | float | None] | None = (
+            {} if reuse else None
+        )
+
+    def axes(self, problem):
+        if not use_limited_memory(problem, len(self.bounds.lb)):
+            return None
+        if self.coordinates is None:
+            self.coordinates = AgeCoordinates(problem, self.bounds)
+        # The constraint graph and scaling are constant, the objective isn't.
+        result = copy(self.coordinates)
+        result.problem = problem
+        return result
+
+    def vertex(self, problem, direction):
+        if self.vertices is None:
+            return _age_start_vertex(problem, self.bounds, direction)
+        key = direction.tobytes()
+        if key not in self.vertices:
+            self.vertices[key] = _age_start_vertex(problem, self.bounds, direction)
+        return self.vertices[key]
+
+    def start(self, problem, x0, attempt, rng, profile_restart):
+        # Preserve the requested start count and seeded perturbations. In
+        # a sequence profile the second start can follow the fitted lengths.
+        start = (
+            profile_restart if attempt == 1 and profile_restart is not None else x0
+        ).copy()
+        if attempt and len(problem.free):
+            direction = rng.normal(size=len(problem.free))
+            vertex = self.vertex(problem, direction)
+            if vertex is not None:
+                start[: len(problem.free)] = (
+                    0.7 * start[: len(problem.free)] + 0.3 * vertex
+                )
+        if (
+            attempt
+            and problem.likelihood is not None
+            and not getattr(problem, "marginal", False)
+            and problem.rate_sd > 0
+        ):
+            start[len(problem.free) + 1 :] += rng.normal(0, 0.1, len(problem.observed))
+        return start
+
+
 def solve_problem(
-    problem, *, starts=3, maxiter=2000, seed=1, initial=None, initial_parameters=None
+    problem,
+    *,
+    starts=3,
+    maxiter=2000,
+    seed=1,
+    initial=None,
+    initial_parameters=None,
+    profile_geometry=None,
+    profile_restart=None,
 ):
     if starts < 1 or maxiter < 1:
         raise ValueError("Optimizer starts and max iterations must be positive.")
@@ -400,16 +460,17 @@ def solve_problem(
                 [],
             )
         return x0, [dict(success=True, objective=objective, iterations=0)]
-    bounds, constraint = problem.bounds_and_constraint()
+    geometry = (
+        profile_geometry
+        if profile_geometry is not None
+        else SolverGeometry(problem, reuse=False)
+    )
+    bounds, constraint = geometry.bounds, geometry.constraint
     if np.any(bounds.lb > bounds.ub):
         raise DatingOptimizationError(
             "Dating optimization failed; fixed ages leave conflicting bounds.", []
         )
-    coordinates = (
-        AgeCoordinates(problem, bounds)
-        if use_limited_memory(problem, len(x0))
-        else None
-    )
+    coordinates = geometry.axes(problem)
     if (
         coordinates is not None
         and initial_parameters is None
@@ -420,22 +481,7 @@ def solve_problem(
     rng = np.random.default_rng(seed)
     attempts, solutions = [], []
     for attempt in range(starts):
-        start = x0.copy()
-        if attempt and len(problem.free):
-            vertex = _age_start_vertex(
-                problem, bounds, rng.normal(size=len(problem.free))
-            )
-            if vertex is not None:
-                start[: len(problem.free)] = (
-                    0.7 * x0[: len(problem.free)] + 0.3 * vertex
-                )
-        if (
-            attempt
-            and problem.likelihood is not None
-            and not getattr(problem, "marginal", False)
-            and problem.rate_sd > 0
-        ):
-            start[len(problem.free) + 1 :] += rng.normal(0, 0.1, len(problem.observed))
+        start = geometry.start(problem, x0, attempt, rng, profile_restart)
         if coordinates is not None:
             result = coordinates.minimize(start, maxiter)
         else:

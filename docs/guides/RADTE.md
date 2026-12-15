@@ -407,13 +407,38 @@ Laplace, studentized, exact-log-duration, profile, and site/rate bootstrap condi
 reconciliation, and species calibration domain. Shared ages reduce parameter
 count but do not ensure identifiability. Inspect nonunique/local-optimum,
 boundary, approximation, and interval diagnostics. Fixed species calibrations
-are assumptions, not independent evidence of estimation accuracy. `--starts`,
-`--maxiter`, and `--seed` control reproducible optimization, including each
-profile fit. Profile searches move outward from the point estimate and reuse
-nearby fitted ages and nuisance parameters. Initial ages are interpolated
-within the feasible chronology domain before optimization; constraints and
-convergence requirements remain unchanged. Numerical solver failures trigger
-intermediate half-steps, with at most 32 failed attempts per requested age.
+are assumptions, not independent evidence of estimation accuracy.
+
+### How the profile search works
+
+Profile intervals refit the other free ages and nuisance parameters. The
+search moves outward from the point estimate on each side. When all ages
+directly constraining a target are fixed, the native independent clock can
+reuse the optimizer constraints and nearby fitted solutions. Coupled ages
+use feasible interpolation toward a chronology extreme.
+
+For branch-only and exact joint-MAP fits with independent rates, the search
+can prove that a trial age lies inside the interval before optimization.
+Holding the fitted substitution lengths constant gives one feasible
+objective value. If it is already below the likelihood-ratio cutoff, the
+constrained minimum cannot exceed that value. This shortcut skips interior grid
+points. The endpoint still requires the profile likelihood. A sequence
+refit with multiple starts seeds the second start from rates adjusted to
+preserve the fitted lengths before the usual seeded perturbation. This
+helps when a branch becomes very short near a calibration.
+
+With the large-tree solver and multiple starts, a single-start search can
+propose a bracket. The manifest labels these attempts
+`profile-proposal`. Both sides of a proposed crossing must pass full
+`--starts` refits within the original normalized age tolerance of `1e-6`.
+If the proposal fails, the search repeats with the full start count.
+Calibration-limited proposals also receive a full check near the bound.
+Even with these savings, a profile for every duplication can dominate
+runtime on large trees.
+
+`--starts`, `--maxiter` and `--seed` control the full fits. Numerical solver
+failures during the regular search trigger intermediate half-steps, with
+at most 32 failed attempts per requested age.
 Approximation-validation failures are propagated immediately. A constrained
 profile objective improving on the reference by more than
 a scale-aware tolerance aborts interval publication and asks for a point-estimate
@@ -423,6 +448,8 @@ of the absolute reference objective and the specified rate variance (zero when
 unspecified). Sequence objectives use `1e-7 * max(1, abs(reference objective))`.
 This prevents a unit-sized tolerance from hiding a materially better fit when
 the log-rate variance is very small.
+
+### Interval diagnostics
 
 For example, add `--uncertainty studentized --interval-level 0.95` to a native
 dating command to request the adjusted intervals. The manifest records

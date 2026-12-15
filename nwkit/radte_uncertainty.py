@@ -9,7 +9,15 @@ from scipy.optimize import brentq
 from scipy.stats import chi2
 
 from nwkit.bootstrap_workers import bootstrap_map, validate_bootstrap_workers
-from nwkit.radte_model import DatingOptimizationError, fit_dates, solve_problem
+from nwkit.radte_large import use_limited_memory
+from nwkit.radte_model import (
+    DatingOptimizationError,
+    DatingProblem,
+    SolverGeometry,
+    fit_dates,
+    solve_problem,
+)
+from nwkit.radte_sequence import SequenceLikelihood
 from nwkit.radte_studentized import chronology_domain
 
 
@@ -119,6 +127,201 @@ def _continue_profile(evaluate, target, cache, group, scale):
         candidate = target
 
 
+def _isolated_ages(c):
+    """An age can move independently when every adjacent constraint is fixed."""
+    free = c.upper > c.lower
+    p, q = c.constraint_parent, c.constraint_child
+    coupled = free[p] & free[q]
+    isolated = free.copy()
+    isolated[p[coupled]] = False
+    isolated[q[coupled]] = False
+    return isolated
+
+
+class _InteriorCheck:
+    """Certify grid points inside a profile using feasible nuisance values.
+
+    A constrained minimum is at most the objective at any feasible point.
+    Never use the bound as a profile value in the root finder.
+    """
+
+    def __init__(self, problem, fit, baseline, threshold):
+        self.problem = problem
+        self.fit = fit
+        self.baseline = baseline
+        self.threshold = threshold
+        self.active = (
+            type(problem) is DatingProblem
+            and not problem.rho
+            and not problem._omit_root
+            and (
+                (problem.likelihood is None and len(problem.free) > 1)
+                or (
+                    type(problem.likelihood) is SequenceLikelihood
+                    and problem.rate_sd > 0
+                )
+            )
+        )
+        if not self.active:
+            return
+        c = problem.chronology
+        self.incident = problem.age_gradient_design.tocsr()
+        self.duration = c.durations(fit.ages)
+        edges = self.incident.indices
+        self.neighbors = fit.ages[
+            np.where(self.incident.data > 0, c.child[edges], c.parent[edges])
+        ]
+        if problem.likelihood is None:
+            self.residual = problem.branch_statistics(fit.ages)[2]
+        else:
+            self.residual = fit.parameters[len(problem.free) + 1 :]
+
+    def witness(self, index, age):
+        problem = self.problem
+        row = self.incident
+        slots = slice(row.indptr[index], row.indptr[index + 1])
+        edges = row.indices[slots]
+        old = self.duration[edges]
+        new = (age - self.neighbors[slots]) * row.data[slots]
+        if np.any(new < problem.chronology.min_duration * 0.5):
+            return None
+        change = np.log(old / new)
+        r = self.residual[edges]
+        cost = change @ (2 * r + change)
+        if problem.likelihood is None:
+            # Re-center the profiled log mean.
+            cost -= change.sum() ** 2 / len(self.duration)
+            value = self.baseline + 0.5 * cost
+        else:
+            # The log-rate adjustment cancels the change in duration on
+            # every incident edge. All sequence likelihood terms are constant.
+            if np.any(np.abs(r + change) > 30):
+                return None
+            value = self.baseline + 0.5 * cost / problem.rate_sd**2
+        return value, edges, change
+
+    def restart(self, profile, index, age):
+        # A shrinking branch may require a large change of log rate.
+        # Seed a separate basin from the point fit at unchanged lengths.
+        witness = self.witness(index, age)
+        if witness is None:
+            return None
+        _, edges, change = witness
+        preserved = np.concatenate(
+            [self.fit.ages[profile.free], self.fit.parameters[len(self.problem.free) :]]
+        )
+        preserved[len(profile.free) + 1 + edges] += change
+        return preserved
+
+    def inside(self, index, age):
+        witness = self.witness(index, age)
+        if witness is None:
+            return False
+        problem = self.problem
+        value = witness[0]
+        # Leave potential improvements and near-threshold values to the
+        # optimizer. A witness can only save work during the outward scan.
+        if value < self.baseline:
+            return False
+        delta = _profile_delta(problem, value, self.baseline, "", age)
+        return delta < self.threshold * (1 - 1e-8)
+
+
+_PROFILE_XTOL = 1e-6
+_PROFILE_GRID = (
+    1 / 32,
+    1 / 16,
+    1 / 8,
+    1 / 4,
+    1 / 2,
+    3 / 4,
+    7 / 8,
+    15 / 16,
+    31 / 32,
+    1 - 1e-7,
+)
+
+
+def _scan_endpoint(center, endpoint, difference, inside):
+    """Continue outward on the original grid, returning None at a calibration."""
+    previous = center
+    for fraction in _PROFILE_GRID:
+        candidate = center + fraction * (endpoint - center)
+        if (inside is None or not inside(candidate)) and difference(candidate) > 0:
+            # In the final grid cells a tiny duration can change by a
+            # large fraction within a 1e-6 step. Resolve the crossing on
+            # the remaining duration scale, down to floating precision.
+            tolerance = _PROFILE_XTOL
+            if inside is not None and fraction >= 31 / 32:
+                tolerance = min(
+                    tolerance,
+                    max(np.spacing(endpoint), abs(endpoint - candidate) * 1e-6),
+                )
+            return brentq(difference, *sorted([previous, candidate]), xtol=tolerance)
+        previous = candidate
+    return None
+
+
+def _verified_endpoint(center, endpoint, difference, inside, evaluate, cache):
+    """Propose a narrow bracket, then check it with all requested starts.
+
+    A successful single-start fit below the threshold proves inclusion. A
+    positive score alone proves nothing. Both sides of a proposed crossing
+    must survive independent multi-start fits at the original root tolerance.
+    """
+    probes = cache.copy()
+    probe = partial(evaluate, cache=probes, pilot=True)
+    try:
+        root = _scan_endpoint(center, endpoint, probe, inside)
+    except DatingOptimizationError:
+        # The regular search retains multi-start recovery and half steps.
+        return _scan_endpoint(center, endpoint, difference, inside)
+    if root is None:
+        last = center + _PROFILE_GRID[-1] * (endpoint - center)
+        if difference(last) <= 0:
+            return None
+    else:
+        # Brent returns one of the evaluated ages. The full fits are
+        # separate from the proposals and never read the pilot scores.
+        direction = np.sign(endpoint - center)
+        if probes[root][2] > 0:
+            inner = root - direction * (0.75 * _PROFILE_XTOL)
+            outer = root
+        else:
+            inner = root
+            outer = root + direction * (0.75 * _PROFILE_XTOL)
+        if direction * (inner - center) >= 0 and direction * (endpoint - outer) > 0:
+            left = difference(inner)
+            right = difference(outer)
+            if left <= 0 <= right:
+                return inner if abs(left) <= right else outer
+    # A different optimum, a domain edge or roundoff invalidated the
+    # proposal. Rescan at full settings, keeping only fully fitted points.
+    return _scan_endpoint(center, endpoint, difference, inside)
+
+
+def _profile_initial(cache, age, group, feasible_ends, reusable):
+    nearest = min(cache, key=lambda value: abs(value - age))
+    previous, nuisance, _ = cache[nearest]
+    if reusable:
+        across = [v for v in cache if (v - age) * (nearest - age) < 0]
+        if across:
+            other = min(across, key=lambda v: abs(v - age))
+            weight = (age - nearest) / (other - nearest)
+            far, extra_rates, _ = cache[other]
+            initial = previous + weight * (far - previous)
+            nuisance = nuisance + weight * (extra_rates - nuisance)
+        else:
+            initial = previous.copy()
+    else:
+        # Convex interpolation preserves coupled age constraints.
+        extreme = feasible_ends[0 if age < nearest else 1]
+        weight = (age - nearest) / (extreme[group] - nearest)
+        initial = (1 - weight) * previous + weight * extreme
+    initial[group] = age
+    return initial, nuisance
+
+
 def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=1):
     if not 0 < level < 1:
         raise ValueError("Interval level must be between zero and one.")
@@ -146,9 +349,13 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
     feasible_ends = chronology_domain(c)
     if np.any(feasible_ends[0] > feasible_ends[1]):
         raise ValueError("Could not resolve the profile's feasible age domain.")
-    for group in problem.free:
-        # Every cached age vector is feasible. Convex interpolation with an
-        # extreme point preserves all linear chronology constraints.
+    isolated = _isolated_ages(c)
+    check = _InteriorCheck(problem, fit, baseline, threshold)
+    for index, group in enumerate(problem.free):
+        reusable = bool(isolated[group]) and (
+            check.active or (problem.likelihood is None and len(problem.free) == 1)
+        )
+        # A path owns its optimizer setup and cached feasible solutions.
         cache = {
             float(fit.ages[group]): (
                 fit.ages.copy(),
@@ -158,24 +365,29 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
         }
 
         fixed_profile = None
+        geometry = None
 
-        def evaluate(age, group=group, cache=cache, feasible_ends=feasible_ends):
-            nonlocal fixed_profile
+        def evaluate(
+            age,
+            group=group,
+            index=index,
+            cache=cache,
+            feasible_ends=feasible_ends,
+            reusable=reusable,
+            pilot=False,
+        ):
+            nonlocal fixed_profile, geometry
             if age in cache:
                 return cache[age][2]
-            nearest = min(cache, key=lambda value: abs(value - age))
-            previous, nuisance, _ = cache[nearest]
-            extreme = feasible_ends[0 if age < nearest else 1]
-            weight = (age - nearest) / (extreme[group] - nearest)
-            initial = (1 - weight) * previous + weight * extreme
-            initial[group] = age
+            initial, nuisance = _profile_initial(
+                cache, age, group, feasible_ends, reusable
+            )
             lo, hi = c.lower.copy(), c.upper.copy()
             lo[group] = hi[group] = age
             constrained = replace(c, lower=lo, upper=hi, initial=initial)
-            constrained.initial[group] = age
             if fixed_profile is not None:
-                # With no free parameters only the fixed ages change. Keep a
-                # separate problem for every trial and all feasibility checks.
+                # Only fixed ages change. All remaining free constraints,
+                # optimizer coordinates and seeded LP vertices stay the same.
                 profile = copy(fixed_profile)
                 profile.chronology = constrained
                 profile.fixed = lo
@@ -191,19 +403,34 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
                     rate_sd=problem.rate_sd,
                     **extra,
                 )
-                if profile.likelihood is None and not len(profile.free):
+                if reusable:
                     fixed_profile = profile
+                    if len(profile.free) or profile.likelihood is not None:
+                        geometry = SolverGeometry(profile)
             start = np.concatenate([initial[profile.free], nuisance])
-            phase = "profile"
+            restart = None
+            if (
+                reusable
+                and check.active
+                and profile.likelihood is not None
+                and not pilot
+                and starts > 1
+            ):
+                restart = check.restart(profile, index, age)
+            phase = "profile-proposal" if pilot else "profile"
             try:
                 x, attempts = solve_problem(
                     profile,
-                    starts=starts,
+                    starts=1 if pilot else starts,
                     maxiter=maxiter,
                     seed=seed,
                     initial_parameters=start,
+                    profile_geometry=geometry,
+                    profile_restart=restart,
                 )
-                _record_profile_attempts(fit, attempts, c.groups[group], age * c.scale)
+                _record_profile_attempts(
+                    fit, attempts, c.groups[group], age * c.scale, phase=phase
+                )
                 if getattr(profile, "marginal", False):
                     from nwkit.radte_marginal import refine_quadrature
 
@@ -235,38 +462,27 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
         def difference(age, evaluate=evaluate, cache=cache, group=group):
             return _continue_profile(evaluate, age, cache, c.groups[group], c.scale)
 
+        inside = partial(check.inside, index) if reusable and check.active else None
+        pilot_enabled = (
+            starts > 1
+            and inside is not None
+            and use_limited_memory(problem, len(fit.parameters) - 1)
+        )
+        center = float(fit.ages[group])
         for destination, extreme in zip((lower, upper), feasible_ends, strict=True):
             endpoint = float(extreme[group])
-            best_age = float(fit.ages[group])
-            if abs(endpoint - best_age) < 1e-9:
-                destination[group] = endpoint
-                boundary_limited = True
-                continue
-            previous = best_age
-            # Continue outward from the optimum. Stop as soon as the LR
-            # threshold is bracketed, without visiting a singular boundary.
-            for fraction in (
-                1 / 32,
-                1 / 16,
-                1 / 8,
-                1 / 4,
-                1 / 2,
-                3 / 4,
-                7 / 8,
-                15 / 16,
-                31 / 32,
-                1 - 1e-7,
-            ):
-                candidate = best_age + fraction * (endpoint - best_age)
-                if difference(candidate) > 0:
-                    destination[group] = brentq(
-                        difference, *sorted([previous, candidate]), xtol=1e-6
-                    )
-                    break
-                previous = candidate
+            if abs(endpoint - center) < 1e-9:
+                root = None
+            elif pilot_enabled:
+                root = _verified_endpoint(
+                    center, endpoint, difference, inside, evaluate, cache
+                )
             else:
-                destination[group] = endpoint
+                root = _scan_endpoint(center, endpoint, difference, inside)
+            if root is None:
                 boundary_limited = True
+                root = endpoint
+            destination[group] = root
     fit.interval_lower, fit.interval_upper = lower, upper
     fit.interval_status = "conditional-profile"
     if boundary_limited:
