@@ -100,6 +100,22 @@ def test_counts_legacy_tree_output(tmp_path):
     assert r.count_n.iloc[1] == pytest.approx(1.02455, rel=5e-6)
 
 
+def test_replay_rejects_changed_frequencies_or_units(tmp_path):
+    args = inputs(tmp_path)
+    model = tmp_path / "model.json"
+    main([*args, *FIXED, "--fit-only", "yes", "--model-out", str(model)])
+    data = json.loads(model.read_text())
+    replay = ["mapdnds", "--alignment", args[-1], "--model-in", str(model)]
+    data["frequencies"]["AAA"] *= 2
+    model.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="frequencies"):
+        main(replay)
+    data["normalization"] = "counts"
+    model.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Invalid or incomplete"):
+        main(replay)
+
+
 @pytest.mark.parametrize(
     "options,message",
     [

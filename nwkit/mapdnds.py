@@ -22,6 +22,7 @@ from nwkit.rooting_state import require_rooted
 from nwkit.util import read_tree, validate_unique_named_leaves
 
 _SCHEMA = "nwkit.mapdnds.v1"
+_NORMALIZATION = "neutral-omega-1-per-nucleotide"
 
 
 def _outputs(args):
@@ -74,37 +75,45 @@ def _outputs(args):
     return paths
 
 
+def _load_model(path, genetic_code):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    required = {
+        "tree",
+        "model",
+        "sites",
+        "genetic_code",
+        "kappa",
+        "omega",
+        "gamma_shape",
+        "alignment_sha256",
+        "input_codons",
+        "used_codons",
+        "fit",
+        "frequencies",
+    }
+    if (
+        not isinstance(data, dict)
+        or data.get("schema") != _SCHEMA
+        or data.get("normalization") != _NORMALIZATION
+        or not required.issubset(data)
+        or not isinstance(data["fit"], dict)
+        or not isinstance(data["frequencies"], dict)
+    ):
+        raise ValueError("Invalid or incomplete mapdnds model.")
+    if genetic_code is not None and genetic_code != data["genetic_code"]:
+        raise ValueError("Saved genetic code differs from --genetic-code.")
+    if (
+        not isinstance(data["tree"], str)
+        or not data["tree"].startswith("(")
+        or not data["tree"].endswith(";")
+    ):
+        raise ValueError("Expected an embedded Newick tree in the saved model.")
+    return Tree(data["tree"], parser=1), data
+
+
 def _settings(args):
     if args.model_in:
-        data = json.loads(Path(args.model_in).read_text(encoding="utf-8"))
-        required = {
-            "tree",
-            "model",
-            "sites",
-            "genetic_code",
-            "kappa",
-            "omega",
-            "gamma_shape",
-            "alignment_sha256",
-            "input_codons",
-            "used_codons",
-            "fit",
-        }
-        if (
-            not isinstance(data, dict)
-            or data.get("schema") != _SCHEMA
-            or not required.issubset(data)
-        ):
-            raise ValueError("Invalid or incomplete mapdnds model.")
-        if args.genetic_code is not None and args.genetic_code != data["genetic_code"]:
-            raise ValueError("Saved genetic code differs from --genetic-code.")
-        if (
-            not isinstance(data["tree"], str)
-            or not data["tree"].startswith("(")
-            or not data["tree"].endswith(";")
-        ):
-            raise ValueError("Expected an embedded Newick tree in the saved model.")
-        tree = Tree(data["tree"], parser=1)
+        tree, data = _load_model(args.model_in, args.genetic_code)
     else:
         tree = read_tree(
             args.infile, args.format, args.quoted_node_names, rooted=args.input_rooted
@@ -190,6 +199,13 @@ def _prepare(args):
             used,
         ):
             raise ValueError("Alignment differs from the saved mapdnds fit.")
+        frequencies = data["frequencies"]
+        if set(frequencies) != set(model.states) or any(
+            type(frequencies[c]) not in (float, int)
+            or not math.isclose(frequencies[c], p, rel_tol=1e-12)
+            for c, p in zip(model.states, model.pi, strict=True)
+        ):
+            raise ValueError("Codon frequencies differ from the saved mapdnds fit.")
         return model, lengths, data
     if args.fixed_branches:
         fit = {"status": "fixed"}
@@ -214,7 +230,7 @@ def _prepare(args):
         input_codons=total,
         used_codons=used,
         alignment_sha256=digest,
-        normalization="neutral-omega-1-per-nucleotide",
+        normalization=_NORMALIZATION,
         frequencies=dict(zip(model.states, model.pi, strict=True)),
     )
     return model, lengths, data
