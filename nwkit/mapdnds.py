@@ -19,7 +19,13 @@ from nwkit.mapdnds_mapping import map_branches
 from nwkit.output_transaction import output_transaction, validate_output_targets
 from nwkit.radte_sequence_fit import fit_sequence_model
 from nwkit.rooting_state import require_rooted
-from nwkit.util import read_tree, validate_unique_named_leaves
+from nwkit.species_parser import parse_species_labels
+from nwkit.util import (
+    read_tree,
+    read_tsv_frame,
+    remove_singleton,
+    validate_unique_named_leaves,
+)
 
 _SCHEMA = "nwkit.mapdnds.v1"
 _NORMALIZATION = "neutral-omega-1-per-nucleotide"
@@ -45,34 +51,77 @@ def _outputs(args):
         or args.model
         or args.sites
         or args.fixed_branches
+        or args.genetic_code_tsv
+        or args.remove_singleton
         or any(x is not None for x in (args.kappa, args.omega, args.gamma_shape))
         or args.input_rooted != "auto"
     ):
         raise ValueError(
             "--model-in supplies the tree and fitted parameters. Omit tree and fit options."
         )
+    if args.species_map_tsv and not args.genetic_code_tsv:
+        raise ValueError("--species-map-tsv requires --genetic-code-tsv.")
     paths = {}
-    for role in (
-        "outfile",
-        "dn_tree_out",
-        "ds_tree_out",
-        "model_out",
-        "model_in",
-        "alignment",
-    ):
+    inputs = [("--infile", args.infile)]
+    input_roles = ("alignment", "model_in", "genetic_code_tsv", "species_map_tsv")
+    for role in (*input_roles, "outfile", "dn_tree_out", "ds_tree_out", "model_out"):
         path = getattr(args, role)
-        if path == "" or (path == "-" and role != "outfile"):
-            raise ValueError(f"--{role.replace('_', '-')} requires a file path.")
-        if path not in (None, "-") and role not in ("model_in", "alignment"):
+        if path is None or (role == "outfile" and path == "-"):
+            continue
+        option = "--" + role.replace("_", "-")
+        if path in ("", "-"):
+            raise ValueError(f"{option} requires a file path.")
+        if role in input_roles:
+            inputs.append((option, path))
+        else:
             paths[role] = path
-    inputs = [
-        ("--infile", args.infile),
-        ("--alignment", args.alignment),
-        ("--model-in", args.model_in),
-    ]
     validate_outputs_do_not_replace_inputs(inputs, list(paths.items()))
     validate_output_targets(paths.values())
     return paths
+
+
+def _species_codes(path):
+    with open(path, encoding="utf-8-sig") as handle:
+        text = "".join(line for line in handle if not line.lstrip().startswith("#"))
+    table = read_tsv_frame(text, dtype=str, option_name="--genetic-code-tsv")
+    if not {"species", "genetic_code"}.issubset(table.columns):
+        raise ValueError(
+            "--genetic-code-tsv requires species and genetic_code columns."
+        )
+    codes = {}
+    for label, value in zip(table.species, table.genetic_code, strict=True):
+        name = label.strip().replace(" ", "_")
+        if not name or not value.strip().isdecimal() or int(value) <= 0:
+            raise ValueError(
+                f"Invalid species or genetic_code entry: {label!r}, {value!r}."
+            )
+        if name in codes:
+            raise ValueError(f"Duplicate species in --genetic-code-tsv: {name}")
+        codes[name] = int(value)
+    return codes
+
+
+def _family_code(tree, args):
+    default = 1 if args.genetic_code is None else args.genetic_code
+    if not args.genetic_code_tsv:
+        return default
+    codes = _species_codes(args.genetic_code_tsv)
+    labels = parse_species_labels(
+        tree.leaf_names(),
+        species_parser=args.species_parser,
+        species_regex=args.species_regex,
+        species_map_tsv=args.species_map_tsv,
+    )
+    if any(not label.species_label for label in labels):
+        raise ValueError(
+            "mapdnds could not resolve all species for genetic-code selection."
+        )
+    used = {codes.get(label.species_label, default) for label in labels}
+    if len(used) != 1:
+        raise ValueError(
+            f"mapdnds requires one genetic code per family. Found {sorted(used)}."
+        )
+    return used.pop()
 
 
 def _load_model(path, genetic_code):
@@ -123,7 +172,7 @@ def _settings(args):
             schema=_SCHEMA,
             model=args.model or MODELS[0],
             sites=args.sites or "all",
-            genetic_code=1 if args.genetic_code is None else args.genetic_code,
+            genetic_code=_family_code(tree, args),
             kappa=args.kappa if args.kappa is not None else 2.0,
             omega=args.omega if args.omega is not None else 0.5,
             gamma_shape=args.gamma_shape if args.gamma_shape is not None else 1.0,
@@ -148,15 +197,17 @@ def _settings(args):
             "--fixed-branches requires --kappa, --omega and, for +G4, --gamma-shape."
         )
     validate_unique_named_leaves(tree, "mapdnds")
-    if tree.is_leaf or any(
-        len(node.children) != 2 for node in tree.traverse() if not node.is_leaf
-    ):
-        raise ValueError("mapdnds needs a strictly bifurcating tree.")
     if any(
         node.dist is None or not math.isfinite(node.dist) or node.dist < 0
         for node in tree.descendants()
     ):
         raise ValueError("Every non-root branch must have a finite nonnegative length.")
+    if args.remove_singleton:
+        tree = remove_singleton(tree)
+    if tree.is_leaf or any(
+        len(node.children) != 2 for node in tree.traverse() if not node.is_leaf
+    ):
+        raise ValueError("mapdnds needs a strictly bifurcating tree.")
     return tree, data
 
 

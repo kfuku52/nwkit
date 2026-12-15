@@ -1,3 +1,4 @@
+import gzip
 import json
 from pathlib import Path
 
@@ -184,3 +185,105 @@ def test_complete_stop_column(tmp_path):
         main([*args, *FIXED])
     main([*args, *FIXED, "--sites", "complete", "--model-out", str(tmp_path / "fit")])
     assert json.loads((tmp_path / "fit").read_text())["used_codons"] == 60
+
+
+def test_direct_compressed_annotated_tree_and_replay(tmp_path):
+    args = inputs(tmp_path)
+    alignment = Path(args[-1])
+    packed = alignment.with_suffix(".fa.gz")
+    packed.write_bytes(gzip.compress(alignment.read_bytes()))
+    args[-1] = str(packed)
+    path = Path(args[2])
+    path.write_text(
+        "[&R](((a:0.09,b:0.12)AB:0.03[&&NHX:D=N])X:0.01,(c:0.06,d:0.14)CD:0.05)Root;"
+    )
+    with pytest.raises(ValueError, match="bifurcating"):
+        main([*args, *FIXED])
+    saved, result = tmp_path / "fit", tmp_path / "map"
+    main(
+        [
+            *args,
+            *FIXED,
+            "--remove-singleton",
+            "yes",
+            "--model-out",
+            str(saved),
+            "-o",
+            str(result),
+        ]
+    )
+    branches = pd.read_table(result).set_index("node_name")
+    assert set(branches.index) == set("abcd") | {"AB", "CD"}
+    assert branches.loc["AB", "branch_length"] == pytest.approx(0.04)
+    replay = ["mapdnds", "--model-in", str(saved), "--alignment", str(alignment)]
+    check = tmp_path / "check"
+    main([*replay, "-o", str(check)])
+    assert check.read_bytes() == result.read_bytes()
+    for options in [["--genetic-code-tsv", "unused"], ["--remove-singleton", "yes"]]:
+        with pytest.raises(ValueError, match="supplies"):
+            main([*replay, *options])
+    path.write_text("(((a:0.09,b:0.12):0.05):-0.01,(c:0.06,d:0.14):0.05);")
+    with pytest.raises(ValueError, match="nonnegative"):
+        main([*args, *FIXED, "--remove-singleton", "yes"])
+    path.write_text("((a:0.09,b:0.12)98:0.04,(c:0.06,d:0.14)97:0.05);")
+    main([*args, *FIXED, "-o", str(check)])
+    pd.testing.assert_frame_equal(
+        pd.read_table(check).drop(columns="node_name"),
+        pd.read_table(result).drop(columns="node_name"),
+    )
+
+
+def test_resolve_species_codes(tmp_path):
+    codes = tmp_path / "codes.tsv"
+    codes.write_text(
+        "\ufeff# optional overrides\nspecies\tgenetic_code\tsource\nGenus one\t11\ttest\nOther\t2\ttest\n"
+    )
+    labels = tmp_path / "labels.tsv"
+    labels.write_text(
+        "leaf_name\tspecies_label\n" + "".join(f"{n}\tGenus_one\n" for n in "abcd")
+    )
+    saved, audit = tmp_path / "fit", tmp_path / "audit"
+    args = [
+        *inputs(tmp_path),
+        *FIXED,
+        "--fit-only",
+        "yes",
+        "--model-out",
+        str(saved),
+        "--genetic-code-tsv",
+        str(codes),
+    ]
+    with pytest.raises(ValueError, match="resolve all species"):
+        main(args)
+    mapped = [*args, "--species-map-tsv", str(labels)]
+    main([*mapped, "--audit", str(audit)])
+    assert json.loads(saved.read_text())["genetic_code"] == 11
+    assert {"genetic_code_tsv", "species_map_tsv"} <= {
+        row["argument"] for row in json.loads(audit.read_text())["inputs"]
+    }
+    for path in (codes, labels):
+        with pytest.raises(ValueError, match="overwrite"):
+            main([*mapped, "--model-out", str(path)])
+    labels.write_text(labels.read_text().replace("a\tGenus_one", "a\tOther_name"))
+    with pytest.raises(ValueError, match="one genetic code"):
+        main(mapped)
+    main([*mapped, "--genetic-code", "11"])
+    assert json.loads(saved.read_text())["genetic_code"] == 11
+    main([*args, "--species-regex", "^([a-d])$"])
+    assert json.loads(saved.read_text())["genetic_code"] == 1
+
+
+@pytest.mark.parametrize(
+    "data,reason",
+    [
+        ("species\tcode\na\t1", "requires species"),
+        ("species\tgenetic_code\na b\t1\na_b\t1", "Duplicate species"),
+        ("species\tgenetic_code\na\tnone", "Invalid species"),
+        ("species\tgenetic_code\n\t1", "Invalid species"),
+    ],
+)
+def test_invalid_species_codes(tmp_path, data, reason):
+    codes = tmp_path / "codes.tsv"
+    codes.write_text(data)
+    with pytest.raises(ValueError, match=reason):
+        main([*inputs(tmp_path), *FIXED, "--genetic-code-tsv", str(codes)])

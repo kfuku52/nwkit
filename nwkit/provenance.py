@@ -139,6 +139,7 @@ INPUT_PATH_ARGUMENTS = frozenset(
         "species_node_intervals_tsv",
         "species_tree_ensemble",
         "alignment",
+        "genetic_code_tsv",
         "likelihood_summary",
         "latent_regime_config",
         "gene_tree_ensemble",

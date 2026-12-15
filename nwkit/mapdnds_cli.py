@@ -5,17 +5,19 @@ from nwkit.radte_cli import sequence_threads
 MODELS = ("GY+F3X4+G4", "GY+F3X4", "YN98+F+G4", "YN98+F")
 
 
-def register_mapdnds(subparsers, tree_input, table_output, boolean, finite_float):
+def register_mapdnds(
+    subparsers, tree_input, table_output, species, boolean, finite_float
+):
     parser = subparsers.add_parser(
         "mapdnds",
-        parents=[tree_input, table_output],
+        parents=[tree_input, table_output, species],
         help="Map expected synonymous and nonsynonymous substitutions and normalized branch dN/dS.",
     )
     parser.add_argument(
         "--alignment",
         required=True,
         metavar="FASTA",
-        help="In-frame CDS alignment matching the rooted tree.",
+        help="In-frame CDS FASTA matching the rooted tree (plain or .gz).",
     )
     parser.add_argument(
         "-m",
@@ -34,6 +36,20 @@ def register_mapdnds(subparsers, tree_input, table_output, boolean, finite_float
         "--genetic_code",
         type=int,
         help="NCBI translation table (default 1).",
+    )
+    parser.add_argument(
+        "--genetic-code-tsv",
+        "--genetic_code_tsv",
+        metavar="PATH",
+        help="TSV with species and genetic_code overrides. All tips must use one code.",
+    )
+    parser.add_argument(
+        "--remove-singleton",
+        "--remove_singleton",
+        type=boolean,
+        default=False,
+        metavar="yes|no",
+        help="Collapse single-child nodes before fitting, preserving path lengths (default no).",
     )
     for name, description in [
         ("kappa", "transition/transversion multiplier"),

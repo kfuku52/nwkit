@@ -41,8 +41,14 @@ confidence interval or nonstationary model is fitted.
   substitutions per codon when fixed. A reversible model identifies the
   total length across the root. The fit preserves the starting proportion
   on its two sides. Free lengths starting at zero are initialized to 0.0001.
+  Newick/NHX trees may have internal names, support or reconciliation
+  annotations. There is no need to strip them. Use `--remove-singleton yes`
+  to collapse single-child nodes before fitting. Lengths along a collapsed
+  path are added. Branch IDs refer to the resulting tree. Multifurcations
+  still fail validation.
 - Provide an aligned, in-frame nucleotide FASTA with exactly the tip IDs.
-  Partial codon gaps are errors. The default `--sites all` integrates IUPAC
+  Plain FASTA and gzip files ending in `.gz` are supported for fitting and
+  replay. Partial codon gaps are errors. The default `--sites all` integrates IUPAC
   ambiguity over compatible sense codons, treats `---` as missing, removes
   wholly missing columns and rejects codons encoding only stops.
   `--sites complete` drops columns with stops or observations that do not
@@ -62,6 +68,19 @@ confidence interval or nonstationary model is fitted.
   Inspect `fit` in the model JSON for convergence and boundary diagnostics.
   Supply `--kappa`, `--omega` or `--gamma-shape` to fix individual values.
   `--fixed-branches yes` requires all applicable values.
+
+### Per-species genetic codes
+
+Pass `--genetic-code-tsv codes.tsv` when the dataset has per-species
+overrides. This UTF-8 table requires `species` and `genetic_code` columns.
+Names use underscores in place of spaces. Blank lines, lines starting
+with `#` and extra columns are ignored. Duplicate species are errors.
+
+NWKIT resolves the tips with `--species-parser`, `--species-regex` and
+optionally `--species-map-tsv`. Species absent from the table use
+`--genetic-code` (default 1). Unresolved tip labels and multiple codes on
+the same tree are errors. Only the resolved code and fitted tree are
+needed for replay. Omit the overrides and singleton option with `--model-in`.
 
 ## CPU usage
 

@@ -6,6 +6,7 @@ the sequence likelihood. Site patterns and weighted site-rate categories
 are integrated exactly (conditional on the chosen substitution parameters).
 """
 
+import gzip
 from dataclasses import dataclass
 from functools import cached_property
 from importlib.resources import files
@@ -57,7 +58,8 @@ AA_CODES = {
 
 
 def read_alignment_sequences(path, names):
-    with open(path, encoding="utf-8") as handle:
+    opener = gzip.open if str(path).lower().endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8") as handle:
         seqs = {}
         for record in iter_fasta(handle):
             if record.name in seqs:

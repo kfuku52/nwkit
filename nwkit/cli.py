@@ -6178,7 +6178,9 @@ register_ksrate(subparsers, p_tree_input, p_table_output)
 
 from nwkit.mapdnds_cli import register_mapdnds  # noqa: E402
 
-register_mapdnds(subparsers, p_tree_input, p_table_output, strtobool, finite_float)
+register_mapdnds(
+    subparsers, p_tree_input, p_table_output, p_species, strtobool, finite_float
+)
 from nwkit.wgd_tree_cli import register_wgd_tree  # noqa: E402
 
 register_wgd_tree(subparsers, p_tree_input, p_table_output, p_species)
