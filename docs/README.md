@@ -9,6 +9,7 @@ User-facing command, data-format, model, and mathematical documentation lives
 in [`guides/`](guides/):
 
 - [Partial constraints and inferred-tree verification](guides/PARTIAL_CONSTRAINTS.md)
+- [Plain tool trees and ASTRAL labels](guides/TOOL_TREES.md)
 - [All optimal reconciliation roots and loss exports](guides/RECONCILIATION_EXPORTS.md)
 - [ASR and ancestral-trait models](guides/ASR.md)
 - [BioNJ and neighbor joining](guides/NJ.md)
