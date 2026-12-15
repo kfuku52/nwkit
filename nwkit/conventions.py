@@ -83,6 +83,8 @@ STDIN_INPUT_DESTS = (
 
 def uses_primary_infile(args: Any) -> bool:
     command = getattr(args, "command", None)
+    if command == "mapdnds":
+        return not getattr(args, "model_in", None)
     if command == "draw":
         return not any(
             getattr(args, name, None)

@@ -49,7 +49,7 @@ def test_uniformization_matches_frechet():
     assert results[1, 0, 1, 0] == pytest.approx(0.75e-24, abs=1e-34)
 
 
-def test_mapnh_counts_and_neutral_rewards(tmp_path):
+def test_mapnh_counts_and_neutral_rewards(tmp_path, monkeypatch):
     # GeneGalleon MapNH 1.1.1, YN98(initFreqs=observed), DnDs PerBranch.
     # Two runs, without and with nullModelParams=YN98.omega*=1.
     # Edge order ab, cd, a, b, c, d. Output precision is six significant digits.
@@ -61,6 +61,8 @@ def test_mapnh_counts_and_neutral_rewards(tmp_path):
     )
     baseline = {}
     for repeat, threads in [(1, 1), (2, 4)]:
+        if repeat == 2:
+            monkeypatch.setattr("nwkit.mapdnds_mapping._TRANSITION_CACHE_BYTES", 0)
         tree, alignment = reference_inputs(tmp_path, repeat)
         model, total = prepare_likelihood(
             tree,

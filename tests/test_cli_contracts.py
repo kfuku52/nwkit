@@ -13,6 +13,18 @@ pytestmark = pytest.mark.integration
 CASES = {
     "gene-tree-search": ["--species-tree", "{tree}", "--species-parser", "taxonomic"],
     "mul-reconcile": ["--species-tree", "{tree}", "--species-parser", "taxonomic"],
+    "mapdnds": [
+        "--alignment",
+        "{alignment}",
+        "--fixed-branches",
+        "yes",
+        "--kappa",
+        "2",
+        "--omega",
+        "0.3",
+        "--gamma-shape",
+        "1",
+    ],
     "ksrate": ["--ks-tsv", "{ks}", "--bootstrap", "9"],
     "wgd-tree": [
         "--species-tree",
@@ -171,6 +183,7 @@ CASES = {
 TABLE_COLUMNS = {
     "gene-tree-search": "candidate_id",
     "mul-reconcile": "score",
+    "mapdnds": "omega",
     "ksrate": "corrected_ks",
     "wgd-detection": "detection_probability",
     "wgd-count": "count_support",
@@ -257,7 +270,11 @@ def test_command_parser_reaches_its_real_handler(
             }
         )
     )
+    alignment = tmp_path / "alignment.fa"
+    if command == "mapdnds":
+        alignment.write_text("".join(f">{name}\nAAAGCTACC\n" for name in names))
     paths = {
+        "alignment": alignment,
         "tree": tree,
         "counts": counts,
         "fit_counts": tmp_path / "fit.tsv",

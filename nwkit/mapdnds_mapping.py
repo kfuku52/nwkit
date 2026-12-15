@@ -8,6 +8,8 @@ of dP/dt gives expectations, with no endpoint reconstruction or sampling.
 import numpy as np
 from scipy.special import logsumexp
 
+from nwkit.radte_pruning import _TRANSITION_CACHE_BYTES
+
 
 def event_matrices(profile, q):
     source, target, _, nonsynonymous = profile.edges
@@ -34,7 +36,7 @@ class Integrals:
             current[:] = prev @ jump
             current[1:] += prev[0] @ directions / self.scale
 
-    def evaluate(self, times):
+    def evaluate(self, times, *, transitions_only=False):
         z = times * self.scale
         if not np.isfinite(z).all() or np.any(z > 2**40):
             raise ValueError("Branch time exceeds the stable mapping range.")
@@ -44,8 +46,9 @@ class Integrals:
         weights[:, 0] = np.exp(-small)
         for k in range(1, len(self.terms)):
             weights[:, k] = weights[:, k - 1] * small / k
-        result = (weights @ self.terms.reshape(len(self.terms), -1)).reshape(
-            len(z), *self.terms.shape[1:]
+        terms = self.terms[:, :1] if transitions_only else self.terms
+        result = (weights @ terms.reshape(len(terms), -1)).reshape(
+            len(z), *terms.shape[1:]
         )
         for level in range(steps.max()):
             ix = steps > level
@@ -56,13 +59,15 @@ class Integrals:
             result[ix] = chunk
         return result
 
-    def tables(self, times):
+    def tables(self, times, *, transitions_only=False):
         # The native projection kernel consumes transposed transition tables.
         _, num, n, _ = self.terms.shape
-        tables = np.empty((num, len(times), n, n))
+        tables = np.empty((1 if transitions_only else num, len(times), n, n))
         for start in range(0, len(times), 64):
             block = slice(start, start + 64)
-            tables[:, block] = self.evaluate(times[block]).transpose(1, 0, 3, 2)
+            tables[:, block] = self.evaluate(
+                times[block], transitions_only=transitions_only
+            ).transpose(1, 0, 3, 2)
         return tables
 
 
@@ -88,12 +93,13 @@ def map_branches(model, lengths):
     workers, blocks = model.workers, model.blocks
     # Keep category tables only when the complete set fits the cache.
     retain = (
-        5 * len(unique) * len(model.pi) ** 2 * 8 * len(model.rates) <= 128 * 1024**2
+        5 * len(unique) * len(model.pi) ** 2 * 8 * len(model.rates)
+        <= _TRANSITION_CACHE_BYTES
     )
     cache: dict[int, np.ndarray] = {}
 
     def forward(i):
-        tables = kernel.tables(unique * model.rates[i])
+        tables = kernel.tables(unique * model.rates[i], transitions_only=not retain)
         if retain:
             cache[i] = tables
         for columns, block in blocks:

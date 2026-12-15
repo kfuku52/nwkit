@@ -62,6 +62,8 @@ OUTPUT_ARGUMENTS = frozenset(
         "panel_out",
         "sets_out",
         "tree_out",
+        "dn_tree_out",
+        "ds_tree_out",
         "model_out",
         "fit_out",
         "latent_history_out",
