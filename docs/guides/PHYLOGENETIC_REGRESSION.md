@@ -1163,3 +1163,26 @@ Use [`nwkit regress-select`](REGRESSION_SELECTION.md) for lasso/elastic-net
 selection with nested phylogenetic-group CV. Gaussian, binary, Poisson and
 negative-binomial responses are supported. Its outputs contain predictions
 and selection frequencies, not post-selection coefficient P-values.
+
+### Shared-cohort binary scans in Python
+
+For dense rooted Brownian trees, `nwkit.binary_scan.BinaryScan(tree, names,
+response, covariates=None)` fits one unpenalized 0/1 logit model per supplied
+predictor. Align all arrays to the same complete tip names. Covariates are
+a two-dimensional matrix without the automatic intercept. Construct a new
+scan for every trait, tip mask, or adjustment set.
+
+- `scan.test(x, method="wald")` fits one slope. The `likelihood-ratio` and
+  `null-bootstrap` methods reuse the intercept/covariate fit. They test the
+  slope only and supply no Wald interval. Both include that constrained
+  optimum among the starts for the free fit.
+- `scan.scores(X)` returns the slope scores and nuisance-adjusted observed
+  information at the null. `scan.test(x, method="score")` reports the
+  asymptotic squared-score test. Unusable curvature yields missing inference.
+- `scan.bootstrap_scores(X, replicates=999, seed=1)` returns signed scores
+  and two-sided Monte Carlo P-values. Each simulated response from the fitted
+  null is shared across columns. It refits the null once per draw and compares
+  absolute scores, without dividing by possibly indefinite information.
+  The minimum P-value is one over the number of draws plus one. A failed draw
+  stops calibration. Score tests do not estimate slopes. Check error rates
+  under realistic trait, variance and missingness settings before selection.

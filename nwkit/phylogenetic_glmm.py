@@ -405,7 +405,7 @@ def _powell_fallback_candidates(objective, starts, bounds, maxiter):
 
 def _optimizer_options(maxiter, gradient):
     if gradient is not None:
-        return {"maxiter": maxiter, "ftol": 1e-14, "gtol": 1e-8}
+        return {"maxiter": maxiter, "ftol": 1e-14, "gtol": 1e-8, "maxls": 50}
     return {"maxiter": maxiter, "ftol": 1e-10, "gtol": 1e-6}
 
 
@@ -433,6 +433,7 @@ def _robust_minimize(
     maxiter: int = 700,
     force_multistart: bool = False,
     gradient=None,
+    nested_start=None,
 ):
     """Minimize a Laplace objective and never return a failed optimization."""
     candidates = []
@@ -458,9 +459,12 @@ def _robust_minimize(
         ):
             candidates.append(first)
         if force_multistart:
+            starts = _bounded_perturbed_starts(initial, first, bounds)[2:]
+            if nested_start is not None:
+                starts.append(nested_start)
             multistart_results, multistart_candidates = _lbfgs_multistart_candidates(
                 objective,
-                _bounded_perturbed_starts(initial, first, bounds)[2:],
+                starts,
                 bounds,
                 maxiter,
                 gradient,
@@ -3559,6 +3563,7 @@ def _fit_dense_binary(
     inference,
     confidence_level,
     coefficient_prior_sd,
+    nested_start=None,
 ):
     # The same point is typically requested for both the value and Jacobian.
     @lru_cache(maxsize=1)
@@ -3579,6 +3584,7 @@ def _fit_dense_binary(
         label="Binomial phylogenetic GLMM",
         force_multistart=True,
         gradient=gradient,
+        nested_start=nested_start,
     )
     state = evaluate(tuple(result.x))
     coefficients = result.x[:-1, None]
