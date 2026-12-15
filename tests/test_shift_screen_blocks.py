@@ -72,3 +72,52 @@ def test_rounded_times_keep_nested_branch_durations_across_blocks(alpha, monkeyp
     monkeypatch.setattr(screen, "_DURATION_BLOCK_ENTRIES", 8)
     actual = screen._effect_design(tree, design, alpha, iter(branches))
     np.testing.assert_array_equal(actual, expected)
+
+
+def test_stream_screen_matches_dense_with_missing_observations(monkeypatch):
+    data = data_fixture()
+    fit = fit_native_layout(
+        data,
+        ShiftLayout.build(data.tree),
+        alpha_height=[0.7, 1.3],
+        process_variance=[1, 2],
+    )
+    matrices, responses, branches = screen._whitened_matrices(data, fit, 1024**2)
+    expected = np.linalg.norm(
+        np.column_stack([x.T @ y for x, y in zip(matrices, responses, strict=True)]),
+        axis=1,
+    )
+    monkeypatch.setattr(screen, "_SCREEN_BLOCK_COLUMNS", 3)
+    actual, ys, correlation, indices = screen._stream_candidates(
+        data, fit, branches, 7, 1024**2
+    )
+    np.testing.assert_allclose(correlation, expected, rtol=1e-12, atol=1e-12)
+    for x, selected in zip(matrices, actual, strict=True):
+        np.testing.assert_allclose(x[:, indices], selected, rtol=1e-12, atol=1e-12)
+    for y, other in zip(responses, ys, strict=True):
+        np.testing.assert_allclose(y, other, rtol=1e-12, atol=1e-12)
+    with pytest.raises(ValueError, match="search-memory-mb"):
+        screen._stream_candidates(data, fit, branches, 7, 1)
+
+
+def test_large_screen_does_not_allocate_all_columns(monkeypatch):
+    from nwkit.shift_native_model import ShiftData
+
+    names = [f"L{i}" for i in range(128)]
+    while len(names) > 1:
+        names = [f"({a}:1,{b}:1)" for a, b in zip(names[::2], names[1::2], strict=True)]
+    tree = read_tree(names[0] + ";", "auto", True, quiet=True)
+    data = ShiftData.build(tree, np.random.default_rng(1).normal(size=(128, 1)), ["x"])
+    fit = fit_native_layout(
+        data, ShiftLayout.build(data.tree), alpha_height=0.7, process_variance=1.0
+    )
+    expected, _ = screen.group_lasso_screen(data, fit, pool_size=12)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("allocated the full design")
+
+    monkeypatch.setattr(screen, "_whitened_matrices", forbidden)
+    pool, _ = screen.group_lasso_screen(
+        data, fit, pool_size=12, memory_limit=160 * 1024
+    )
+    assert pool == expected

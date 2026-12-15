@@ -148,7 +148,12 @@ Finite iteration limits and cap truncation are recorded in JSON. Pool and beam
 budgets apply only to `lasso`; the memory limit also guards the all-branch path.
 
 The `lasso` strategy whitens under a fitted null covariance and uses a group-lasso
-path to propose locations. Cached covariance profiles rank additions, then
+path to propose locations. On large trees, independent-trait screening scores
+all branches in memory-bounded blocks and rebuilds just the top
+`max(64, 4 × candidate_pool)` columns (or all branches if fewer) for the
+same penalized path. The screening memory budget covers the working matrices,
+not whole-process RSS. Joint covariance and the separate `native-path` search
+retain their own full-design limits. Cached covariance profiles rank additions, then
 unpenalized likelihoods refit retained models. Beam search includes shared and
 distinct regimes and a drop/move/merge/split refinement pass. Defaults are
 `--candidate-pool 128 --refit-budget 256 --screening-budget 100000 --beam-width 2
