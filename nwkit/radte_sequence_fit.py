@@ -68,6 +68,18 @@ def _initial_parameters(model, likelihood):
     return point
 
 
+def _codon_coordinates(likelihood, bounds):
+    from nwkit.mapdnds_pruning import use_tiles
+
+    if not use_tiles(likelihood):
+        return 1.0, bounds
+    # In sqrt(length) coordinates the Poisson information per site is
+    # four. Without scaling, the initial L-BFGS-B step can hit all shared
+    # bounds and return to the start with spurious convergence.
+    scale = 2.0 * np.sqrt(likelihood.counts.sum())
+    return scale, [(lo * scale, hi * scale) for lo, hi in bounds]
+
+
 def fit_sequence_model(
     likelihood,
     lengths,
@@ -177,18 +189,10 @@ def fit_sequence_model(
 
     coordinate_scale = 1.0
     if use_codon_scores:
-        from nwkit.mapdnds_pruning import fit_scores, use_tiles
+        from nwkit.mapdnds_pruning import fit_scores
 
         shared_names = [s[0] for s in settings]
-        if use_tiles(likelihood):
-            # In sqrt(length) coordinates the Poisson information per
-            # site is four. Without scaling, the initial L-BFGS-B step
-            # can hit all shared bounds and return to the starting point
-            # with a spurious relative-reduction convergence message.
-            coordinate_scale = 2.0 * np.sqrt(likelihood.counts.sum())
-            bounds = [
-                (lo * coordinate_scale, hi * coordinate_scale) for lo, hi in bounds
-            ]
+        coordinate_scale, bounds = _codon_coordinates(likelihood, bounds)
 
     def objective(x):
         if coordinate_scale != 1.0:
