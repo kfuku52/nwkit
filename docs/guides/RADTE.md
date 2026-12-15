@@ -201,7 +201,12 @@ are available, workers share the transition tables for each category and
 split the matrix calculations and independent subtrees. Workers take the
 next batch of subtrees as they finish, so a single-rate model can also use
 multiple cores. Threads and work buffers are reused across optimizer
-iterations. The site blocks and order of gradient accumulation stay fixed.
+iterations. For DNA, RADTE can combine more sites in a block when their
+subtree patterns compress well. It uses a dedicated four-state transition
+calculation and reconstructs normalized partials from the child messages
+during differentiation. The block layout and gradient summation order are
+independent of the thread count. Changing the layout between software
+versions can produce small floating-point differences.
 
 - `auto` estimates work from tree size, distinct patterns, states and positive
   categories. It uses up to eight available CPUs, and one thread inside each
@@ -442,10 +447,16 @@ For large trees, budget time by the number of free age groups. For example,
 a 10,000-tip tree with 5,000 independently dated duplications needs 5,000
 profile searches. Each search still fits the rest of the tree. The number
 of distinct site patterns, optimizer starts and iterations all affect the
-cost. With `--sequence-threads 8`, a large native `GTR+R4` fit can run two
-searches at once with four threads each. This applies to the limited-memory
-solver when all free ages have only fixed neighbors. Coupled ages still
-benefit from parallel likelihood evaluations within each search.
+cost. With the limited-memory solver, a native sequence fit can search
+several groups at once when all free ages have only fixed neighbors.
+Coupled ages still benefit from parallel likelihood evaluations within
+each search.
+
+RADTE allocates threads to keep rate categories and optimizers busy. For
+example, a large `GTR+R4` fit with `--sequence-threads 8` can run four
+searches with two threads each. Each pair processes the four categories in
+two passes. With less memory or fewer free groups, RADTE can instead run
+two searches with four threads each.
 
 Concurrent searches share the tree and site patterns. Each search needs its
 own optimization state and likelihood buffers. RADTE targets 512 MiB for

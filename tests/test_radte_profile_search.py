@@ -240,3 +240,42 @@ def test_parallel_profile_failure_keeps_only_ordered_diagnostics(tmp_path, monke
     assert fit.attempts == [*original, {"index": 0}]
     assert fit.diagnostics[-1:] == ["group-0"]
     assert fit.interval_lower is fit.interval_upper is None
+
+
+@pytest.mark.parametrize(
+    ("threads", "teams"), [(1, 1), (4, 2), (6, 3), (8, 4), (12, 6)]
+)
+def test_profile_teams_balance_categories_and_optimizers(monkeypatch, threads, teams):
+    from types import SimpleNamespace
+
+    from nwkit import radte_pruning
+
+    monkeypatch.setattr(radte_pruning, "_available_cpus", lambda: 12)
+    monkeypatch.setattr(uncertainty, "use_limited_memory", lambda *_: True)
+    c = paired_chronology()
+    model = SequenceLikelihood(
+        c,
+        None,
+        model="jc69",
+        matrix=np.ones((4, 10), dtype=np.uint64),
+        gamma_categories=4,
+        sequence_threads=threads,
+    )
+    problem = DatingProblem(c, likelihood=model, rate_sd=0.3)
+    # Schedule a larger set of independent targets on this small workspace.
+    problem.free = np.arange(8)
+    fit = SimpleNamespace(parameters=np.zeros(258))
+    isolated = np.ones(8, dtype=bool)
+    assert uncertainty._profile_teams(problem, fit, isolated) == teams
+    if threads == 12:
+        # With room for only four simultaneous searches, three teams of
+        # four avoid the second pass needed by four teams of three.
+        block = model.blocks[0][1]
+        work = radte_pruning.workspace_bytes(
+            4, block.classes, block.live_rows, derivatives=True
+        )
+        cost = 4 * (2 * len(model.edges) * 16 * 8 + work)
+        monkeypatch.setattr(uncertainty, "_PROFILE_WORKSPACE_BYTES", 4 * cost)
+        assert uncertainty._profile_teams(problem, fit, isolated) == 3
+    monkeypatch.setattr(uncertainty, "_PROFILE_WORKSPACE_BYTES", 1)
+    assert uncertainty._profile_teams(problem, fit, isolated) == 1

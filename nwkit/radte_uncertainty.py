@@ -21,6 +21,7 @@ from nwkit.radte_model import (
     fit_dates,
     solve_problem,
 )
+from nwkit.radte_pruning import workspace_bytes
 from nwkit.radte_sequence import SequenceLikelihood
 from nwkit.radte_studentized import chronology_domain
 
@@ -339,20 +340,31 @@ def _profile_teams(problem, fit, isolated):
     ):
         return 1
     workers = likelihood.workers
-    if workers.lanes < 2:
+    positive = int(np.count_nonzero(likelihood.rates))
+    # Keep at least two categories per multi-rate search. More searches
+    # overlap serial optimizer work but require their own full workspaces.
+    limit = min(len(problem.free), workers.limit // min(2, positive))
+    if limit < 2:
         return 1
-    # Keep the same category concurrency within a fit. Bound duplicate
-    # matrices and traversal buffers, especially for large state spaces.
     states = len(likelihood.pi)
     rows = max(block.classes for _, block in likelihood.blocks)
-    per_fit = (
-        np.count_nonzero(likelihood.rates)
-        * (2 * len(likelihood.edges) * states**2 + rows * (3 * states + 2))
-        * 8
+    live = max(block.live_rows for _, block in likelihood.blocks)
+    per_fit = positive * (
+        2 * len(likelihood.edges) * states**2 * 8
+        + workspace_bytes(states, rows, live, derivatives=True)
     )
-    return min(
-        workers.lanes, len(problem.free), max(1, _PROFILE_WORKSPACE_BYTES // per_fit)
-    )
+    limit = min(limit, max(1, _PROFILE_WORKSPACE_BYTES // per_fit))
+
+    def throughput(teams):
+        # A team needs one or more waves to traverse all categories. Count
+        # only lanes that can contribute, including a partial last wave.
+        threads = workers.limit // teams
+        categories = min(threads, workers.categories)
+        lanes = min(threads // categories, len(likelihood.names))
+        waves = (positive + categories - 1) // categories
+        return teams * lanes / waves, teams
+
+    return max(range(1, limit + 1), key=throughput)
 
 
 def _profile_searches(fit, problem, search, teams):
@@ -372,7 +384,7 @@ def _profile_searches(fit, problem, search, teams):
             local.problem = copy(problem)
             model = local.problem.likelihood = copy(problem.likelihood)
             workers = problem.likelihood.workers
-            model.sequence_threads = workers.categories * (workers.lanes // teams)
+            model.sequence_threads = workers.limit // teams
             model.blocks = problem.likelihood.blocks
         return search(index, local.problem, part)
 
@@ -530,7 +542,15 @@ def profile_intervals(fit, problem, *, level=0.95, starts=3, maxiter=2000, seed=
                 )
                 raise
             validate_profile_approximation(profile, x)
-            value = profile.value_gradient(x)[0]
+            if (
+                type(profile) is DatingProblem
+                and type(profile.likelihood) is SequenceLikelihood
+            ):
+                # In an exact native sequence fit solve_problem returns the
+                # successful minimum, including its already evaluated score.
+                value = min(a["objective"] for a in attempts if a["success"])
+            else:
+                value = profile.value_gradient(x)[0]
             delta = _profile_delta(
                 problem, value, baseline, c.groups[group], age * c.scale
             )
