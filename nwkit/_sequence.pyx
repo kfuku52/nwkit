@@ -31,7 +31,24 @@ ctypedef void (*Scores)(int, Py_ssize_t, double, const double*, const double*,
                          const double*, const double*, const double*, const double*, double*) noexcept nogil
 
 
+ctypedef void (*Product)(int, int, int, int, const double*, const double*, double*) noexcept nogil
+
+
 cdef extern from "site_pruning.hpp" namespace "nwkit":
+    cdef cppclass CodonTask:
+        Tables build
+        Scores score
+        Product product
+        const double *left
+        const double *right
+        const double *lengths
+        const double *eigen
+        const double *directions
+        const double *factors
+        const double *powers
+        const Py_ssize_t *steps
+        double rate
+        double *result
     cdef cppclass SequenceWorkers:
         SequenceWorkers(size_t) except + nogil
     void transition_batch(SequenceWorkers*, Tables, int, size_t, const double*, const double*,
@@ -44,7 +61,10 @@ cdef extern from "site_pruning.hpp" namespace "nwkit":
         void swap(Workspace&) noexcept
     cdef cppclass SiteBlock:
         SiteBlock(const Py_ssize_t*, Py_ssize_t, const uint64_t*, Py_ssize_t,
-                  Py_ssize_t, Py_ssize_t, Gemm, size_t) except + nogil
+                  Py_ssize_t, Py_ssize_t, Gemm, size_t, size_t) except + nogil
+        void codon_sweep(const CodonTask&, const double*, double*, const double*, Workspace&,
+                         SequenceWorkers*, double*) except + nogil
+        size_t checkpoint_size() noexcept nogil
         size_t size() noexcept nogil
         size_t live_rows() noexcept nogil
         void evaluate(const double*, const double*, const Py_ssize_t*, Py_ssize_t,
@@ -78,7 +98,7 @@ cdef class PatternBlock:
     cdef Py_ssize_t sites, states, edges
 
     def __cinit__(self, const Py_ssize_t[:, ::1] order, const uint64_t[:, ::1] masks,
-                  Py_ssize_t states, size_t lanes=1):
+                  Py_ssize_t states, size_t lanes=1, size_t tile_rows=0):
         self.edges = order.shape[0] - 1
         self.states = states
         self.sites = masks.shape[1]
@@ -86,7 +106,7 @@ cdef class PatternBlock:
             raise ValueError("Invalid sequence topology or empty alignment.")
         with nogil:
             self.block = new SiteBlock(&order[0,0], self.edges+1, &masks[0,0],
-                                       masks.shape[0], self.sites, states, project, lanes)
+                                       masks.shape[0], self.sites, states, project, lanes, tile_rows)
 
     def __dealloc__(self):
         del self.block
@@ -94,6 +114,10 @@ cdef class PatternBlock:
     @property
     def classes(self):
         return self.block.size()
+
+    @property
+    def checkpoint_size(self):
+        return self.block.checkpoint_size()
 
     @property
     def live_rows(self):
@@ -306,3 +330,72 @@ def codon_scores(const double[:, :, ::1] adjoint, const double[::1] lengths,
         score_batch(team, spectral_scores, n, count, rate, &lengths[0], &adjoint[0,0,0],
                     &left[0,0], &right[0,0], &eigen[0], &directions[0,0,0], &scores[0,0])
     return result
+
+
+cdef void tile_product(int rows, int cols, int inner, int transposed, const double* a,
+                       const double* b, double* output) noexcept nogil:
+    cdef char trans = 84 if transposed else 78
+    cdef char no = 78
+    cdef int ld = inner if transposed else cols
+    cdef double one = 1., zero = 0.
+    dgemm(&trans, &no, &cols, &rows, &inner, &one, <double*>b, &ld,
+          <double*>a, &inner, &zero, output, &cols)
+
+
+def codon_sweep(PatternBlock block not None, const double[::1] pi, double[::1] logp,
+                double[::1] checkpoints, PruningScratch scratch not None,
+                SubtreeWorkers workers, const double[:, ::1] factors,
+                const double[:, ::1] directions, const double[::1] mass=None,
+                double[:, ::1] result=None, const double[::1] lengths=None,
+                const double[:, ::1] left=None, const double[:, ::1] right=None,
+                const double[::1] eigen=None, double rate=1.,
+                const Py_ssize_t[::1] steps=None, const double[:, ::1] powers=None):
+    """Run one rate class on bounded tree tiles. Reverse consumes the checkpoints."""
+    cdef Py_ssize_t n = block.states, edges = block.edges, i
+    cdef SequenceWorkers *team = NULL
+    cdef const double *weights = NULL
+    cdef CodonTask task
+    if workers is not None:
+        team = workers.team
+    if (scratch.busy or n < 60 or pi.shape[0] != n or logp.shape[0] != block.sites
+            or not checkpoints.shape[0] or <size_t>checkpoints.shape[0] < block.block.checkpoint_size()
+            or factors.shape[0] != edges or directions.shape[1] != n*n):
+        raise ValueError("Invalid tiled codon workspace.")
+    if steps is None:
+        if (lengths is None or left is None or right is None or eigen is None
+                or factors.shape[1] != n or directions.shape[0] != 2 or lengths.shape[0] != edges
+                or left.shape[0] != n or left.shape[1] != n or right.shape[0] != n
+                or right.shape[1] != n or eigen.shape[0] != n):
+            raise ValueError("Invalid tiled codon eigenbasis.")
+        task.build = build_tables
+        task.score = spectral_scores
+        task.lengths = &lengths[0]
+        task.rate = rate
+        task.left = &left[0,0]
+        task.right = &right[0,0]
+        task.eigen = &eigen[0]
+    else:
+        if (powers is None or factors.shape[1] != 19 or directions.shape[0] != 76 or steps.shape[0] != edges
+                or powers.shape[0] != 19 or powers.shape[1] != n*n):
+            raise ValueError("Invalid tiled codon integrals.")
+        for i in range(edges):
+            if steps[i] < 0 or steps[i] > 41:
+                raise ValueError("Invalid transition doubling count.")
+        task.product = tile_product
+        task.steps = &steps[0]
+        task.powers = &powers[0,0]
+    if mass is not None:
+        if (result is None or mass.shape[0] != block.sites or result.shape[0] != edges
+                or result.shape[1] != (3 if steps is None else 4)):
+            raise ValueError("Invalid tiled codon result.")
+        weights = &mass[0]
+        task.result = &result[0,0]
+    task.factors = &factors[0,0]
+    task.directions = &directions[0,0]
+    scratch.busy = True
+    try:
+        with nogil:
+            block.block.codon_sweep(task, &pi[0], &logp[0], weights, scratch.workspace,
+                                    team, &checkpoints[0])
+    finally:
+        scratch.busy = False

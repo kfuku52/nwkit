@@ -8,7 +8,7 @@ of dP/dt gives expectations, with no endpoint reconstruction or sampling.
 import numpy as np
 
 from nwkit._sequence import double_transitions
-from nwkit.mapdnds_pruning import edge_scores
+from nwkit.mapdnds_pruning import edge_scores, tiled_scores, use_tiles
 from nwkit.radte_pruning import _TRANSITION_CACHE_BYTES
 
 # Keep each batch of 61-by-61 matrices near 1 MiB per rate category.
@@ -155,7 +155,22 @@ def map_branches(model, lengths):
                 )
         return out
 
-    ll, sums = edge_scores(model, lengths, tables, reduce)
+    if use_tiles(model):
+        parameters = []
+        for rate in model.rates:
+            steps, weights = kernel.weights(lengths * rate)
+            parameters.append(
+                dict(
+                    factors=weights,
+                    directions=kernel.directions.T,
+                    steps=steps,
+                    powers=kernel.powers,
+                )
+            )
+        ll, scores = tiled_scores(model, parameters, 4)
+        sums = scores.swapaxes(1, 2)
+    else:
+        ll, sums = edge_scores(model, lengths, tables, reduce)
     counts_n, counts_s, reward_n, reward_s = sums.sum(axis=0)
     if not np.isfinite(sums).all():
         raise ValueError("Nonfinite substitution mapping expectation.")

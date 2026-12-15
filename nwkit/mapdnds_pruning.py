@@ -1,15 +1,86 @@
 """One codon pruning adjoint for both ML scores and mapped substitutions."""
 
+from functools import partial
+
 import numpy as np
 
-from nwkit._sequence import codon_scores
+from nwkit._sequence import codon_scores, codon_sweep
 from nwkit.radte_pruning import (
     _FORWARD_CACHE_BYTES,
     _TRANSITION_CACHE_BYTES,
+    Workers,
     _category_logsumexp,
+    pattern_blocks,
     workspace_bytes,
 )
 from nwkit.radte_sequence import gamma_rates
+
+# Below 1,024 edges the full transition and adjoint need at most about
+# 62 MiB per rate. Above it, cap each lane by compressed row count.
+_TILE_ROWS = 6144
+_TILE_EDGES = 1024
+
+
+def use_tiles(model):
+    return len(model.edges) >= _TILE_EDGES
+
+
+def tile_plan(model):
+    workers = model.workers
+    if not hasattr(workers, "tiles"):
+        # Keep the ordinary traversal's independent memory limits intact
+        # for callers using SequenceLikelihood.value_gradient directly.
+        workers.tiles = (
+            pattern_blocks(model, tile_rows=_TILE_ROWS),
+            Workers(model, tiled=True),
+        )
+    return workers.tiles
+
+
+def _posterior(logp, log_weights, counts):
+    joint = logp + log_weights
+    total = _category_logsumexp(joint)
+    if not np.isfinite(total).all():
+        raise ValueError(
+            "Impossible codon pattern under the specified model and branch lengths."
+        )
+    return total, np.exp(joint - total) * counts
+
+
+def tiled_scores(model, parameters, columns):
+    """Stream a block through all categories, retaining only cut-edge messages."""
+    blocks, workers = tile_plan(model)
+    rates = model.rates
+    categories = range(len(rates))
+    scores = np.zeros((len(rates), len(model.edges), columns))
+    logp = np.empty((len(rates), len(model.counts)))
+    total = np.empty(len(model.counts))
+    log_weights = np.log(model.weights)[:, None]
+    size = max(1, max(block.checkpoint_size for _, block in blocks))
+    if not hasattr(workers.local, "boundaries"):
+        workers.local.boundaries = np.empty((len(rates), size))
+    boundaries = workers.local.boundaries
+
+    def traverse(section, block, mass, i):
+        codon_sweep(
+            block,
+            model.pi,
+            logp[i, section],
+            boundaries[i],
+            workers.scratch(),
+            workers.team(),
+            mass=None if mass is None else mass[i],
+            result=scores[i],
+            **parameters[i],
+        )
+
+    for section, block in blocks:
+        workers.apply(partial(traverse, section, block, None), categories)
+        total[section], mass = _posterior(
+            logp[:, section], log_weights, model.counts[section]
+        )
+        workers.apply(partial(traverse, section, block, mass), categories)
+    return float(total @ model.counts), scores
 
 
 def edge_scores(model, lengths, make_tables, reduce_scores):
@@ -100,13 +171,9 @@ def edge_scores(model, lengths, make_tables, reduce_scores):
         last = j + 1 == len(batches)
         workers.apply(forward, categories)
         section = slice(batch[0][0].start, batch[-1][0].stop)
-        joint = logp[:, section] + log_weights
-        total[section] = _category_logsumexp(joint)
-        if not np.isfinite(total[section]).all():
-            raise ValueError(
-                "Impossible codon pattern under the specified model and branch lengths."
-            )
-        mass[:, section] = np.exp(joint - total[section]) * counts[section]
+        total[section], mass[:, section] = _posterior(
+            logp[:, section], log_weights, counts[section]
+        )
         workers.apply(backward, categories)
     return float(total @ counts), np.asarray(results)
 
@@ -145,7 +212,22 @@ def fit_scores(model, lengths, names):
             model.workers.team(),
         )
 
-    ll, scores = edge_scores(model, lengths, tables, reduce)
+    if use_tiles(model):
+        parameters = [
+            dict(
+                factors=np.expm1(model.eigenvalues * lengths[:, None] * rate),
+                directions=directions.reshape(2, -1),
+                lengths=np.ascontiguousarray(lengths),
+                left=left,
+                right=model.right,
+                eigen=model.eigenvalues,
+                rate=rate,
+            )
+            for rate in model.rates
+        ]
+        ll, scores = tiled_scores(model, parameters, 3)
+    else:
+        ll, scores = edge_scores(model, lengths, tables, reduce)
     shared = dict(
         zip(("kappa", "omega"), scores[:, :, 1:].sum(axis=(0, 1)), strict=True)
     )

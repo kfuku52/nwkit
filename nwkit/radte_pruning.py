@@ -45,7 +45,7 @@ def _thread_limit(likelihood, categories):
 class Workers:
     """Reuse category workers and their native subtree teams across optimizer calls."""
 
-    def __init__(self, likelihood):
+    def __init__(self, likelihood, *, tiled=False):
         positive = int(np.count_nonzero(likelihood.rates))
         limit = _thread_limit(likelihood, positive)
         self.limit = limit
@@ -54,7 +54,8 @@ class Workers:
         # additional cores to subtrees instead of duplicating those tables.
         pair_bytes = 2 * len(likelihood.edges) * len(likelihood.pi) ** 2 * 8
         concurrent = max(1, _PARALLEL_TABLE_BYTES // max(1, pair_bytes))
-        categories = min(limit, positive, concurrent)
+        # Tiled mapdnds retains matrices only for the active subtree.
+        categories = min(limit, positive) if tiled else min(limit, positive, concurrent)
         self.lanes = min(limit // categories, len(likelihood.names))
         self.categories = categories
         self.local = threading.local()
@@ -117,7 +118,7 @@ def workspace_bytes(states, rows, live, *, derivatives):
     )
 
 
-def pattern_blocks(likelihood):
+def pattern_blocks(likelihood, *, tile_rows=0):
     tips = {n: i for i, n in enumerate(likelihood.chronology.gene.leaves())}
     order = np.asarray(
         [
@@ -150,14 +151,16 @@ def pattern_blocks(likelihood):
     # the per-worker limit and recomputes partials if they do not fit.
     copies = 1 if codons else np.count_nonzero(likelihood.rates)
     capacity = _WORKSPACE_BYTES // (8 * max(3 * states + 2, copies * (2 * states + 1)))
+    if tile_rows:
+        width = 512
     blocks = []
     start = 0
     while start < len(likelihood.counts):
         stop = min(start + width, len(likelihood.counts))
         columns = slice(start, stop)
         masks = np.ascontiguousarray(likelihood.patterns[:, columns], dtype=np.uint64)
-        block = PatternBlock(order, masks, states, likelihood.workers.lanes)
-        if stop - start > dense and block.classes > capacity:
+        block = PatternBlock(order, masks, states, likelihood.workers.lanes, tile_rows)
+        if not tile_rows and stop - start > dense and block.classes > capacity:
             width = max(dense, (stop - start) // 2)
             del block
             continue

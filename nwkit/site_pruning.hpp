@@ -70,6 +70,9 @@ inline void double_edges(SequenceWorkers* team, Gemm gemm, int n, Index count,
 }
 
 struct Workspace {
+    std::vector<Workspace> lanes;
+    std::vector<double> matrices, gradient, weights, base, projections;
+    std::vector<Index> depths;
     // Each inside lane initializes its own rows, avoiding a serial zero-fill.
     std::unique_ptr<double[]> partial, message, scale, norm, adj;
     std::size_t capacity = 0, slots = 0;
@@ -95,6 +98,74 @@ struct Workspace {
         message.reset(new double[rows*n]);
         norm.reset(new double[rows]);
         capacity = rows;
+    }
+};
+
+// One lane owns a tile's transitions and adjoints. Only the three ML
+// scores or four expectations on each edge survive a reverse traversal.
+using Product = void (*)(int, int, int, int, const double*, const double*, double*);
+
+struct CodonTask {
+    Tables build = nullptr;
+    Scores score = nullptr;
+    Product product = nullptr;
+    const double *left = nullptr, *right = nullptr, *lengths = nullptr, *eigen = nullptr;
+    const double *directions = nullptr, *factors = nullptr, *powers = nullptr;
+    const Index* steps = nullptr;
+    double rate = 0.;
+    double* result = nullptr;
+
+    void prepare(int n, const std::vector<Index>& edges, Workspace& w, Gemm gemm) const {
+        const auto count = edges.size(), size = count*n*n;
+        if (w.matrices.size() < size) w.matrices.resize(size);
+        if (result) {
+            if (w.gradient.size() < size) w.gradient.resize(size);
+            std::fill_n(w.gradient.data(), size, 0.);
+        }
+        if (!steps) {
+            for (std::size_t j = 0; j < count; ++j)
+                build(n, 1, left, right, factors+edges[j]*n, w.matrices.data()+j*n*n, 0);
+            return;
+        }
+        // Gather the short-interval Poisson weights in local edge order.
+        if (w.depths.size() < count) {
+            w.depths.resize(count);
+            w.weights.resize(count*19);
+            w.projections.resize(count*76);
+        }
+        if (w.base.size() < size) w.base.resize(size);
+        for (std::size_t j = 0; j < count; ++j) {
+            w.depths[j] = steps[edges[j]];
+            std::copy_n(factors+edges[j]*19, 19, w.weights.data()+j*19);
+        }
+        product(count, n*n, 19, 0, w.weights.data(), powers, w.base.data());
+        double_edges(nullptr, gemm, n, count, w.depths.data(), w.base.data(), nullptr, w.matrices.data());
+    }
+
+    void finish(int n, const std::vector<Index>& edges, Workspace& w, Gemm gemm) const {
+        const auto count = edges.size();
+        if (!steps) {
+            for (std::size_t j = 0; j < count; ++j) {
+                const auto edge = edges[j];
+                double values[3];
+                score(n, 1, rate, lengths+edge, w.gradient.data()+j*n*n,
+                      left, right, eigen, directions, values);
+                for (int k = 0; k < 3; ++k) result[edge*3+k] += values[k];
+            }
+            return;
+        }
+        // Transition storage is dead. Reuse it for the short-interval
+        // adjoints, then project all directions with a single product.
+        double_edges(nullptr, gemm, n, count, w.depths.data(), w.base.data(),
+                     w.gradient.data(), w.matrices.data());
+        product(count, 76, n*n, 1, w.matrices.data(), directions, w.projections.data());
+        for (std::size_t j = 0; j < count; ++j)
+            for (int k = 0; k < 4; ++k) {
+                double sum = 0.;
+                for (int i = 0; i < 19; ++i)
+                    sum += w.weights[j*19+i] * w.projections[j*76+i*4+k];
+                result[edges[j]*4+k] += sum;
+            }
     }
 };
 
@@ -280,6 +351,7 @@ class SiteBlock {
                 Workspace& w, Range range) const {
         for (auto index = range.first; index < range.end; ++index) {
             const auto& node = nodes[index];
+            if (node.edge == input_edge) continue;
             if (node.tip) {
                 std::fill_n(w.scale.get()+node.slot, node.width(), 0.);
             } else {
@@ -336,6 +408,7 @@ class SiteBlock {
         // contributions before visiting a child.
         for (auto index = range.end; index > range.first; --index) {
             const auto& node = nodes[index-1];
+            if (node.edge == input_edge) continue;
             if (node.edge >= 0 && (node.tip || N != 4)) {
                 const auto offset = slots[node.edge]*N*N;
                 // The parent has consumed both child messages. Reuse the
@@ -428,9 +501,154 @@ class SiteBlock {
             });
     }
 
+    // A tile is a local postorder. Its input edges refer to messages from
+    // other tiles, kept in a compact checkpoint array between sweeps.
+    static constexpr Index input_edge = -2;
+    struct Input { std::size_t row, offset, width; };
+    std::vector<Input> inputs;
+    std::vector<Index> edges, local_slots;
+    std::size_t boundary = 0, level = 0, retained = 0;
+    std::vector<std::unique_ptr<SiteBlock>> tiles;
+    std::vector<std::vector<SiteBlock*>> levels;
+
+    SiteBlock(Index alphabet, Gemm blas) : states(alphabet), gemm(blas) {}
+
+    void split(std::size_t budget) {
+        // Cut by compressed row count, independent of tree depth and CPU
+        // count. A cut subtree becomes a single input in its parent's tile.
+        const auto count = nodes.size();
+        std::vector<std::size_t> parent(count), weights(count), active(count, 1);
+        std::vector<SiteBlock*> owner(count);
+        for (std::size_t j = 0; j < count; ++j) {
+            const auto& node = nodes[j];
+            weights[j] = node.width();
+            if (!node.tip) {
+                const auto a = nodes[j-1].first-1, b = j-1;
+                parent[a] = parent[b] = j;
+                active[j] += active[a] + active[b];
+                weights[j] += weights[a] + weights[b];
+            }
+            // Also cap dense transition storage on low-diversity subtrees.
+            if (weights[j] >= budget || active[j] >= 96 || j+1 == count) {
+                tiles.emplace_back(new SiteBlock(states, gemm));
+                owner[j] = tiles.back().get();
+                active[j] = 0;
+                weights[j] = node.width();
+            }
+        }
+        for (auto j = count; j-- > 0;)
+            if (!owner[j]) owner[j] = owner[parent[j]];
+
+        for (std::size_t j = 0; j < count; ++j) {
+            auto& tile = *owner[j];
+            const auto& node = nodes[j];
+            const auto begin = tile.rows.size();
+            auto first = tile.nodes.size();
+            if (node.tip) {
+                tile.rows.insert(tile.rows.end(), rows.begin()+node.begin, rows.begin()+node.end);
+            } else {
+                const auto& right = tile.nodes.back();
+                const auto& left = tile.nodes[right.first-1];
+                first = left.first;
+                const auto a = nodes[nodes[j-1].first-1].begin - left.begin;
+                const auto b = nodes[j-1].begin - right.begin;
+                for (auto id = node.begin; id < node.end; ++id)
+                    tile.rows.push_back({(std::uint64_t(rows[id].left()-a) << 32) | (rows[id].right()-b)});
+            }
+            auto local = node.edge;
+            if (local >= 0) {
+                local = Index(tile.edges.size());
+                tile.local_slots.push_back(local);
+                tile.edges.push_back(node.edge);
+            }
+            tile.nodes.push_back({local, begin, tile.rows.size(), first, node.tip, begin});
+            if (j+1 != count && owner[j] != owner[parent[j]]) {
+                auto& next = *owner[parent[j]];
+                next.level = std::max(next.level, tile.level+1);
+                tile.boundary = retained;
+                retained += node.width();
+                const auto row = next.rows.size();
+                next.inputs.push_back({row, tile.boundary, node.width()});
+                next.rows.resize(row+node.width());
+                next.nodes.push_back({input_edge, row, next.rows.size(), next.nodes.size(), true, row});
+            }
+        }
+        auto& top = *tiles.back();
+        for (auto id : root)
+            top.root.push_back(id - nodes.back().begin + top.nodes.back().begin);
+        levels.resize(top.level+1);
+        for (auto& tile : tiles) {
+            tile->live = tile->rows.size();
+            levels[tile->level].push_back(tile.get());
+        }
+        for (auto& tasks : levels)
+            std::sort(tasks.begin(), tasks.end(), [](auto* a, auto* b) {
+                return a->live > b->live;
+            });
+        std::vector<Row>().swap(rows);
+    }
+
+    template<int N>
+    void tile_sweep(const CodonTask& task, const double* pi,
+                    double* logp, const double* mass, Workspace& scratch,
+                    SequenceWorkers* team, double* checkpoints) const {
+        const auto lanes = team ? team->size() : 1;
+        if (scratch.lanes.size() < lanes) scratch.lanes.resize(lanes);
+        auto* scales = checkpoints + retained*N;
+        auto visit = [&](const SiteBlock& tile, Workspace& w) {
+            w.resize(tile.live, tile.live, N);
+            if (!tile.edges.empty()) task.prepare(N, tile.edges, w, gemm);
+            auto* matrices = w.matrices.data();
+            auto* gradient = w.gradient.data();
+            auto* slots = tile.local_slots.data();
+            for (const auto& input : tile.inputs) {
+                std::copy_n(checkpoints+input.offset*N, input.width*N, w.message.get()+input.row*N);
+                std::copy_n(scales+input.offset, input.width, w.scale.get()+input.row);
+            }
+            const auto& node = tile.nodes.back();
+            const Range range{0, tile.nodes.size()};
+            if (node.edge < 0) {
+                tile.run<N>(matrices, nullptr, slots, pi, logp, mass, gradient, w, false, nullptr);
+            } else {
+                // Only local partials are rematerialized on the return
+                // sweep. The entire tile fits in a single lane's workspace.
+                tile.inside<N>(matrices, slots, w, range);
+                if (!mass) {
+                    std::copy_n(w.message.get()+node.begin*N, node.width()*N, checkpoints+tile.boundary*N);
+                    std::copy_n(w.scale.get()+node.begin, node.width(), scales+tile.boundary);
+                    return;
+                }
+                if (!w.adj) w.adj.reset(new double[w.slots*N]);
+                std::copy_n(checkpoints+tile.boundary*N, node.width()*N, w.adj.get()+node.slot*N);
+                tile.outside<N>(matrices, nullptr, slots, w, w.adj.get(), gradient, range);
+            }
+            if (mass && !tile.edges.empty()) task.finish(N, tile.edges, w, gemm);
+            // Each input has one parent. Once consumed, replace its
+            // forward message with the adjoint for the child tile.
+            if (mass)
+                for (const auto& input : tile.inputs)
+                    std::copy_n(w.adj.get()+input.row*N, input.width*N, checkpoints+input.offset*N);
+        };
+        for (std::size_t i = 0; i < levels.size(); ++i) {
+            const auto& tasks = levels[mass ? levels.size()-1-i : i];
+            if (!team || tasks.size() <= 1) {
+                for (auto* task : tasks) visit(*task, scratch.lanes[0]);
+                continue;
+            }
+            std::atomic<std::size_t> next{0};
+            team->run([&](std::size_t lane) {
+                for (;;) {
+                    const auto j = next.fetch_add(1, std::memory_order_relaxed);
+                    if (j >= tasks.size()) break;
+                    visit(*tasks[j], scratch.lanes[lane]);
+                }
+            });
+        }
+    }
+
 public:
     SiteBlock(const Index* order, Index count, const std::uint64_t* masks,
-              Index tips, Index sites, Index alphabet, Gemm blas, std::size_t lanes) : states(alphabet), gemm(blas) {
+              Index tips, Index sites, Index alphabet, Gemm blas, std::size_t lanes, std::size_t tile_rows) : states(alphabet), gemm(blas) {
         if (states != 4 && states != 20 && (states < 60 || states > 63))
             throw std::invalid_argument("Invalid sequence alphabet.");
         // Postorder triples: (edge, left, right), or (edge, -1, taxon).
@@ -487,14 +705,29 @@ public:
         if (stack.size() != 1)
             throw std::invalid_argument("Disconnected sequence tree.");
         root.swap(classes.back());
-        partition(lanes);
+        if (tile_rows) {
+            if (states < 60) throw std::invalid_argument("Only codon blocks support tiling.");
+            split(tile_rows);
+        } else partition(lanes);
     }
 
-    std::size_t size() const { return rows.size(); }
+    std::size_t size() const { return nodes.back().end; }
+    std::size_t checkpoint_size() const { return retained*(states+1); }
     std::size_t live_rows() const { return live; }
+    void codon_sweep(const CodonTask& task, const double* pi, double* logp,
+                     const double* mass, Workspace& w, SequenceWorkers* team,
+                     double* checkpoints) const {
+        if (tiles.empty()) throw std::invalid_argument("Missing codon tiles.");
+        if (states == 60) tile_sweep<60>(task, pi, logp, mass, w, team, checkpoints);
+        else if (states == 61) tile_sweep<61>(task, pi, logp, mass, w, team, checkpoints);
+        else if (states == 62) tile_sweep<62>(task, pi, logp, mass, w, team, checkpoints);
+        else tile_sweep<63>(task, pi, logp, mass, w, team, checkpoints);
+    }
+
     void evaluate(const double* matrices, const double* derivatives, const Index* slots,
                   Index unique, const double* pi, double* logp, const double* mass,
                   double* gradient, Workspace& w, bool reuse, SequenceWorkers* team) const {
+        if (!tiles.empty()) throw std::invalid_argument("Tiled blocks require a codon sweep.");
         for (std::size_t i = 0; i+1 < nodes.size(); ++i)
             if (slots[i] < 0 || slots[i] >= unique)
                 throw std::invalid_argument("Invalid sequence matrix slot.");
