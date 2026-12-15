@@ -4,6 +4,14 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.7] - 2026-12-16
+
+- Export GeneRax, UFBoot and topology trees with
+  [tool_trees](docs/guides/TOOL_TREES.md). Extract several ASTRAL support
+  labels from a single input in one call.
+- Preserve branch length precision in pruned trees so that rounding does
+  not break equal root-to-tip distances in dated trees.
+
 ## [0.50.6] - 2026-12-15
 
 - Write each `mapdnds` branch on one TSV line on Windows. Leave newline
