@@ -126,3 +126,21 @@ def test_large_codon_tables_share_cores_across_subtrees(monkeypatch):
     job.pi = range(4)
     dna = radte_pruning.Workers(job)
     assert dna.categories == 4 and dna.lanes == 2
+
+
+def test_discarded_forward_passes_reuse_only_storage(monkeypatch):
+    likelihood = _tree_model("gtr", 4, 4, 1)
+    x = np.linspace(0.06, 0.33, len(likelihood.edges))
+    expected = [likelihood._evaluate(x * scale, True) for scale in (1, 0.01, 8)]
+    monkeypatch.setattr(radte_pruning, "_FORWARD_CACHE_BYTES", 0)
+    monkeypatch.setattr(radte_pruning, "_WORKSPACE_BYTES", 1)
+    likelihood.__dict__.pop("blocks")
+    workspace = likelihood.workers.scratch()
+    for scale, reference in zip((1, 0.01, 8), expected, strict=True):
+        assert likelihood.negative_log_likelihood(x * scale) == pytest.approx(
+            reference[0]
+        )
+        actual = likelihood._evaluate(x * scale, True)
+        assert likelihood.workers.scratch() is workspace
+        for a, b in zip(actual, reference, strict=True):
+            np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12)

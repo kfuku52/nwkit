@@ -47,6 +47,12 @@ cdef class SubtreeWorkers:
         del self.team
 
 
+cdef class PruningScratch:
+    """A reusable workspace for traversals with no pending forward pass."""
+    cdef Workspace workspace
+    cdef bint busy
+
+
 cdef class _Forward:
     cdef Workspace workspace
     cdef object owner
@@ -78,18 +84,25 @@ cdef class PatternBlock:
                  const Py_ssize_t[::1] slots, const double[::1] pi, double[::1] logp,
                  const double[:, :, ::1] derivatives=None, const double[::1] mass=None,
                  double[::1] gradient=None, _Forward saved=None,
-                 SubtreeWorkers workers=None):
+                 SubtreeWorkers workers=None, PruningScratch scratch=None):
         cdef SequenceWorkers *team = NULL
         if workers is not None:
             team = workers.team
         cdef bint reuse = saved is not None
-        if reuse:
+        cdef Workspace *workspace
+        if scratch is not None:
+            if reuse or scratch.busy:
+                raise ValueError("Scratch must be idle and separate from a saved forward pass.")
+            workspace = &scratch.workspace
+        elif reuse:
+            workspace = &saved.workspace
             if saved.owner is not self or derivatives is None:
                 raise ValueError("Invalid or already consumed forward pass.")
             saved.owner = None
         else:
             saved = _Forward()
             saved.owner = self
+            workspace = &saved.workspace
         cdef const double *dp = NULL
         cdef const double *weights = NULL
         cdef double *score = NULL
@@ -106,10 +119,16 @@ cdef class PatternBlock:
             dp = &derivatives[0,0,0]
             weights = &mass[0]
             score = &gradient[0]
-        with nogil:
-            self.block.evaluate(&transitions[0,0,0], dp, &slots[0], count,
-                                &pi[0], &logp[0], weights, score, saved.workspace, reuse, team)
-        if derivatives is None:
+        if scratch is not None:
+            scratch.busy = True
+        try:
+            with nogil:
+                self.block.evaluate(&transitions[0,0,0], dp, &slots[0], count,
+                                    &pi[0], &logp[0], weights, score, workspace[0], reuse, team)
+        finally:
+            if scratch is not None:
+                scratch.busy = False
+        if derivatives is None and scratch is None:
             return saved
 
 

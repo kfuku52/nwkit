@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import numpy as np
 from scipy.special import logsumexp
 
-from nwkit._sequence import PatternBlock, SubtreeWorkers
+from nwkit._sequence import PatternBlock, PruningScratch, SubtreeWorkers
 
 # Bound the lifetime of transition tables and the per-worker reverse workspace.
 _TRANSITION_CACHE_BYTES = 64 * 1024**2
@@ -59,6 +59,13 @@ class Workers:
         self.pool = (
             ThreadPoolExecutor(max_workers=categories) if categories > 1 else None
         )
+
+    def scratch(self):
+        # One bounded block per active category worker. No likelihood data
+        # from a previous evaluation is used as an input.
+        if not hasattr(self.local, "scratch"):
+            self.local.scratch = PruningScratch()
+        return self.local.scratch
 
     def team(self):
         if self.lanes == 1:
@@ -147,6 +154,7 @@ def _homogeneous(likelihood, lengths, unique, slots, derivatives):
             counts[columns].astype(float) if derivatives else None,
             gradient,
             workers=team,
+            scratch=likelihood.workers.scratch(),
         )
     nll = -float(logp @ counts)
     if gradient is None:
@@ -198,7 +206,14 @@ def evaluate(likelihood, lengths, derivatives):
             cache[i] = matrices
         for j, (columns, block) in enumerate(blocks):
             if saved is None:
-                block.evaluate(matrices, slots, pi, values[i, columns], workers=team)
+                block.evaluate(
+                    matrices,
+                    slots,
+                    pi,
+                    values[i, columns],
+                    workers=team,
+                    scratch=workers.scratch(),
+                )
             else:
                 saved[i][j] = block.evaluate(
                     matrices, slots, pi, values[i, columns], workers=team
@@ -221,6 +236,7 @@ def evaluate(likelihood, lengths, derivatives):
                 scores[i],
                 None if saved is None else saved[i][j],
                 team,
+                scratch=workers.scratch() if saved is None else None,
             )
 
     workers.apply(forward, positive)

@@ -19,12 +19,20 @@ using Gemm = void (*)(int, int, int, const double*, const double*, double*);
 
 struct Workspace {
     // Each inside lane initializes its own rows, avoiding a serial zero-fill.
-    std::unique_ptr<double[]> partial, message, scale, norm;
+    std::unique_ptr<double[]> partial, message, scale, norm, adj;
+    std::size_t capacity = 0;
+    int states = 0;
     void resize(std::size_t rows, int n) {
+        if (states == n && rows <= capacity) return;
+        // Invalidate the old capacity even if a later allocation throws.
+        capacity = 0;
+        adj.reset();
         partial.reset(new double[rows*n]);
         message.reset(new double[rows*n]);
         scale.reset(new double[rows]);
         norm.reset(new double[rows]);
+        capacity = rows;
+        states = n;
     }
 };
 
@@ -213,9 +221,9 @@ class SiteBlock {
                 inside<N>(matrices, slots, w, range);
             });
         }
-        std::unique_ptr<double[]> adj;
+        auto& adj = w.adj;
         if (mass) {
-            adj.reset(new double[rows.size()*N]);
+            if (!adj) adj.reset(new double[w.capacity*N]);
             std::fill(adj.get()+nodes.back().begin*N, adj.get()+rows.size()*N, 0.);
         }
         for (std::size_t p = 0; p < root.size(); ++p) {
