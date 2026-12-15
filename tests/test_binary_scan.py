@@ -90,6 +90,31 @@ def test_bootstrap_is_paired_and_does_not_replace_failures(monkeypatch):
         scan.test(x, method="null-bootstrap", replicates=3, seed=89)
 
 
+def test_constant_null_draws_count_at_the_intercept_limit(monkeypatch):
+    tree, names, y, x = panel()
+    scan = BinaryScan(tree, names, y)
+    rng = np.random.default_rng(31)
+
+    class TwoConstants:
+        def __init__(self):
+            self.states = iter((0, 1))
+
+        def standard_normal(self, n):
+            return rng.standard_normal(n)
+
+        def binomial(self, n, p):
+            return np.full_like(p, next(self.states))
+
+    monkeypatch.setattr(np.random, "default_rng", lambda seed: TwoConstants())
+    result = scan.test(x, method="null-bootstrap", replicates=2)
+    assert result.statistic > 0 and result.p_value == pytest.approx(1 / 3)
+    _, p = scan.bootstrap_scores(x[:, None], replicates=2, seed=1)
+    assert p[0] == pytest.approx(1 / 3)
+    monkeypatch.setattr(scan, "_tip_score", lambda counts, fit: np.zeros_like(x))
+    _, tied = scan.bootstrap_scores(x[:, None], replicates=2, seed=1)
+    assert tied[0] == 1.0
+
+
 def test_invalid_data_and_missing_tips_are_rejected():
     tree, names, y, x = panel()
     with pytest.raises(ValueError, match="tips"):

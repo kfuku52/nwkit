@@ -150,16 +150,21 @@ class BinaryScan:
         rng = np.random.default_rng(seed)
         mean = self._design @ self.null.coefficients[:, 0]
         sd = np.sqrt(self.null.component_variances["phylogenetic"])
-        for index in range(replicates):
+        for _ in range(replicates):
             latent = sd * (self._root @ rng.standard_normal(len(mean)))
             y = rng.binomial(1, expit(mean + latent))
-            if np.ptp(y) == 0:
-                raise RuntimeError(f"Simulated response {index + 1} lacks a state.")
             counts = np.column_stack((y, 1 - y))
-            yield counts, self._fit(counts, self._design, "none")
+            # For a constant draw, the unpenalized intercept tends to +/-inf.
+            # Both sup log likelihoods and the slope score tend to zero.
+            # Keep this draw, including ties, without fitting a finite intercept.
+            fit = None if np.ptp(y) == 0 else self._fit(counts, self._design, "none")
+            yield counts, fit
 
     def _null_draws(self, design, replicates, seed):
         for counts, null in self._null_datasets(replicates, seed):
+            if null is None:
+                yield 0.0
+                continue
             full = self._fit(counts, design, "none", null=null)
             yield objective_difference(-full.log_likelihood, -null.log_likelihood)
 
@@ -194,7 +199,7 @@ class BinaryScan:
         observed = self._tip_score(self._counts, self.null) @ x
         exceedances = np.zeros(x.shape[1], dtype=np.int64)
         for counts, fit in self._null_datasets(replicates, seed):
-            simulated = self._tip_score(counts, fit) @ x
+            simulated = 0.0 if fit is None else self._tip_score(counts, fit) @ x
             if not np.isfinite(simulated).all():
                 raise RuntimeError("Non-finite null score.")
             exceedances += np.abs(simulated) >= np.abs(observed)

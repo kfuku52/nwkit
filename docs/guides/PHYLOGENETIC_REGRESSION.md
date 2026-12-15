@@ -1183,6 +1183,10 @@ scan for every trait, tip mask, or adjustment set.
   and two-sided Monte Carlo P-values. Each simulated response from the fitted
   null is shared across columns. It refits the null once per draw and compares
   absolute scores, without dividing by possibly indefinite information.
-  The minimum P-value is one over the number of draws plus one. A failed draw
-  stops calibration. Score tests do not estimate slopes. Check error rates
-  under realistic trait, variance and missingness settings before selection.
+  Score tests do not estimate slopes. Check error rates under realistic
+  trait, variance and missingness settings before selection.
+
+Both bootstrap methods use a minimum P-value of one over the number of draws
+plus one. A constant simulated response has a limiting statistic of zero as
+the unpenalized intercept diverges. It counts in the comparison, including
+ties. Failed fits stop calibration. An observed trait still needs both states.
