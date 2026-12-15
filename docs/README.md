@@ -17,6 +17,7 @@ in [`guides/`](guides/):
 - [CLI and TSV conventions](guides/CLI_TSV_CONVENTIONS.md)
 - [Collect and verify taxon images](guides/IMAGE.md)
 - [Conditional allopolyploid MUL/MSC prototype](guides/MUL_MSC.md)
+- [Codon mapping and branch dN/dS](guides/MAPDNDS.md)
 - [Discrete stochastic maps](guides/STOCHASTIC_MAPS.md)
 - [Disparity through time](guides/DTT.md)
 - [Experimental locus DL + ILS null comparison](guides/MUL_LOCUS_MC.md)
@@ -45,6 +46,7 @@ adoption decisions live in [`validation/`](validation/). These documents record
 the evidence and limits for experimental features; they are not a replacement
 for the corresponding user guide.
 
+- [Branch dN/dS reference checks, recovery and timing](validation/MAPDNDS.md)
 - [Generic reconciliation contract and N1/N2 validation](validation/RECONCILIATION_N1_N2.md)
 - [Native WGD and Ks scientific audit](validation/WGD_SCIENTIFIC_VALIDATION.md)
 - [MUL-tree exact and original-GRAMPA validation](validation/MUL_RECONCILE_VALIDATION.md)
