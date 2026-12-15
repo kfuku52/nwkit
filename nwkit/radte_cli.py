@@ -249,7 +249,10 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         ],
         default="none",
         help="Conditional interval method (default: none); studentized uses small-sample "
-        "t-adjusted curvature; rate-slice holds lengths, other ages and clock parameters fixed; exact-log-duration requires a branch-only linear log-duration contrast. Diagnostics describe unavailable intervals.",
+        "t-adjusted curvature; rate-slice is an exploratory sensitivity range for independent "
+        "rates (use --inference joint-map with sequences). It holds lengths, other ages and "
+        "clock parameters fixed. Coverage can be well below the requested level. "
+        "Exact-log-duration requires a branch-only linear log-duration contrast. Diagnostics describe unavailable intervals.",
     )
     add(
         "ensemble_within_uncertainty",

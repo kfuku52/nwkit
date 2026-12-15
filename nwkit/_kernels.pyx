@@ -1,7 +1,7 @@
 # cython: language_level=3, wraparound=False
 """Numeric tree kernels. Callers own the arrays and parallel work partition."""
 
-from libc.float cimport DBL_MANT_DIG, DBL_MAX, DBL_MIN
+from libc.float cimport DBL_EPSILON, DBL_MANT_DIG, DBL_MAX, DBL_MIN
 from libc.stdint cimport int64_t, uint32_t, uint64_t
 from libc.math cimport exp, expm1, fabs, fma, frexp, isfinite, ldexp, log, log1p, sqrt
 import math
@@ -1407,3 +1407,159 @@ def radte_age_reverse(
             if parent[i] >= 0:
                 gradient[parent[i]] += gradient[i] * fractions[i]
             gradient[i] *= width[i]
+
+
+# Independent-clock conditional intervals. An incidence is one end of an
+# edge, so a shared age can have more than three incidences.
+cdef struct RateSlice:
+    const double* neighbor
+    const double* residual
+    Py_ssize_t count
+    double center
+    double threshold
+    double radius
+
+
+cdef inline double _slice_change(double old, double new, double step) noexcept nogil:
+    # Signed durations have the same sign. Near a very short branch the
+    # relative step may round to -1, so use the durations directly there.
+    if fabs(step) < 0.125 * fabs(old):
+        return -log1p(step / old)
+    return log(old / new)
+
+
+cdef double _slice_root(
+    RateSlice* row, double inner, double outer
+) except -1 nogil:
+    """Safeguarded Halley iterations inside a certified first bracket."""
+    cdef double x = inner + (outer - inner) * 0.5
+    cdef double f, slope, half_second, d, change, r, proposal, last, other, step
+    cdef Py_ssize_t k, iteration
+    last = fabs(outer - inner)
+    for iteration in range(256):
+        if x == inner or x == outer:
+            return x
+        f = -row.threshold
+        slope = half_second = 0
+        for k in range(row.count):
+            other = row.neighbor[k]
+            d = x - other
+            change = _slice_change(row.center - other, d, x - row.center)
+            r = row.residual[k]
+            f += change * (2 * r + change)
+            r += change
+            slope -= 2 * r / d
+            half_second += (1 + r) / (d * d)
+        if fabs(f) <= DBL_EPSILON * fabs(x * slope):
+            return x
+        if f > 0:
+            outer = x
+        else:
+            inner = x
+        if slope != 0:
+            step = f / slope
+            if fabs(step * half_second) < 0.75 * fabs(slope):
+                step = f / (slope - step * half_second)
+            proposal = x - step
+            if (fabs(proposal - x) < 0.5 * last and
+                    min(inner, outer) < proposal < max(inner, outer)):
+                last = fabs(proposal - x)
+                x = proposal
+                continue
+        last = fabs(outer - inner)
+        x = inner + (outer - inner) * 0.5
+    with gil:
+        raise ArithmeticError("Rate-slice root did not converge.")
+
+
+cdef double _slice_endpoint(
+    RateSlice* row, double limit, bint* limited
+) except -1 nogil:
+    """Scan outward, subdividing only when a crossing could be hidden."""
+    cdef double a = row.center, b = limit, fa = -row.threshold
+    cdef double fb, change, r, other, curvature, ratio, h, middle
+    cdef Py_ssize_t k
+    # Avoid bisecting an arbitrarily wide calibration (e.g. --max-age)
+    # down to the local branch scale.
+    if fabs(b - a) > row.radius:
+        b = a + row.radius if b > a else a - row.radius
+    while a != limit:
+        h = b - a
+        fb = -row.threshold
+        curvature = 0
+        for k in range(row.count):
+            other = row.neighbor[k]
+            change = _slice_change(row.center - other, b - other, b - row.center)
+            r = row.residual[k]
+            fb += change * (2 * r + change)
+            # On the segment a + u*h, f''(u)/2 is the sum of
+            # (1 + residual(u)) * (h / duration(u))**2. Bound the
+            # negative part using monotonicity of each edge's duration.
+            r += min(0.0, change)
+            if r < -1:
+                ratio = h / min(fabs(a - other), fabs(b - other))
+                curvature += (-1 - r) * ratio * ratio
+        # f(u) <= (1-u)*(fa + u*curvature) + u*fb. If curvature <= -fa,
+        # a negative fb excludes all crossings. Otherwise any zero has
+        # positive outward slope (by the same bound up to that zero).
+        middle = a + h * 0.5
+        if curvature > -fa and middle != a and middle != b:
+            b = middle
+            continue
+        if fb == 0:
+            return b
+        if fb > 0:
+            return _slice_root(row, a, b)
+        a = b
+        fa = fb
+        b = min(limit, a + 2*h) if h > 0 else max(limit, a + 2*h)
+    limited[0] = True
+    return limit
+
+
+def rate_slice_endpoints(
+    const Py_ssize_t[::1] free, const Py_ssize_t[::1] offsets,
+    const double[::1] neighbors, const double[::1] residuals,
+    const double[::1] ages, double[::1] lower, double[::1] upper,
+    double threshold,
+):
+    """Replace chronology limits with endpoints in place, one CSR row at a time."""
+    cdef RateSlice row
+    cdef Py_ssize_t i, j, start, stop, k
+    cdef bint limited = False
+    if (neighbors.shape[0] != residuals.shape[0] or
+            offsets.shape[0] != free.shape[0] + 1 or
+            lower.shape[0] != ages.shape[0] or upper.shape[0] != ages.shape[0]):
+        raise ValueError("Inconsistent rate-slice dimensions.")
+    row.threshold = threshold
+    with nogil:
+        # A constraint gap can be violated by the optimizer tolerance.
+        # Keep fixed ages at the fitted point even in that case.
+        for j in range(ages.shape[0]):
+            if lower[j] > ages[j] + 1e-10 or upper[j] < ages[j] - 1e-10:
+                with gil:
+                    raise ValueError("Fitted ages violate rate-slice chronology bounds.")
+            lower[j] = min(lower[j], ages[j])
+            upper[j] = max(upper[j], ages[j])
+        for i in range(free.shape[0]):
+            j = free[i]
+            start, stop = offsets[i], offsets[i+1]
+            if not 0 <= start <= stop <= neighbors.shape[0]:
+                with gil:
+                    raise ValueError("Invalid rate-slice offsets.")
+            row.center = ages[j]
+            if start == stop:
+                limited = True
+                continue
+            row.neighbor = &neighbors[start]
+            row.residual = &residuals[start]
+            row.count = stop - start
+            row.radius = DBL_MAX
+            for k in range(start, stop):
+                if not (neighbors[k] < lower[j] or neighbors[k] > upper[j]):
+                    with gil:
+                        raise ValueError("Rate-slice domain must preserve positive durations.")
+                row.radius = min(row.radius, 2 * fabs(neighbors[k] - row.center))
+            lower[j] = _slice_endpoint(&row, lower[j], &limited)
+            upper[j] = _slice_endpoint(&row, upper[j], &limited)
+    return limited

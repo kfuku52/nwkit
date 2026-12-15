@@ -3,39 +3,15 @@
 import numpy as np
 from scipy.stats import chi2
 
+from nwkit._kernels import rate_slice_endpoints
 
-def _slice_end(ages, limit, difference):
-    """Bracket outward from each estimate, then bisect all brackets together."""
-    inner = ages.copy()
-    outer = limit.copy()
-    found = np.zeros(len(ages), dtype=bool)
-    # A zero at the hard endpoint is also a valid crossing.
-    for fraction in (
-        1 / 32,
-        1 / 16,
-        1 / 8,
-        1 / 4,
-        1 / 2,
-        3 / 4,
-        7 / 8,
-        15 / 16,
-        31 / 32,
-        1,
-    ):
-        trial = ages + fraction * (limit - ages) if fraction < 1 else limit
-        crossed = ~found & (difference(trial) >= 0)
-        outer[crossed] = trial[crossed]
-        found |= crossed
-        if found.all():
-            break
-        inner[~found] = trial[~found]
-    if found.any():
-        for _ in range(48):
-            middle = inner + (outer - inner) * 0.5
-            above = difference(middle) >= 0
-            outer[above] = middle[above]
-            inner[~above] = middle[~above]
-    return outer, not found.all()
+
+def validate_rate_slice_model(rho, marginal):
+    if rho or marginal:
+        raise ValueError(
+            "rate-slice requires independent rates and branch-only or joint-map inference. "
+            "For sequences use --inference joint-map, or choose --uncertainty profile."
+        )
 
 
 def rate_slice_intervals(fit, problem, level=0.95):
@@ -47,10 +23,7 @@ def rate_slice_intervals(fit, problem, level=0.95):
     """
     if not 0 < level < 1:
         raise ValueError("Interval level must be between zero and one.")
-    if problem.rho or getattr(problem, "marginal", False):
-        raise ValueError(
-            "rate-slice requires independent rates and branch-only or joint-map inference."
-        )
+    validate_rate_slice_model(problem.rho, getattr(problem, "marginal", False))
     c, free, ages = problem.chronology, problem.free, fit.ages
     fit.interval_lower = fit.interval_upper = None
     if not len(free):
@@ -64,36 +37,25 @@ def rate_slice_intervals(fit, problem, level=0.95):
     p, q = c.constraint_parent, c.constraint_child
     np.maximum.at(lower, p, ages[q] + c.min_duration)
     np.minimum.at(upper, q, ages[p] - c.min_duration)
-    if np.any(lower[free] > ages[free] + 1e-10) or np.any(
-        upper[free] < ages[free] - 1e-10
-    ):
-        raise ValueError("Fitted ages violate rate-slice chronology bounds.")
-    # CSR rows enumerate the branches incident on each free age.
+    # CSR rows collect all incident edges, including those of repeated
+    # gene copies sharing one species age. Fixed groups retain point ages.
     design = problem.age_gradient_design.tocsr()
-    group = np.repeat(np.arange(len(free)), np.diff(design.indptr))
     edges = design.indices
-    center = ages[free]
-    neighbor = np.where(design.data > 0, ages[c.child[edges]], ages[c.parent[edges]])
-    log_duration = np.log(c.durations(ages)[edges])
+    neighbor = ages[np.where(design.data > 0, c.child[edges], c.parent[edges])]
     residual = np.log(fit.rates[edges]) - fit.log_rate_mean
     threshold = chi2.ppf(level, 1) * fit.log_rate_sd**2
-
-    def difference(trial):
-        change = log_duration - np.log(design.data * (trial[group] - neighbor))
-        return (
-            np.bincount(
-                group, weights=change * (2 * residual + change), minlength=len(free)
-            )
-            - threshold
-        )
-
-    left, left_limited = _slice_end(center, np.minimum(lower[free], center), difference)
-    right, right_limited = _slice_end(
-        center, np.maximum(upper[free], center), difference
+    limited = rate_slice_endpoints(
+        free,
+        np.asarray(design.indptr, dtype=np.intp),
+        neighbor,
+        residual,
+        ages,
+        lower,
+        upper,
+        threshold,
     )
-    fit.interval_lower, fit.interval_upper = ages.copy(), ages.copy()
-    fit.interval_lower[free], fit.interval_upper[free] = left, right
+    fit.interval_lower, fit.interval_upper = lower, upper
     fit.interval_status = "conditional-rate-slice"
-    if left_limited or right_limited:
+    if limited:
         fit.interval_status += "-domain-limited"
     fit.diagnostics.append("rate_slice_fixed_lengths_other_ages_and_clock_parameters")

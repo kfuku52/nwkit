@@ -184,6 +184,12 @@ def validate_backend_options(args):
     if args.backend == "native" and paml_options:
         raise ValueError("MCMCTree controls require --backend mcmctree.")
     if args.backend != "mcmctree":
+        if args.uncertainty == "rate-slice":
+            from nwkit.radte_rate_slice import validate_rate_slice_model
+
+            validate_rate_slice_model(
+                args.rate_correlation, args.inference == "marginal"
+            )
         return
     if not args.alignment or args.likelihood_summary:
         raise ValueError(
