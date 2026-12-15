@@ -28,6 +28,17 @@ class ConditionalTest:
     effective_replicates: int
 
 
+def _conditional_result(positive, clades, observed, individual, accepted):
+    p_value = individual.max(axis=0)
+    statistic = np.sign(observed[0]) * np.abs(observed).min(axis=0)
+    discordant = observed[0] * observed[1] <= 0
+    statistic[discordant] = 0.0
+    p_value[discordant] = 1.0
+    return ConditionalTest(
+        positive, clades, observed, individual, statistic, p_value, accepted
+    )
+
+
 @dataclass(frozen=True)
 class ConditionalHistories:
     """Tip states, ancestral root and number of 0-to-1 jumps below that root."""
@@ -126,16 +137,16 @@ def _unit_length(values, projection):
 class _Branch:
     """Probability of each summary given the parent's state, for every model."""
 
-    def __init__(self, transition, stride, duration, tip=None, children=None):
+    def __init__(self, transition, stride, duration, tip=None, children=None, weight=1):
         self.duration = duration
         self.tip = tip
         self.children = children
         self.stride = stride
         if tip is not None:
-            self.size = 1
-            self.codes = np.array([0, stride + 1])
+            self.size = weight
+            self.codes = np.array([0, weight * stride + 1])
             self.mass = transition
-            self.lookup = np.full(stride + 2, -1, dtype=int)
+            self.lookup = np.full(weight * stride + 2, -1, dtype=int)
             self.lookup[self.codes] = (0, 1)
             return
 
@@ -177,7 +188,7 @@ class _Branch:
 
     def summary(self, response):
         if self.tip is not None:
-            return int(response[self.tip]) * (self.stride + 1)
+            return int(response[self.tip]) * (self.size * self.stride + 1)
         a, b = self.children
         code = a.summary(response) + b.summary(response)
         if code // self.stride == self.size:
@@ -236,10 +247,18 @@ class ConditionalBinaryNull:
     Under the null, each rate/frequency pair has equal prior probability.
     A single model generates the entire tree. Root states are stationary.
     Rates are per mean root-to-tip distance. No latent gain count is assumed.
+    Optional binary conditioning_strata fix positive counts in both groups
+    during pruning and enter both GLS projections automatically.
     """
 
     def __init__(
-        self, tree, names, *, rates=DEFAULT_RATES, frequencies=DEFAULT_FREQUENCIES
+        self,
+        tree,
+        names,
+        *,
+        rates=DEFAULT_RATES,
+        frequencies=DEFAULT_FREQUENCIES,
+        conditioning_strata=None,
     ):
         _validate_ordinary_tree(tree, "original", allow_unary_root=True)
         self.n = len(names)
@@ -262,6 +281,24 @@ class ConditionalBinaryNull:
         rate = np.repeat(rates, len(frequencies))
         freq = np.tile(frequencies, len(rates))
         self.models = np.column_stack((rate, freq))
+        # Encode G + (number of group-0 tips + 1) * T above the clade
+        # digit. Subtree addition can never carry from G into T. "size"
+        # is then the all-positive code above the clade digit.
+        self._strata = None
+        self._base = self.n + 1
+        if conditioning_strata is not None:
+            strata = np.array(conditioning_strata, dtype=float, copy=True)
+            if strata.shape != (self.n,) or set(strata) != {0, 1}:
+                raise ValueError(
+                    "Expected binary strata with both 0 and 1 represented."
+                )
+            self._strata = strata
+            self._base = 1 + int(np.count_nonzero(strata == 0))
+            slots = self._base * (1 + int(strata.sum())) * (self.n + 1)
+            if slots * 2 * len(rate) * 8 > 512 * 1024**2:
+                raise ValueError(
+                    "Stratified root table exceeds 512 MiB. Use test(strata=...) for rejection sampling."
+                )
         positions = {name: i for i, name in enumerate(names)}
         nodes = list(tree.traverse("postorder"))
         if any(len(node.children) > 2 for node in nodes):
@@ -303,7 +340,14 @@ class ConditionalBinaryNull:
                 -1, 2, 2
             )
             duration = None if parent is None else distance / height
-            branches[node] = _Branch(transition, self.n + 1, duration, tip, children)
+            weight = (
+                self._base
+                if tip is not None and self._strata is not None and self._strata[tip]
+                else 1
+            )
+            branches[node] = _Branch(
+                transition, self.n + 1, duration, tip, children, weight
+            )
         self._root = branches[tree]
         # Only the statistic uses Brownian weights. The simulation law is
         # the conditioned CTMC above. Normalize to make branch units immaterial.
@@ -312,17 +356,21 @@ class ConditionalBinaryNull:
             _projection(shared + t * np.eye(self.n)) for t in (0.1, 1.0)
         )
 
-    def summary(self, response):
-        """Count positive tips and maximal all-positive subtrees, including singletons."""
+    def _response_code(self, response):
         y = np.asarray(response, dtype=float)
         if y.shape != (self.n,) or set(y) != {0, 1}:
             raise ValueError("Expected a complete binary response with both states.")
-        return divmod(self._root.summary(y), self.n + 1)
+        return self._root.summary(y)
+
+    def summary(self, response):
+        """Count positive tips and maximal all-positive subtrees, including singletons."""
+        code, clades = divmod(self._response_code(response), self.n + 1)
+        t, g = divmod(code, self._base)
+        return g + t, clades
 
     def _condition(self, response):
-        n, k = self.summary(response)
         root = self._root
-        index = np.searchsorted(root.codes, n * (self.n + 1) + k)
+        index = root.lookup[self._response_code(response)]
         mass = root.mass[:, 0, index]
         total = mass.sum()
         if not np.isfinite(total) or total <= 0:
@@ -332,7 +380,7 @@ class ConditionalBinaryNull:
         return index, mass / total
 
     def model_weights(self, response):
-        """Probabilities in models order, conditional only on the two counts."""
+        """Probabilities in models order, conditional on all specified counts."""
         return self._condition(response)[1]
 
     def sample(self, response, *, replicates, seed):
@@ -390,6 +438,36 @@ class ConditionalBinaryNull:
         self._root.draw(rng, model, 0, np.full(replicates, index), simulated, record)
         return ConditionalHistories(simulated, root, gains)
 
+    def _design(self, response, predictors, covariates, strata):
+        positive, clades = self.summary(response)
+        x = np.asarray(predictors, dtype=float)
+        if x.ndim != 2 or x.shape[0] != self.n or not np.isfinite(x).all():
+            raise ValueError("Expected a finite tip by predictor matrix.")
+        # Center before projecting so a large constant offset cancels.
+        variable = x.max(axis=0) != x.min(axis=0)
+        centered = x[:, variable].T
+        centered = centered - centered.mean(axis=1, keepdims=True)
+        y = np.asarray(response, dtype=float)[None, :] - positive / self.n
+        strata = None if strata is None else np.asarray(strata, dtype=float)
+        if self._strata is not None:
+            if strata is not None and not np.array_equal(strata, self._strata):
+                raise ValueError("Strata differ from the conditioned tree.")
+            strata = self._strata
+        basis = _adjustment_basis(self.n, covariates, strata)
+        projections = self._projections
+        if basis is not None:
+            y, valid = _residuals(y, basis)
+            if not valid[0]:
+                raise ConditionalTestUnavailable(
+                    "Response is explained by the adjustment design."
+                )
+            centered, valid = _residuals(centered, basis)
+            centered = centered[valid]
+            variable[variable] = valid
+            projections = tuple(_adjusted_projection(p, basis) for p in projections)
+        weights = [_unit_length(centered, p) @ p for p in projections]
+        return positive, clades, variable, y, basis, projections, weights
+
     def test(
         self,
         response,
@@ -412,35 +490,20 @@ class ConditionalBinaryNull:
         Continuous covariates enter the statistic only. Check
         effective_replicates for the actual Monte Carlo resolution.
         """
-        positive, clades = self.summary(response)
-        x = np.asarray(predictors, dtype=float)
-        if x.ndim != 2 or x.shape[0] != self.n or not np.isfinite(x).all():
-            raise ValueError("Expected a finite tip by predictor matrix.")
         if not isinstance(replicates, (int, np.integer)) or replicates < 2:
             raise ValueError("At least two replicates are required.")
         if gain_count is not None:
             if not isinstance(gain_count, (int, np.integer)) or gain_count < 0:
                 raise ValueError("Expected a nonnegative integer gain count.")
-        # Center before projecting so a large constant offset cancels.
-        variable = x.max(axis=0) != x.min(axis=0)
-        centered = x[:, variable].T
-        centered = centered - centered.mean(axis=1, keepdims=True)
-        y = np.asarray(response, dtype=float)[None, :] - positive / self.n
-        strata = None if strata is None else np.asarray(strata, dtype=float)
-        basis = _adjustment_basis(self.n, covariates, strata)
-        projections = self._projections
-        if basis is not None:
-            y, valid = _residuals(y, basis)
-            if not valid[0]:
-                raise ConditionalTestUnavailable(
-                    "Response is explained by the adjustment design."
-                )
-            centered, valid = _residuals(centered, basis)
-            centered = centered[valid]
-            variable[variable] = valid
-            projections = tuple(_adjusted_projection(p, basis) for p in projections)
-        weights = [_unit_length(centered, p) @ p for p in projections]
-        observed = np.full((2, x.shape[1]), np.nan)
+        positive, clades, variable, y, basis, projections, weights = self._design(
+            response, predictors, covariates, strata
+        )
+        strata = (
+            None
+            if self._strata is not None or strata is None
+            else np.asarray(strata, dtype=float)
+        )
+        observed = np.full((2, len(variable)), np.nan)
         for i, p in enumerate(projections):
             observed[i, variable] = (_unit_length(y, p) @ weights[i].T)[0]
         # Ties can be displaced by equivalent floating-point dot products.
@@ -477,11 +540,4 @@ class ConditionalBinaryNull:
             )
         individual = np.full_like(observed, np.nan)
         individual[:, variable] = (exceed + 1.0) / (accepted + 1)
-        p_value = individual.max(axis=0)
-        statistic = np.sign(observed[0]) * np.abs(observed).min(axis=0)
-        discordant = observed[0] * observed[1] <= 0
-        statistic[discordant] = 0.0
-        p_value[discordant] = 1.0
-        return ConditionalTest(
-            positive, clades, observed, individual, statistic, p_value, accepted
-        )
+        return _conditional_result(positive, clades, observed, individual, accepted)

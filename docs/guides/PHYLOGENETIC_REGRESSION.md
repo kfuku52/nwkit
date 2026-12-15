@@ -1271,6 +1271,77 @@ adjustment design makes the test unavailable. Predictors explained by the
 design receive missing values individually. The procedure cannot identify
 unobserved detection probabilities or remove arbitrary trait-dependent bias.
 
+#### Direct stratification and multiple testing
+
+For rare matching counts, pass `conditioning_strata` to the constructor.
+The pruning tables then track positive tips in each group and maximal
+positive clades. Each draw already matches both groups. This also applies
+to `sample`, `sample_histories`, `model_weights` and `test`. The original
+`test(strata=...)` on an unstratified object still uses a proposal budget.
+Do not expect the same random stream between methods. Both use the binary
+indicator automatically in the statistic. Direct stratification requires
+larger tables. The dense root workspace alone scales with the product of
+both group sizes, the tip count and the model count. Construction rejects
+a root workspace estimate above 512 MiB. Total memory can exceed this.
+
+```python
+from nwkit.conditional_binary import ConditionalBinaryNull
+from nwkit.conditional_multiple import test_family
+
+model = ConditionalBinaryNull(tree, names, conditioning_strata=source_indicator)
+family = test_family(
+    model, y, X, covariates=quality[:, None],
+    replicates=19999, seed=17, alpha=0.05, workers=1,
+)
+print(family.raw.p_value, family.discrete_by, family.tarone_reject)
+```
+
+Use one prespecified family, tip set, tree and design per call. Pass
+`planned=` to include additional untestable columns. Constant and skipped
+columns count as point masses at one for adjustment. Reported P-values
+for unavailable predictors remain missing and rejection flags are false.
+Workers share the draws and parallelize ranking across predictors.
+Two float64 matrices of shape tips × N hold transformed responses,
+where N includes the observed row. Predictor batches avoid materializing
+all N × predictors ranks at once.
+
+For every row in this pool, compute both two-sided component ranks with
+inclusive ties and the same numerical tolerance. The raw rank is the
+larger rank, or N for conflicting or zero signs. Keep duplicate patterns.
+Write F_i(t) for the fraction of rows with raw rank/N at most t in column
+i, and S(t) for the sum of those fractions over all m planned columns.
+
+| Field | Interpretation |
+|---|---|
+| `raw_bh`, `raw_by` | Standard BH and BY adjusted values from the original test |
+| `calibrated_p`, `calibrated_bh` | F_i at the observed value and its BH adjustment, exploratory under dependence |
+| `discrete_by` | BY step-up on S(t)/m, using the shared finite pool |
+| `minimum_p` | Minimum raw value in that pool, not the minimum across every possible CTMC pattern |
+| `tarone_k`, `tarone_testable` | Smallest k with at most k minima ≤ alpha/k, and that count |
+| `tarone_reject` | Raw value ≤ alpha/k at the specified alpha |
+| `discrete_bonferroni` | S(t) capped at one |
+| `minp` | Fraction of rows whose across-column minimum is at most the observed raw value |
+
+The following argument is conditional on the unordered pool and fixed design.
+Each true null must have the stated conditional CDF, as when its observed
+row is uniform among the N positions. For discrete BY let H be the harmonic
+sum through m. At step j take the largest grid value t_j with
+S(t_j) ≤ alpha j/H, using zero if needed. A null falling in
+(t_{j−1}, t_j] can contribute at most 1/j to the false discovery proportion.
+Summing gives the bound S(t_m)/m + sum over j < m of
+S(t_j)/(j(j+1)), at most alpha. This uses the
+[BY dependence argument](https://www.math.tau.ac.il/~ybenja/MyPapers/benjamini_yekutieli_ANNSTAT2001.pdf)
+with pooled CDFs. No independence of columns enters that bound.
+
+The [Tarone](https://pubmed.ncbi.nlm.nih.gov/2364136/) and
+[discrete Bonferroni](https://arxiv.org/abs/1711.08147) comparisons target
+familywise error. Shared-row minP is a global-null comparison. Mixed true
+and false hypotheses can change the conditional distributions because all
+columns share one trait. Neither subset pivotality nor conditional
+exchangeability is ensured by residualizing covariates. Evaluate these
+assumptions and simulate false discoveries and power for the application.
+Do not select a correction by its number of rejections.
+
 #### Sensitivity to the number of gains
 
 ```python

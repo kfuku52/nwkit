@@ -336,3 +336,43 @@ def test_explained_null_draws_are_kept_and_collinear_predictors_are_missing():
     assert np.isnan(test.p_value[0]) and np.isfinite(test.p_value[1])
     missing = null.test(y, z, covariates=z, **args)
     assert np.isnan(missing.p_value).all()
+
+
+def test_direct_stratification_matches_exhaustive_law():
+    source = np.array([0, 1, 1, 0, 1])
+    null = ConditionalBinaryNull(
+        Tree(TREE, parser=1),
+        NAMES,
+        conditioning_strata=source,
+        rates=[0.2, 2.0],
+        frequencies=[0.25, 0.7],
+    )
+    models = [enumerate_patterns(r, p) for r, p in null.models]
+    events = {z: (summary(z), source @ z) for z in models[0] if len(set(z)) == 2}
+    for y, event in events.items():
+        assert null.summary(y) == event[0]
+        masses = np.array(
+            [sum(m[z] for z in events if events[z] == event) for m in models]
+        )
+        np.testing.assert_allclose(
+            null._root.mass[:, 0, null._condition(y)[0]], masses, rtol=1e-12
+        )
+        np.testing.assert_allclose(
+            null.model_weights(y), masses / masses.sum(), rtol=1e-12
+        )
+    y = (1, 0, 1, 0, 0)
+    draws = null.sample(y, replicates=20000, seed=28)
+    np.testing.assert_array_equal(
+        draws, null.sample_histories(y, replicates=20000, seed=28).tips
+    )
+    patterns, counts = np.unique(draws, axis=0, return_counts=True)
+    assert set(map(tuple, patterns)) == {z for z in events if events[z] == events[y]}
+    probs = np.array([sum(m[tuple(z)] for m in models) for z in patterns])
+    probs /= probs.sum()
+    assert np.all(
+        abs(counts / len(draws) - probs) < 6 * np.sqrt(probs * (1 - probs) / len(draws))
+    )
+    with pytest.raises(ValueError, match="differ"):
+        null.test(y, draws[:2].T, strata=1 - source, replicates=10, seed=8)
+    with pytest.raises(ValueError, match="binary strata"):
+        ConditionalBinaryNull(Tree(TREE, parser=1), NAMES, conditioning_strata=[0] * 5)
