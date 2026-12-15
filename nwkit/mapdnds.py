@@ -301,7 +301,11 @@ def _mapped_outputs(args, model, lengths, data):
     )
     text = {
         "outfile": table.sort_values("branch_id").to_csv(
-            sep="\t", index=False, na_rep="NA", float_format="%.17g"
+            sep="\t",
+            index=False,
+            na_rep="NA",
+            float_format="%.17g",
+            lineterminator="\n",
         )
     }
     for role, key in [("dn_tree_out", "n"), ("ds_tree_out", "s")]:

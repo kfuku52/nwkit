@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.6] - 2026-12-15
+
+- Write each `mapdnds` branch on one TSV line on Windows. Leave newline
+  translation to the output stream so file and stdout results agree.
+
 ## [0.50.5] - 2026-12-15
 
 - Infer unrooted BioNJ and neighbor-joining trees directly from square distance

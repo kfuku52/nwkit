@@ -1,5 +1,6 @@
 import gzip
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +33,7 @@ FIXED = [
 ]
 
 
-def test_joint_fit_and_replay(tmp_path, capsys):
+def test_joint_fit_and_replay(tmp_path, capsys, monkeypatch):
     args = inputs(tmp_path)
     model = tmp_path / "fit.json"
     assert main([*args, "--fit-only", "yes", "--model-out", str(model)]) == 0
@@ -42,6 +43,8 @@ def test_joint_fit_and_replay(tmp_path, capsys):
     assert data["fit"]["boundary_parameters"] == ["gamma_shape"]
     tree = Tree(data["tree"], parser=1)
     assert tree.children[0].dist / tree.children[1].dist == pytest.approx(0.8)
+    # Exercise the Windows pandas default even when testing on POSIX.
+    monkeypatch.setattr(os, "linesep", "\r\n")
     mapped = tmp_path / "branch.tsv"
     assert main([*args, "-o", str(mapped)]) == 0
     dn, ds = tmp_path / "dn.nwk", tmp_path / "ds.nwk"
@@ -236,7 +239,8 @@ def test_direct_compressed_annotated_tree_and_replay(tmp_path):
 def test_resolve_species_codes(tmp_path):
     codes = tmp_path / "codes.tsv"
     codes.write_text(
-        "\ufeff# optional overrides\nspecies\tgenetic_code\tsource\nGenus one\t11\ttest\nOther\t2\ttest\n"
+        "# optional overrides\nspecies\tgenetic_code\tsource\nGenus one\t11\ttest\nOther\t2\ttest\n",
+        encoding="utf-8-sig",
     )
     labels = tmp_path / "labels.tsv"
     labels.write_text(
