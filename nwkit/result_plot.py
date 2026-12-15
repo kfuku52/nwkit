@@ -266,6 +266,44 @@ def _plot_events(ax, events, *, batch):
                 ax.scatter([a], [b], **options).set_gid(gid)
 
 
+def _plot_branches(ax, data, x, y, *, gene, batch):
+    tree = data.gene if gene else data.species
+    index = data.gene_index if gene else data.species_index
+    rows = data.events if gene else data.species_rows
+    branch_color = "#94a3b8" if not gene and _uses_reference_species(data) else INK
+    if batch:
+        branches = [
+            [(x[n.up], y[n.up]), (x[n.up], y[n]), (x[n], y[n])]
+            for n in tree.traverse()
+            if n is not tree
+        ]
+        ax.add_collection(
+            LineCollection(
+                branches,
+                colors=branch_color,
+                linewidths=1.05,
+                capstyle="round",
+                joinstyle="round",
+                zorder=2,
+            ),
+            autolim=False,
+        )
+    for node in tree.traverse():
+        if not batch and node is not tree:
+            (line,) = ax.plot(
+                [x[node.up], x[node.up], x[node]],
+                [y[node.up], y[node], y[node]],
+                color=branch_color,
+                linewidth=1.05,
+                solid_capstyle="round",
+                zorder=2,
+            )
+            line.set_gid("branch:" + index.clade_id_for_node(node))
+        if data.dated:
+            sid = index.clade_id_for_node(node)
+            _draw_node_intervals(ax, rows[sid], y[node], sid, gene, node.is_leaf, data)
+
+
 def _draw_tree_panel(ax, data, *, gene, font_size, extent=None, batch=False):
     # Both limits are set explicitly below. Recomputing sticky edges after
     # each collection otherwise visits every preceding artist.
@@ -295,37 +333,7 @@ def _draw_tree_panel(ax, data, *, gene, font_size, extent=None, batch=False):
                 age, color="#a8bfd3", linestyle="--", linewidth=0.8, zorder=0
             )
             line.set_gid("shared-speciation-age")
-    if batch:
-        branches = [
-            [(x[n.up], y[n.up]), (x[n.up], y[n]), (x[n], y[n])]
-            for n in tree.traverse()
-            if n is not tree
-        ]
-        ax.add_collection(
-            LineCollection(
-                branches,
-                colors="#94a3b8" if reference_species else INK,
-                linewidths=1.05,
-                capstyle="round",
-                joinstyle="round",
-                zorder=2,
-            ),
-            autolim=False,
-        )
-    for node in tree.traverse():
-        if not batch and node is not tree:
-            (line,) = ax.plot(
-                [x[node.up], x[node.up], x[node]],
-                [y[node.up], y[node], y[node]],
-                color="#94a3b8" if reference_species else INK,
-                linewidth=1.05,
-                solid_capstyle="round",
-                zorder=2,
-            )
-            line.set_gid("branch:" + index.clade_id_for_node(node))
-        if data.dated:
-            sid = index.clade_id_for_node(node)
-            _draw_node_intervals(ax, rows[sid], y[node], sid, gene, node.is_leaf, data)
+    _plot_branches(ax, data, x, y, gene=gene, batch=batch)
     span = extent if data.dated else max(x.values(), default=1.0) or 1.0
     deepest = max(x.values())
     label_x = -0.035 * span if data.dated else deepest + 0.05 * span
