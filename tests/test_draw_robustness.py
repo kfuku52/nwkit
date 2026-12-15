@@ -612,3 +612,39 @@ def test_crossing_sweep_matches_exhaustive_branch_pairs():
     )
     assert _count_branch_crossings(lines) == (exhaustive, True)
     assert _count_branch_crossings(lines, segment_limit=53) == (0, False)
+
+
+def test_collision_iterations_remeasure_only_moved_annotations(monkeypatch):
+    import matplotlib.pyplot as plt
+
+    from nwkit import draw_quality
+
+    fig, ax = plt.subplots()
+    a, b = [
+        ax.annotate("same", (0.5, 0.5), xytext=(0, 0), textcoords="offset points")
+        for _ in range(2)
+    ]
+    artists = [
+        draw_quality.DrawingArtist(a, "node_label"),
+        draw_quality.DrawingArtist(b, "node_label", movable=True),
+    ]
+    original = draw_quality.measure_figure_renderer
+    renders = []
+
+    def measure(figure):
+        renders.append(figure)
+        return original(figure)
+
+    monkeypatch.setattr(draw_quality, "measure_figure_renderer", measure)
+    try:
+        report = draw_quality.evaluate_drawing(fig, artists, [])
+        assert report["initial_collision_count"] == 1
+        assert report["final_collision_count"] == 0
+        assert renders == [fig]
+        check = draw_quality.evaluate_drawing(fig, artists, [], policy="ignore")
+        assert check["annotation_occupied_fraction"] == pytest.approx(
+            report["annotation_occupied_fraction"]
+        )
+        assert check["final_collision_count"] == 0
+    finally:
+        plt.close(fig)

@@ -188,22 +188,33 @@ def measure_figure_renderer(figure):
     return figure.canvas.get_renderer()
 
 
-def _artist_bounds(figure, artists):
-    renderer = measure_figure_renderer(figure)
+def _artist_bounds(figure, artists, extents=None):
+    # Only annotation offsets change during collision resolution. The fitting
+    # pass invalidates all extents whenever the axes are resized.
+    renderer = (
+        figure.canvas.get_renderer() if extents else measure_figure_renderer(figure)
+    )
     bounds = {}
     for item in artists:
         if not item.artist.get_visible():
             continue
+        key = id(item.artist)
+        if extents is None or key not in extents:
+            box = item.artist.get_window_extent(renderer=renderer)
+            if extents is not None:
+                extents[key] = box
+        else:
+            box = extents[key]
         if item.kind == "tip_track" and hasattr(item.artist, "offsetbox"):
             bounds[id(item)] = item.artist.offsetbox.get_window_extent(renderer)
         else:
-            bounds[id(item)] = item.artist.get_window_extent(renderer=renderer)
+            bounds[id(item)] = box
     return bounds
 
 
-def _find_collisions(figure, artists, branch_lines):
+def _find_collisions(figure, artists, branch_lines, *, extents=None):
     visible = [item for item in artists if item.artist.get_visible()]
-    bounds = _artist_bounds(figure, visible)
+    bounds = _artist_bounds(figure, visible, extents)
     collisions: list[tuple] = []
     if not visible:
         return collisions, bounds, True
@@ -359,6 +370,8 @@ def evaluate_drawing(
     policy="resolve",
     max_iterations=24,
     emit_warning=True,
+    *,
+    extents=None,
 ):
     """Resolve movable text collisions and return a serializable report."""
 
@@ -367,8 +380,10 @@ def evaluate_drawing(
         raise ValueError(
             "'--collision-policy' must be resolve, warn, error, or ignore."
         )
+    if extents is None:
+        extents = {}
     initial, bounds, branch_check_complete = _find_collisions(
-        figure, artists, branch_lines
+        figure, artists, branch_lines, extents=extents
     )
     final = initial
     iterations = 0
@@ -388,12 +403,13 @@ def evaluate_drawing(
         def restore(state):
             for item, position, total_shift in state:
                 item.artist.set_position(position)
+                extents.pop(id(item.artist), None)
                 item.total_shift = total_shift
 
         best_state = snapshot()
         best_score = (len(initial), 0.0)
+        collisions = initial
         for _iterations in range(1, int(max_iterations) + 1):
-            collisions, bounds, _ = _find_collisions(figure, artists, branch_lines)
             score = (
                 len(collisions),
                 sum(item.total_shift for item in movable),
@@ -440,19 +456,24 @@ def evaluate_drawing(
                         )
                         if projection < 0.0:
                             direction = -1.0
-                    moved = target.shift(direction * 1.75) or moved
+                    if target.shift(direction * 1.75):
+                        extents.pop(id(target.artist), None)
+                        moved = True
             if not collisions or not moved:
                 break
-        candidate, _, _ = _find_collisions(figure, artists, branch_lines)
+            collisions, bounds, _ = _find_collisions(
+                figure, artists, branch_lines, extents=extents
+            )
         candidate_score = (
-            len(candidate),
+            len(collisions),
             sum(item.total_shift for item in movable),
         )
         if candidate_score > best_score:
             restore(best_state)
-        final, bounds, branch_check_complete = _find_collisions(
-            figure, artists, branch_lines
-        )
+            collisions, bounds, branch_check_complete = _find_collisions(
+                figure, artists, branch_lines, extents=extents
+            )
+        final = collisions
     branch_crossing_count, branch_crossing_check_complete = _count_branch_crossings(
         branch_lines
     )
