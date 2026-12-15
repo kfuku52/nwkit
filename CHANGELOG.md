@@ -4,6 +4,16 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.4] - 2026-12-15
+
+- Add [`mapdnds`](docs/guides/MAPDNDS.md) to fit a shared codon model
+  and map synonymous and nonsynonymous substitutions onto a rooted tree.
+  Report expected counts separately from opportunity-normalized dN and dS,
+  and save fitted models for checked replay.
+- Read compressed CDS alignments, annotated trees and species genetic-code
+  overrides directly. Use parallel subtree and site blocks to limit memory
+  on large trees.
+
 ## [0.50.3] - 2026-12-15
 
 - Speed up RADTE profile intervals with verified bracket proposals, reusable
