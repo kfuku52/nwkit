@@ -1,13 +1,44 @@
 """Conditional randomization of a binary tip trait under a two-state CTMC."""
 
+from dataclasses import dataclass
+
 import numpy as np
 
-from nwkit.ordinary_regression import _validate_ordinary_tree
+from nwkit.ordinary_regression import (
+    _validate_ordinary_tree,
+    build_phylogenetic_covariance,
+)
 
 # Equal prior mass on normalized rates and stationary frequencies. The
 # conditioning event reweights these combinations before any predictor is seen.
 DEFAULT_RATES = (0.25, 1.0, 4.0, 16.0)
 DEFAULT_FREQUENCIES = (0.2, 0.5, 0.8)
+
+
+@dataclass(frozen=True)
+class ConditionalTest:
+    """Per-predictor results. Component rows follow the order of the two weights."""
+
+    positive_tips: int
+    positive_clades: int
+    correlations: np.ndarray
+    component_p_values: np.ndarray
+    statistic: np.ndarray
+    p_value: np.ndarray
+
+
+def _projection(covariance):
+    """GLS precision after projecting out the intercept."""
+    precision = np.linalg.inv(covariance)
+    direction = precision.sum(axis=0)
+    return precision - np.outer(direction, direction) / direction.sum()
+
+
+def _unit_length(values, projection):
+    length = np.sqrt(np.sum(values * (values @ projection), axis=1))
+    if not np.isfinite(length).all() or np.any(length <= 0):
+        raise ArithmeticError("Invalid phylogenetic contrast length.")
+    return values / length[:, None]
 
 
 class _Branch:
@@ -123,7 +154,7 @@ class ConditionalBinaryNull:
     def __init__(
         self, tree, names, *, rates=DEFAULT_RATES, frequencies=DEFAULT_FREQUENCIES
     ):
-        _validate_ordinary_tree(tree, "original")
+        _validate_ordinary_tree(tree, "original", allow_unary_root=True)
         self.n = len(names)
         if len(set(names)) != self.n or set(names) != {
             tip.name for tip in tree.leaves()
@@ -146,14 +177,22 @@ class ConditionalBinaryNull:
         self.models = np.column_stack((rate, freq))
         positions = {name: i for i, name in enumerate(names)}
         nodes = list(tree.traverse("postorder"))
-        if any(len(node.children) != 2 for node in nodes if not node.is_leaf):
+        if any(len(node.children) > 2 for node in nodes):
             raise ValueError("Conditional simulation requires a bifurcating tree.")
         height = np.mean([tree.get_distance(tree, tip) for tip in tree.leaves()])
         if not np.isfinite(height) or height <= 0:
             raise ValueError("Expected positive finite mean root-to-tip distance.")
         branches: dict[object, _Branch] = {}
-        first_name = {}
+        first_name: dict[object, str] = {}
         for node in nodes:
+            # Missing-tip masks can retain unary paths, including a root
+            # stem. Compose consecutive CTMC lengths without changing the
+            # input tree, its Brownian covariance or the height denominator.
+            if len(node.children) == 1:
+                child = node.children[0]
+                branches[node] = branches.pop(child)
+                first_name[node] = first_name[child]
+                continue
             tip = None
             children = None
             if node.is_leaf:
@@ -163,8 +202,14 @@ class ConditionalBinaryNull:
                 a, b = sorted(node.children, key=first_name.__getitem__)
                 first_name[node] = first_name[a]
                 children = (branches.pop(a), branches.pop(b))
-            # Root rows are identical, so parent state zero is a dummy.
-            change = 1.0 if node.is_root else -np.expm1(-rate * (node.dist / height))
+            parent = node.up
+            distance = 0.0 if node.is_root else node.dist
+            while parent is not None and len(parent.children) == 1:
+                if not parent.is_root:
+                    distance += parent.dist
+                parent = parent.up
+            # A stationary root stays stationary along a shared stem.
+            change = 1.0 if parent is None else -np.expm1(-rate * (distance / height))
             gain = freq * change
             loss = (1 - freq) * change
             transition = np.stack((1 - gain, gain, loss, 1 - loss), axis=1).reshape(
@@ -172,6 +217,12 @@ class ConditionalBinaryNull:
             )
             branches[node] = _Branch(transition, self.n + 1, tip, children)
         self._root = branches[tree]
+        # Only the statistic uses Brownian weights. The simulation law is
+        # the conditioned CTMC above. Normalize to make branch units immaterial.
+        shared = build_phylogenetic_covariance(tree, names) / height
+        self._projections = tuple(
+            _projection(shared + t * np.eye(self.n)) for t in (0.1, 1.0)
+        )
 
     def summary(self, response):
         """Count positive tips and maximal all-positive subtrees, including singletons."""
@@ -206,3 +257,51 @@ class ConditionalBinaryNull:
         simulated = np.empty((replicates, self.n), dtype=np.int8)
         self._root.draw(rng, model, 0, np.full(replicates, index), simulated)
         return simulated
+
+    def test(self, response, predictors, *, replicates, seed):
+        """Test each predictor with two fixed phylogenetic correlations.
+
+        Require sign concordance. Take the larger two-sided Monte Carlo P
+        across both weightings. The statistic is the weaker signed correlation,
+        or zero if discordant. All predictors and weights share each draw.
+        """
+        positive, clades = self.summary(response)
+        x = np.asarray(predictors, dtype=float)
+        if x.ndim != 2 or x.shape[0] != self.n or not np.isfinite(x).all():
+            raise ValueError("Expected a finite tip by predictor matrix.")
+        if not isinstance(replicates, (int, np.integer)) or replicates < 2:
+            raise ValueError("At least two replicates are required.")
+        # Center before projecting so a large constant offset cancels.
+        variable = x.max(axis=0) != x.min(axis=0)
+        centered = x[:, variable].T
+        centered = centered - centered.mean(axis=1, keepdims=True)
+        y = np.asarray(response, dtype=float)[None, :] - positive / self.n
+        weights = [_unit_length(centered, p) @ p for p in self._projections]
+        observed = np.full((2, x.shape[1]), np.nan)
+        for i, p in enumerate(self._projections):
+            observed[i, variable] = (_unit_length(y, p) @ weights[i].T)[0]
+        # Ties can be displaced by equivalent floating-point dot products.
+        threshold = np.abs(observed[:, variable]) - 64 * self.n * np.finfo(float).eps
+        exceed = np.zeros(threshold.shape, dtype=np.int64)
+        rng = np.random.default_rng(seed)
+        for start in range(0, replicates, 4096):
+            draws = self.sample(
+                response, replicates=min(4096, replicates - start), seed=rng
+            )
+            centered_draws = draws - positive / self.n
+            for i, p in enumerate(self._projections):
+                unit = _unit_length(centered_draws, p)
+                for begin in range(0, weights[i].shape[0], 512):
+                    part = slice(begin, begin + 512)
+                    null = unit @ weights[i][part].T
+                    exceed[i, part] += (np.abs(null) >= threshold[i, part]).sum(axis=0)
+        individual = np.full_like(observed, np.nan)
+        individual[:, variable] = (exceed + 1.0) / (replicates + 1)
+        p_value = individual.max(axis=0)
+        statistic = np.sign(observed[0]) * np.abs(observed).min(axis=0)
+        discordant = observed[0] * observed[1] <= 0
+        statistic[discordant] = 0.0
+        p_value[discordant] = 1.0
+        return ConditionalTest(
+            positive, clades, observed, individual, statistic, p_value
+        )

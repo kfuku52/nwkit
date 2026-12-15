@@ -106,3 +106,95 @@ def test_reject_invalid_models_and_tips():
     y = [0, 0, 1, 1, 0]
     with pytest.raises(ValueError, match="replicates"):
         null.sample(y, replicates=0, seed=1)
+
+
+def test_test_matches_direct_gls_correlations_and_inclusive_ranks():
+    y = np.array([1, 0, 0, 1, 0])
+    x = np.array([2.0, 1.0, 0.0, 3.0, 0.0])
+    tree = Tree(TREE, parser=1)
+    model = ConditionalBinaryNull(tree, NAMES)
+    samples = model.sample(y, replicates=199, seed=283)
+    matrix = np.column_stack((x, 2 * x + 8, -x, np.ones(5)))
+    result = model.test(y, matrix, replicates=199, seed=283)
+    assert (result.positive_tips, result.positive_clades) == (2, 2)
+    assert np.isnan(result.p_value[-1])
+    np.testing.assert_allclose(
+        result.statistic[:3], result.statistic[0] * np.array([1, 1, -1])
+    )
+    np.testing.assert_allclose(result.p_value[:3], result.p_value[0])
+    # Independent direct GLS via weighted centering in the original coordinates.
+    k = np.array(
+        [
+            [1, 0.8, 0.2, 0, 0],
+            [0.8, 1, 0.2, 0, 0],
+            [0.2, 0.2, 1, 0, 0],
+            [0, 0, 0, 1, 0.5],
+            [0, 0, 0, 0.5, 1],
+        ]
+    )
+    for i, noise in enumerate([0.1, 1.0]):
+        precision = np.linalg.solve(k + noise * np.eye(5), np.eye(5))
+        w = precision.sum(axis=0)
+        d = np.vstack((y, samples))
+        d = d - (d @ w)[:, None] / w.sum()
+        centered = x - x @ w / w.sum()
+        r = (d @ precision @ centered) / np.sqrt(
+            (centered @ precision @ centered) * np.sum(d * (d @ precision), axis=1)
+        )
+        assert result.correlations[i, 0] == pytest.approx(r[0])
+        expected = (1 + np.sum(abs(r[1:]) >= abs(r[0]) - 1e-12)) / 200
+        assert result.component_p_values[i, 0] == expected
+    assert result.p_value[0] == max(result.component_p_values[:, 0])
+    # Multiple predictors, including empty variance, do not change draws.
+    single = model.test(y, x[:, None], replicates=199, seed=283)
+    np.testing.assert_equal(single.p_value, result.p_value[:1])
+
+
+def test_discordance_and_irreducible_ties():
+    tree = Tree(TREE, parser=1)
+    model = ConditionalBinaryNull(tree, NAMES)
+    y = np.array([1, 0, 0, 1, 0])
+    # Construct a predictor with opposite projected signs.
+    x = np.linalg.lstsq(
+        np.stack([p @ y for p in model._projections]), [1.0, -1.0], rcond=None
+    )[0]
+    result = model.test(y, x[:, None], replicates=137, seed=31)
+    assert result.correlations[0, 0] > 0 > result.correlations[1, 0]
+    assert result.p_value[0] == 1 and result.statistic[0] == 0
+    # There is just one three-tip clade on this tree. Every draw ties.
+    fixed = model.test(
+        [1, 1, 1, 0, 0], np.arange(5.0)[:, None], replicates=4217, seed=12
+    )
+    np.testing.assert_array_equal(fixed.component_p_values, np.ones((2, 1)))
+    with pytest.raises(ValueError, match="replicates"):
+        model.test(y, x[:, None], replicates=1, seed=1)
+    with pytest.raises(ValueError, match="predictor"):
+        model.test(y, np.full((5, 1), np.nan), replicates=9, seed=1)
+
+
+def test_missing_tip_paths_preserve_history_without_altering_the_tree():
+    base = Tree(TREE, parser=1)
+    unaries = Tree(TREE.replace("c:0.8", "((c:0.3):0.1):0.4"), parser=1)
+    y = [1, 1, 0, 0, 1]
+    x = np.array([1, 3, 6, 4, 2])[:, None]
+    before = unaries.write()
+    ref = ConditionalBinaryNull(base, NAMES)
+    other = ConditionalBinaryNull(unaries, NAMES)
+    np.testing.assert_allclose(ref.model_weights(y), other.model_weights(y))
+    np.testing.assert_array_equal(
+        ref.sample(y, replicates=100, seed=5), other.sample(y, replicates=100, seed=5)
+    )
+    np.testing.assert_allclose(
+        ref.test(y, x, replicates=100, seed=5).correlations,
+        other.test(y, x, replicates=100, seed=5).correlations,
+    )
+    assert unaries.write() == before
+    stem = Tree("(" + TREE[:-1] + ":0.8);", parser=1)
+    retained = ConditionalBinaryNull(stem, NAMES)
+    assert retained.summary(y) == (3, 2)
+    # A stationary root stays stationary, but the shared stem contributes to
+    # mean tree height, scaling transition rates below it by 1 / 1.8.
+    equivalent = ConditionalBinaryNull(
+        base, NAMES, rates=np.array([0.25, 1.0, 4.0, 16.0]) / 1.8
+    )
+    np.testing.assert_allclose(retained.model_weights(y), equivalent.model_weights(y))

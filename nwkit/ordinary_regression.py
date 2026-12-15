@@ -220,7 +220,9 @@ class OrdinaryRegressionArtifacts:
     predictor_tip_summary: pd.DataFrame | None = None
 
 
-def _validate_ordinary_tree(tree, branch_length: str) -> None:
+def _validate_ordinary_tree(
+    tree, branch_length: str, *, allow_unary_root=False
+) -> None:
     validate_unique_named_leaves(
         tree,
         option_name="--tree",
@@ -229,7 +231,7 @@ def _validate_ordinary_tree(tree, branch_length: str) -> None:
     if len(list(tree.leaves())) < 3:
         raise ValueError("'--tree' must contain at least three tips for regression.")
     require_rooted(tree, "'--tree' must be rooted with two root descendants.")
-    if len(tree.children) != 2:
+    if len(tree.children) != 2 and not (allow_unary_root and len(tree.children) == 1):
         raise ValueError("'--tree' must be rooted with two root descendants.")
     if branch_length not in {"original", "unit"}:
         raise ValueError("Unsupported ordinary regression branch-length mode.")

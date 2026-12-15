@@ -1190,3 +1190,52 @@ Both bootstrap methods use a minimum P-value of one over the number of draws
 plus one. A constant simulated response has a limiting statistic of zero as
 the unpenalized intercept diverges. It counts in the comparison, including
 ties. Failed fits stop calibration. An observed trait still needs both states.
+
+### Conditional randomization of binary traits
+
+`nwkit.conditional_binary.ConditionalBinaryNull` implements an experimental
+association test for a rooted bifurcating tree with positive branch lengths.
+Supply one complete binary response and a finite tip-by-predictor matrix in
+the same order as the tip names. Use a separate tree and null for each mask.
+Unary paths left by pruning preserve the original height and shared history.
+
+```python
+from nwkit.conditional_binary import ConditionalBinaryNull
+
+null = ConditionalBinaryNull(tree, names)
+n_positive, n_clades = null.summary(y)
+weights = null.model_weights(y)
+result = null.test(y, X, replicates=19999, seed=986)
+```
+
+The simulation preserves both the number of positive tips and the number of
+maximal all-positive subtrees, counting singletons. Losses, reversals and
+ancestral states make the number of independent gains uncertain. Never equate
+the subtree count with an observed number of evolutionary origins.
+
+The reference model is a stationary two-state continuous-time Markov chain.
+The sum of directional rates per mean root-to-tip length takes values
+`(0.25, 1, 4, 16)`, crossed with stationary probabilities `(0.2, 0.5, 0.8)`.
+Specify `rates=` and `frequencies=` to use a different grid before testing.
+Each pair has equal prior probability. A pruning recursion computes the
+probability of the two counts under each pair. Sampling picks one pair for
+the entire tree with probability proportional to this mass, then samples
+states and child counts down the tree conditional on those counts. This is
+conditioning on two summaries, without fitting rates to particular predictors.
+
+For each column, compute the intercept-adjusted GLS correlation with the
+binary response using both `K + 0.1 I` and `K + I`, where K is the Brownian
+shared history divided by mean tree height. For each weighting, use the
+absolute correlation and include ties in the upper tail. The same simulated
+responses serve both weights and all predictors. The Monte Carlo P-value is
+`(1 + exceedances) / (1 + replicates)`. Require agreement in sign and use the
+larger P-value. Discordant or zero signs give P = 1. The reported statistic
+is the smaller absolute correlation with the common sign, or zero on
+disagreement. Constant predictors have missing results. The component arrays
+are ordered by the diagonal increments above.
+
+This conservative rule targets stability across two phylogenetic weightings.
+Validity under the stipulated conditional mixture does not guarantee
+calibration for other trait processes, observation bias, selected predictors
+or an adjusted multiple-testing procedure. Validate each study design.
+There is no regression slope, covariate adjustment or causal interpretation.
