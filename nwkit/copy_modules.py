@@ -212,10 +212,12 @@ def discover_modules(
     minimum=5,
     cut=0.35,
     min_support=0.0,
+    dosage_top=2048,
 ):
     """Cluster family-by-tip counts without using traits, annotations or seeds.
 
-    dosage codes 0, 1, 2-3, 4-7, 8-15, 16+ as six ordered states.
+    dosage separates zero and successive powers of two through dosage_top.
+    Set dosage_top=16 for the original six-state model.
     presence uses two states. A positive label only indicates similarity.
     concentration is the largest single edge's share of squared signed
     changes averaged across module members, before background removal.
@@ -242,14 +244,22 @@ def discover_modules(
         or np.any(counts != np.floor(counts))
     ):
         raise ValueError("Expected finite nonnegative integer family-by-tip counts.")
+    if (
+        not isinstance(dosage_top, (int, np.integer))
+        or not 16 <= dosage_top <= 2**52
+        or int(dosage_top) & (int(dosage_top) - 1)
+    ):
+        raise ValueError("dosage_top must be a power of two from 16 to 2**52.")
     order = np.argsort(np.asarray(family_ids))
     ids = np.asarray(family_ids)[order]
     data = counts[order]
     binary = channel == "presence"
-    states = np.digitize(data, [1] if binary else [1, 2, 4, 8, 16])
+    # Keep the same state space across species subsets, independent of their maxima.
+    thresholds = [1] if binary else [2**i for i in range(int(dosage_top).bit_length())]
+    states = np.digitize(data, thresholds)
     variable = np.ptp(states, axis=1) > 0
     unique, inv = np.unique(states, axis=0, return_inverse=True)
-    edges, prob = _edge_probabilities(tree, names, unique, 2 if binary else 6)
+    edges, prob = _edge_probabilities(tree, names, unique, len(thresholds) + 1)
     increase, decrease = prob[:, inv.ravel()]
     change = increase - decrease
     labels = np.zeros(len(ids), dtype=int)

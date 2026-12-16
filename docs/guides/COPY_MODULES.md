@@ -16,7 +16,13 @@ for label, score in enumerate(fit.scores, 1):
 ```
 
 Run `dosage` (default) and `presence` separately. The first bins counts
-as 0, 1, 2–3, 4–7, 8–15 and 16+. The second distinguishes zero from
+as 0, 1, 2–3, 4–7 and successive doubling intervals through 1024–2047
+and 2048+. The highest bin starts at `dosage_top`, a power of two from
+16 to `2**52`. Higher counts stay in the last bin.
+Use the same value for all refits. Set `dosage_top=16` to reproduce
+the six-state analysis. Extending the state space changes the root prior
+and the reflecting boundary, so even smaller families can change their
+posterior probabilities. The second distinguishes zero from
 positive counts. `variable` marks variation in those states. Model the
 states with a symmetric continuous-time nearest-neighbor walk, with
 each allowed off-diagonal rate equal to half the interior rate. Use a uniform

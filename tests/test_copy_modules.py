@@ -16,10 +16,17 @@ def three():
 
 
 @pytest.mark.parametrize(
-    "channel,states,tip", [("presence", 2, [0, 1, 1]), ("dosage", 6, [0, 2, 5])]
+    "channel,top,states,tip",
+    [
+        ("presence", 2048, 2, [0, 1, 1]),
+        ("dosage", 16, 6, [0, 2, 5]),
+        ("dosage", 2048, 13, [0, 2, 10]),
+    ],
 )
-def test_against_explicit_ancestral_enumeration(channel, states, tip):
-    f = discover_modules(three(), list("abc"), ["one"], [[0, 3, 24]], channel=channel)
+def test_against_explicit_ancestral_enumeration(channel, top, states, tip):
+    f = discover_modules(
+        three(), list("abc"), ["one"], [[0, 3, 1000]], channel=channel, dosage_top=top
+    )
     assert f.scores.shape == (0, 3)
     assert f.edges == (("a", "b"), ("a",), ("b",), ("c",))
     lengths = [0.7, 0.3, 0.3, 1.0]
@@ -164,3 +171,30 @@ def test_support_matches_og_order_and_is_scale_invariant():
     g = discover_modules(tr, names, ids[::-1], x[::-1], cut=0.72, min_support=0.35)
     np.testing.assert_allclose(g.support[::-1], f.support, atol=1e-12)
     np.testing.assert_array_equal(g.labels[::-1], f.labels)
+
+
+def test_extended_dosage_boundaries_and_high_copy_gains():
+    names = list("abc")
+    data = [
+        [16, 31, 32],
+        [32, 33, 63],
+        [16, 16, 1000],
+        [1024, 2047, 2048],
+        [2048, 3000, 4096],
+    ]
+    ids = [str(i) for i in range(len(data))]
+    fit = discover_modules(three(), names, ids, data)
+    assert fit.variable.tolist() == [True, False, True, True, False]
+    assert fit.increase[2, -1] > fit.decrease[2, -1]
+    assert not discover_modules(three(), names, ids, data, dosage_top=16).variable.any()
+    assert not discover_modules(
+        three(), names, ids, data, channel="presence"
+    ).variable.any()
+    assert np.isfinite(fit.increase).all() and np.isfinite(fit.decrease).all()
+    assert (fit.increase + fit.decrease <= 1 + 1e-12).all()
+
+
+@pytest.mark.parametrize("top", [0, 8, 31, 32.0, 2**53])
+def test_invalid_dosage_top(top):
+    with pytest.raises(ValueError, match="dosage_top"):
+        discover_modules(three(), list("abc"), ["a"], [[0, 1, 42]], dosage_top=top)

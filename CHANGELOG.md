@@ -4,6 +4,15 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.8] - 2026-12-16
+
+- Discover [copy-number modules](docs/guides/COPY_MODULES.md) from posterior
+  changes on a tree, with cross-edge support and adjustable high-copy bins.
+- Add conditional binary trait sampling, covariate-adjusted tests, batched
+  scores and multiplicity comparisons for phylogenetic association studies.
+- Differentiate the dense binomial Laplace fit and withhold unstable Wald
+  results at singular or boundary solutions.
+
 ## [0.50.7] - 2026-12-16
 
 - Export GeneRax, UFBoot and topology trees with
