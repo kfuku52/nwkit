@@ -19,6 +19,7 @@ in [`guides/`](guides/):
 - [CLI and TSV conventions](guides/CLI_TSV_CONVENTIONS.md)
 - [Collect and verify taxon images](guides/IMAGE.md)
 - [Conditional allopolyploid MUL/MSC prototype](guides/MUL_MSC.md)
+- [Unsupervised copy-number modules](guides/COPY_MODULES.md)
 - [Codon mapping and branch dN/dS](guides/MAPDNDS.md)
 - [Discrete stochastic maps](guides/STOCHASTIC_MAPS.md)
 - [Disparity through time](guides/DTT.md)
