@@ -6173,7 +6173,7 @@ def _add_input_rooting_options():
 
     for command, command_parser in subparsers.choices.items():
         if (
-            command in {"table2nwk", "wgd-detection", "help"}
+            command in {"ksd", "table2nwk", "wgd-detection", "help"}
             or command in DEPRECATED_COMMAND_ALIASES
         ):
             continue
@@ -6260,6 +6260,9 @@ from nwkit.wgd_count_cli import register_wgd_count, register_wgd_detection  # no
 register_wgd_detection(subparsers, p_audit, p_table_output)
 
 register_wgd_count(subparsers, p_tree_input, p_table_output, p_tip_table_policy)
+from nwkit.ksdist_cli import register_ksd  # noqa: E402
+
+register_ksd(subparsers, p_audit, p_table_output)
 from nwkit.ksrate_cli import register_ksrate  # noqa: E402
 
 register_ksrate(subparsers, p_tree_input, p_table_output)

@@ -25,6 +25,7 @@ CASES = {
         "--gamma-shape",
         "1",
     ],
+    "ksd": [],
     "ksrate": ["--ks-tsv", "{ks}", "--bootstrap", "9"],
     "wgd-tree": [
         "--species-tree",
@@ -185,6 +186,7 @@ TABLE_COLUMNS = {
     "gene-tree-search": "candidate_id",
     "mul-reconcile": "score",
     "mapdnds": "omega",
+    "ksd": "Ks",
     "ksrate": "corrected_ks",
     "wgd-detection": "detection_probability",
     "wgd-count": "count_support",
@@ -272,7 +274,7 @@ def test_command_parser_reaches_its_real_handler(
         )
     )
     alignment = tmp_path / "alignment.fa"
-    if command == "mapdnds":
+    if command in {"ksd", "mapdnds"}:
         alignment.write_text("".join(f">{name}\nAAAGCTACC\n" for name in names))
     paths = {
         "alignment": alignment,
@@ -338,6 +340,8 @@ def test_command_parser_reaches_its_real_handler(
         table = tmp_path / "distances.tsv"
         table.write_text("taxon\tA\tB\tC\nA\t0\t1\t2\nB\t1\t0\t2\nC\t2\t2\t0\n")
         arguments += ["-i", str(table)]
+    elif command == "ksd":
+        arguments += ["-i", str(alignment)]
     elif command == "table2nwk":
         table = tmp_path / "tree.tsv"
         main(["nwk2table", "-i", str(tree), "-o", str(table)])

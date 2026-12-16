@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.9] - 2026-12-16
+
+- Add [`nwkit ksd`](docs/guides/KSD.md) and a Python API for pairwise
+  GY94 estimates, fit diagnostics and average-linkage node weights.
+
 ## [0.50.8] - 2026-12-16
 
 - Discover [copy-number modules](docs/guides/COPY_MODULES.md) from posterior

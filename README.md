@@ -130,6 +130,7 @@ minimal worked example, in
 - [`image`](https://github.com/kfuku52/nwkit/wiki/nwkit-image): Retrieving representative species images with license-aware filtering
 - [`info`](https://github.com/kfuku52/nwkit/wiki/nwkit-info): Printing tree information
 - [`intersection`](https://github.com/kfuku52/nwkit/wiki/nwkit-intersection): Dropping non-overlapping leaves/sequences between two trees or between a tree and an alignment
+- [`ksd`](docs/guides/KSD.md) estimates pairwise Ks and Ka from codon alignments and weights duplication nodes.
 - [`ksrate`](https://github.com/kfuku52/nwkit/wiki/nwkit-ksrate): Focal-lineage Ks correction with multiple outgroups, shared-family bootstrap and inconsistency diagnostics
 - [`label`](https://github.com/kfuku52/nwkit/wiki/nwkit-label): Adding unique node labels
 - [`mapdnds`](docs/guides/MAPDNDS.md) maps synonymous and nonsynonymous substitutions and estimates branch dN/dS from a codon alignment
