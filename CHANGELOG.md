@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.11] - 2026-12-16
+
+- Reduce startup time and memory for [pairwise Ks estimation](docs/guides/KSD.md)
+  by loading SciPy clustering and gamma distributions only when needed.
+
 ## [0.50.10] - 2026-12-16
 
 - Add continuous log dosage and joint occupancy and dosage models for
