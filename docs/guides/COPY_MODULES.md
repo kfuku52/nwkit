@@ -35,7 +35,7 @@ probabilities. Sum their strict upper and lower triangles and mix each
 using whole-tree likelihood weights. The resulting family-by-edge arrays
 `increase` and `decrease` describe net changes in ordered endpoint states.
 Neither multiple hits nor duplications, losses or changes within a bin are
-identified individually. No observation model corrects a systematic failure
+identified individually. The default model does not correct systematic failure
 to detect genes. `edges` lists descendant tip tuples in canonical preorder.
 Unary paths may repeat a tuple, so use the array position as the edge key.
 
@@ -114,7 +114,7 @@ turns pruning off. Final per-family `support` is NaN outside retained groups.
 
 This score penalizes matches driven by a single edge. Nearby edges can
 represent the same ancestral event. Check lineage dependence, annotation
-redundancy and detection quality separately. Dosage still includes state
+redundancy and detection quality separately. The default dosage includes state
 zero, so agreement between channels can reflect shared absences alone.
 
 ## Joint occupancy and dosage
@@ -137,3 +137,71 @@ when both endpoints are positive. Tip dosage scores standardize log
 counts among positive observations only, giving zero contribution to
 a nondetection. Constant positive dosage provides no clustering information.
 Keep channels separate and account for searching both in association tests.
+
+## Evidence after discovery
+
+`nwkit.copy_evidence.module_evidence(tree, names, ids, counts, fit,
+strata=source, minimum=5, cut=.72, min_support=.35, seed=1)` takes
+the original fit and its exact discovery settings. A binary source vector
+is optional. Module strength sums the leave-one-out support values after
+removing each member's strongest shared edge. Two diagnostics differ:
+
+* `matched_tail` compares a fixed set with 99 sets sampled without
+  replacement per draw from the variable catalog, matching binned signed
+  change norm, detection fraction (quintiles) and source difference
+  (tertiles). The selected group can itself contribute to the pool.
+* The default 19 independent shuffles permute each family's changes within
+  edge strata (size 1, 2 or larger, length tertiles, source fraction below
+  .25, .25 to below .75, or higher). Each shuffle repeats clustering,
+  pruning and maximization over modules in the channel. Singleton strata
+  cannot move. Neither reference is a calibrated evolutionary null.
+  Correlation between nearby branches may be destroyed by shuffling.
+
+For each variable family, `score` sums the expected log predictive ratio
+of up, down and residual probability against a smoothed variable-catalog
+background, using five background pseudofamilies in the module profile.
+Edges are dependent, so this is a composite score. Members leave themselves
+out of the module profile. Each unassigned family tries every module.
+`proposed` requires the best score to exceed zero and the module's tenth
+percentile of held-out scores, with support at least min_support. Review
+stability and technical confounding separately. This never changes membership.
+
+## Trait association on frozen profiles
+
+Use `nwkit.copy_branch.module_branch_tests(tree, names, response, profiles,
+tip_scores, replicates=49999, seed=1, strata=source, covariates=quality)`.
+Provide mean signed changes (modules by canonical edges) and tip scores
+(tips by modules). Pass a two-dimensional covariate matrix. Optional
+`common` rows are genome-wide signed branch profiles to project out.
+
+Each simulated trait preserves the number of positive tips within binary
+source strata and the number of maximal all-positive clades. With
+`match_sizes=True`, sparse pruning additionally fixes the full histogram
+of their sizes (1, 2, 3–4, 5–8, ...). A fully positive subtree can merge
+upwards even if its own size bin is absent. Backward sampling draws from
+the conditional mixture directly. The number of feasible summaries can
+grow rapidly with larger trees. Check distinct draws and size matches.
+
+For each tip pattern, integrate parent-child gain and loss probabilities
+under the same stationary rate and frequency mixture as ConditionalBinaryNull.
+Remove intercept, log length, terminal indicator, descendant covariate means,
+parent contrasts and optional common directions from the copy profiles.
+The simultaneous score is the inner product with net trait change.
+Contributions include the unadjusted score, separate adjusted gain and loss
+terms and deletions of the strongest edge or each maximal positive clade's
+incoming edge. Deletions hold ancestral estimates fixed. They are influence
+diagnostics, not origin counts or refitted tests.
+
+The sustained score accumulates changes from the root to edge midpoints
+(half weight on the current edge) and computes a length-weighted centered
+cross-product. This approximates persistent correspondence without identifying
+event times or causal order. The tip score takes the weaker absolute GLS
+correlation with its common sign, or zero on disagreement. Here it is ranked
+as one statistic, unlike the larger component P in ConditionalBinaryNull.test.
+For every test, center and standardize across all draws including the observed
+row. Compare absolute deviations with ties included. Constant scores get
+P = 1. The maxT reference takes the largest absolute standardized value over
+all three statistics and all profiles per row. It controls the global-null
+search under exchangeability. Strong control under partial alternatives is
+not assumed. Continuous covariates adjust the statistics but do not alter
+the conditional trait-generating probabilities. Assess sensitivity separately.
