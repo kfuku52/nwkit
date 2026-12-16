@@ -4,6 +4,14 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.10] - 2026-12-16
+
+- Add continuous log dosage and joint occupancy and dosage models for
+  [copy-number modules](docs/guides/COPY_MODULES.md), with per-tip
+  detection probabilities and cross-validated BUSCO Missing calibration.
+- Evaluate module support and expansion, and test frozen modules against
+  binary trait changes using shared conditional draws and maxT correction.
+
 ## [0.50.9] - 2026-12-16
 
 - Add [`nwkit ksd`](docs/guides/KSD.md) and a Python API for pairwise
