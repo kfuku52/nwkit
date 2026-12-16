@@ -7,7 +7,6 @@ from itertools import combinations
 from pathlib import Path
 
 import numpy as np
-from scipy.cluster.hierarchy import linkage
 
 from nwkit.fasta import iter_fasta, open_fasta_text
 from nwkit.file_paths import validate_outputs_do_not_replace_inputs
@@ -36,6 +35,8 @@ def _weight(rows, size):
     if size == 2:
         rows[0].update(Node=2, Distance=rows[0]["Ks"], Weight=1.0)
         return
+    from scipy.cluster.hierarchy import linkage
+
     merges = linkage([row["Ks"] for row in rows], method="average")
     pairs = dict(zip(combinations(range(size), 2), rows, strict=True))
     members = {i: [i] for i in range(size)}

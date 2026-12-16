@@ -13,7 +13,6 @@ from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
-from scipy.stats import gamma
 
 from nwkit import radte_pruning
 from nwkit._sequence import transition_tables
@@ -107,6 +106,9 @@ def gamma_rates(shape, categories):
         raise ValueError("Gamma shape and category count must be positive.")
     if categories == 1:
         return np.ones(1)
+    # Other sequence models and single-rate fits do not need scipy.stats.
+    from scipy.stats import gamma
+
     cutpoints = gamma.ppf(
         np.arange(categories + 1) / categories, a=shape, scale=1 / shape
     )
