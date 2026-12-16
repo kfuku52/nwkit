@@ -69,19 +69,10 @@ def _kernel(n_states, rate, length):
     return expm(q * (rate * length / 2))
 
 
-def _posterior(
-    states,
-    nodes,
-    children,
-    positions,
-    transitions,
-    n_states,
-    *,
-    prior=None,
-    emissions=None,
-    events=None,
+def _inside(
+    states, nodes, children, positions, transitions, n_states, prior, emissions
 ):
-    """Scaled pruning followed by an outside pass for joint edge marginals."""
+    """Scaled conditional likelihoods shared by inference and held-tip prediction."""
     root = nodes[0]
     m = len(states)
     inside = {}
@@ -112,17 +103,47 @@ def _posterior(
         log_likelihood -= np.log(n_states)
     else:
         log_likelihood += np.log(inside[root] @ prior)
-    outside = {root: np.broadcast_to(prior, (m, n_states))}
-    result = np.empty((2, m, len(nodes) - 1))
-    for edge, child in enumerate(nodes[1:]):
+    return log_likelihood, inside, message, prior
+
+
+def _outside(nodes, children, transitions, message, prior, m):
+    """Send evidence excluding the child's subtree down each edge."""
+    outside = {nodes[0]: np.broadcast_to(prior, (m, len(prior)))}
+    for child in nodes[1:]:
         parent = child.up
         context = outside[parent]
         for sib in children[parent]:
             if sib is not child:
                 context = context * message[sib]
+        down = context @ transitions[child]
+        marginal = down / down.sum(axis=1, keepdims=True)
+        if not child.is_leaf:
+            outside[child] = marginal
+        yield child, context, down, marginal
+
+
+def _posterior(
+    states,
+    nodes,
+    children,
+    positions,
+    transitions,
+    n_states,
+    *,
+    prior=None,
+    emissions=None,
+    events=None,
+):
+    """Scaled pruning followed by an outside pass for joint edge marginals."""
+    m = len(states)
+    log_likelihood, inside, message, prior = _inside(
+        states, nodes, children, positions, transitions, n_states, prior, emissions
+    )
+    result = np.empty((2, m, len(nodes) - 1))
+    for edge, (child, context, down, _) in enumerate(
+        _outside(nodes, children, transitions, message, prior, m)
+    ):
         p = transitions[child]
-        down = context @ p
-        outside[child] = down / down.sum(axis=1, keepdims=True)
         denom = (down * inside[child]).sum(axis=1)
         parts = (np.triu(p, 1), np.tril(p, -1)) if events is None else events[child]
         for direction, part in enumerate(parts):
@@ -176,39 +197,58 @@ def _hurdle_kernel(rate, length, grid):
     return p, retained
 
 
-def _hurdle_probabilities(tree, names, counts, binary, missing):
-    nodes, children, edges, height = _topology(tree, names)
-    positions = {name: i for i, name in enumerate(names)}
+def _hurdle_grid():
     # Smooth observations on the log axis. Fix the support across tip refits.
     grid = np.linspace(0, 12, 17)
     n = len(grid) + 1
     prior = np.r_[0.5, np.full(n - 1, 0.5 / (n - 1))]
 
-    def table(miss, observed):
-        ll = np.empty((len(observed), n))
-        absent = observed == 0
-        ll[:, 0] = absent
-        ll[absent, 1:] = miss
-        # Discretized Gaussian observation in log2 units. Fold the two tails
-        # into counts 1 and 4096+ to keep the emission distribution proper.
-        y = np.minimum(observed[~absent, None], 4096)
-        left = np.where(y == 1, -np.inf, np.log2(y - 0.5))
-        right = np.where(y == 4096, np.inf, np.log2(y + 0.5))
-        low, high = (left - grid) / 0.375, (right - grid) / 0.375
-        ll[~absent, 1:] = (1 - miss) * np.where(
-            low >= 0, ndtr(-low) - ndtr(-high), ndtr(high) - ndtr(low)
-        )
-        return ll
+    return grid, prior
 
+
+def _hurdle_table(observed, grid):
+    """Observation likelihood before false negatives, indexed by count and state."""
+    ll = np.empty((len(observed), len(grid) + 1))
+    absent = observed == 0
+    ll[:, 0] = absent
+    ll[absent, 1:] = 0
+    # Discretized Gaussian observation in log2 units. Fold the two tails
+    # into counts 1 and 4096+ to keep the emission distribution proper.
+    y = np.minimum(observed[~absent, None], 4096)
+    left = np.where(y == 1, -np.inf, np.log2(y - 0.5))
+    right = np.where(y == 4096, np.inf, np.log2(y + 0.5))
+    low, high = (left - grid) / 0.375, (right - grid) / 0.375
+    ll[~absent, 1:] = np.where(
+        low >= 0, ndtr(-low) - ndtr(-high), ndtr(high) - ndtr(low)
+    )
+    return ll
+
+
+def _hurdle_emissions(counts, grid, missing):
     observed, codes = np.unique(np.minimum(counts, 4096), return_inverse=True)
-    codes = codes.reshape(counts.shape)
-    evidence = {r: table(r, observed) for r in set(missing.values())}
+    table = _hurdle_table(observed, grid)
 
     def emissions(name, index):
-        return evidence[missing[name]][index]
+        ll = table[index]
+        miss = missing[name]
+        ll[:, 1:] *= 1 - miss
+        ll[ll[:, 0] == 1, 1:] = miss
+        return ll
 
+    return codes.reshape(counts.shape), emissions
+
+
+_HURDLE_RATES = (0.25, 1.0, 4.0)
+
+
+def _hurdle_probabilities(tree, names, counts, binary, missing):
+    nodes, children, edges, height = _topology(tree, names)
+    positions = {name: i for i, name in enumerate(names)}
+    grid, prior = _hurdle_grid()
+    n = len(prior)
+    codes, emissions = _hurdle_emissions(counts, grid, missing)
     models = []
-    for rate in (0.25, 1.0, 4.0):
+    for rate in _HURDLE_RATES:
         transitions = {}
         events = {}
         for node in nodes[1:]:
@@ -393,6 +433,24 @@ def _cluster(profiles, family_ids, minimum, cut, min_support):
     return labels, support
 
 
+def _validated_counts(names, family_ids, counts):
+    if (
+        not len(family_ids)
+        or len(set(family_ids)) != len(family_ids)
+        or not all(isinstance(v, str) and v.strip() for v in family_ids)
+    ):
+        raise ValueError("Expected nonempty unique family IDs.")
+    counts = np.asarray(counts, dtype=float)
+    if (
+        counts.shape != (len(family_ids), len(names))
+        or not np.isfinite(counts).all()
+        or np.any(counts < 0)
+        or np.any(counts != np.floor(counts))
+    ):
+        raise ValueError("Expected finite nonnegative integer family-by-tip counts.")
+    return counts
+
+
 def discover_modules(
     tree,
     names,
@@ -428,20 +486,7 @@ def discover_modules(
         raise ValueError("Expected minimum >= 2 and 0 < cut < 2.")
     if not 0 <= min_support <= 1:
         raise ValueError("Expected 0 <= min_support <= 1.")
-    if (
-        not len(family_ids)
-        or len(set(family_ids)) != len(family_ids)
-        or not all(isinstance(v, str) and v.strip() for v in family_ids)
-    ):
-        raise ValueError("Expected nonempty unique family IDs.")
-    counts = np.asarray(counts, dtype=float)
-    if (
-        counts.shape != (len(family_ids), len(names))
-        or not np.isfinite(counts).all()
-        or np.any(counts < 0)
-        or np.any(counts != np.floor(counts))
-    ):
-        raise ValueError("Expected finite nonnegative integer family-by-tip counts.")
+    counts = _validated_counts(names, family_ids, counts)
     if dosage_top is None:
         dosage_top = 2048
     elif dosage_model != "ctmc":

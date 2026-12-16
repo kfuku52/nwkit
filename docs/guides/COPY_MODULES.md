@@ -205,3 +205,44 @@ all three statistics and all profiles per row. It controls the global-null
 search under exchangeability. Strong control under partial alternatives is
 not assumed. Continuous covariates adjust the statistics but do not alter
 the conditional trait-generating probabilities. Assess sensitivity separately.
+
+## Calibrating the BUSCO Missing scale
+
+```python
+from nwkit.copy_calibration import calibrate_detection
+
+# One Missing fraction per tip, computed as missing markers / markers searched.
+cal = calibrate_detection(tree, names, ids, counts, missing, folds=5, seed=986101)
+print(cal.alpha, cal.fold_alpha)
+held_loss = np.average(cal.cross_fitted(cal.log_loss).mean(axis=1), weights=cal.fold_sizes)
+fit = discover_modules(tree, names, ids, counts, dosage_model="hurdle",
+                       false_negative=cal.false_negative)
+```
+
+The common multiplier alpha scales each species' Missing fraction. Use
+fractions in [0, 1] for this Python API. At least one must be positive.
+Missing excludes Fragmented. The default grid uses 0 to 1 in steps of
+0.025, excluding invalid probabilities, and 12 geometrically spaced
+points above 1 up to 0.999 / max(missing) when that limit exceeds 1.
+A custom `alphas` sequence must give probabilities in [0, 1) for every tip.
+Prefer the smaller alpha for equal loss. Inspect the full profile,
+especially for a boundary optimum.
+
+For each family and tip, the outside message predicts occupancy from the
+other tips. The predicted probability of an observed zero is the absence
+probability plus the presence probability times the assumed error. Divide
+each rate's likelihood by the predictive likelihood of the omitted count
+before mixing rates. This excludes both detection and dosage of that tip.
+Minimize binary log loss with equal weight per family and tip. The objective
+is a predictive score, not the full likelihood of the count matrix.
+
+Sort family IDs and permute them with the supplied seed before dividing
+them into balanced outer folds. Select alpha on training families only
+and score the held families with that choice. The returned summary arrays
+are candidate by fold by species. Use `cross_fitted` and fold-size weights
+to report out-of-fold log loss, Brier score and predicted zero fraction.
+The final `alpha` and `false_negative` use all families. Selection is
+conditional on the input catalog and assumes its rows are suitable
+validation units. Related families and ascertainment can bias evaluation.
+The result calibrates recorded zeros. It cannot identify true losses,
+undetected copies within a detected family, or a physical assay error rate.
