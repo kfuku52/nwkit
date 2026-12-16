@@ -287,3 +287,46 @@ def test_brownian_rejects_ambiguous_models():
         discover_modules(*args, dosage_model="unknown")
     with pytest.raises(ValueError, match="dosage_top"):
         discover_modules(*args, dosage_model="brownian", dosage_top=16)
+
+
+def test_hurdle_survival_and_occupancy():
+    from nwkit.copy_modules import _hurdle_kernel
+
+    grid = np.linspace(0, 12, 17)
+    p, kept = _hurdle_kernel(2, 0.7, grid)
+    np.testing.assert_allclose(p.sum(axis=1), 1)
+    np.testing.assert_allclose(p[1:, 0], (1 - np.exp(-1.4)) / 2)
+    np.testing.assert_allclose(kept[1:].sum(axis=1), np.exp(-0.7))
+    assert np.all(kept[1:, 1:] < p[1:, 1:])
+    assert not kept[0].any() and not kept[:, 0].any()
+    a, b = _hurdle_kernel(2, 0.35, grid)
+    np.testing.assert_allclose(a @ a, p, atol=1e-14)
+    np.testing.assert_allclose(b @ b, kept, atol=1e-14)
+
+
+def test_hurdle_observation_and_dosage():
+    args = (
+        three(),
+        list("abc"),
+        list("xyz"),
+        np.array([[0, 1, 8], [0, 1, 8], [0, 3, 3]]),
+    )
+    cfg = dict(minimum=2, dosage_model="hurdle")
+    fit = discover_modules(*args, channel="presence", **cfg)
+    j = fit.edges.index(("a",))
+    assert np.all(fit.increase[:, j] == 0)
+    miss = dict(a=0.5, b=0, c=0)
+    latent = discover_modules(*args, channel="presence", false_negative=miss, **cfg)
+    assert np.all(latent.increase[:, j] > 0)
+    assert np.all(latent.decrease[:, j] < fit.decrease[:, j])
+    pos = discover_modules(*args, channel="dosage", **cfg)
+    assert np.all(pos.increase[:, j] + pos.decrease[:, j] == 0)
+    assert pos.variable.tolist() == [True, True, False]
+    from nwkit.copy_modules import _positive_scores
+
+    np.testing.assert_allclose(_positive_scores(args[-1])[:2], [[0, -1, 1]] * 2)
+    for value in [dict(a=0.1), dict(miss, b=1), dict(miss, b=np.nan)]:
+        with pytest.raises(ValueError, match="false_negative"):
+            discover_modules(*args, false_negative=value, **cfg)
+    with pytest.raises(ValueError, match="false_negative"):
+        discover_modules(*args, false_negative=miss)

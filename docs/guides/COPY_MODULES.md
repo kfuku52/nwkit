@@ -116,3 +116,24 @@ This score penalizes matches driven by a single edge. Nearby edges can
 represent the same ancestral event. Check lineage dependence, annotation
 redundancy and detection quality separately. Dosage still includes state
 zero, so agreement between channels can reflect shared absences alone.
+
+## Joint occupancy and dosage
+
+With `dosage_model="hurdle"` both channels use one joint likelihood. Omit
+`dosage_top`. Use the three default walk rates, with half that rate for
+both complete loss and gain. Gains start at one copy. The positive states
+approximate reflecting diffusion on log2 copies (0 to 12, step 0.75,
+jump rate per direction equal to the walk rate divided by twice the squared
+step). The root has equal mass on absence and presence, uniform within
+presence. This finite grid is an approximation, with observation noise
+of 0.375 log2 units, rounded counts and tails folded into 1 and 4096+.
+Optional `false_negative` maps every tip to a probability in [0,1) of
+recording zero despite presence. The default is zero. These are user
+assumptions, not estimated from counts. Missing measurements are invalid.
+
+Presence measures net occupancy changes. Dosage integrates the positive
+subgenerator killed on loss, excluding paths with reacquisition even
+when both endpoints are positive. Tip dosage scores standardize log
+counts among positive observations only, giving zero contribution to
+a nondetection. Constant positive dosage provides no clustering information.
+Keep channels separate and account for searching both in association tests.
