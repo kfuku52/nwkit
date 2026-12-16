@@ -55,3 +55,24 @@ channels in the multiplicity correction. Use distinct training folds for
 prediction, including re-estimation of clusters, standardization and feature
 selection. Check coverage, technical covariates and background shifts before
 interpreting a cluster as repeated biological evolution.
+
+## Optional support across edges
+
+For a broader candidate search, try `cut=0.72, min_support=0.35` with
+`discover_modules`. The original defaults (`cut=0.35, min_support=0`)
+preserve the unpruned clustering. Fix both options before inspecting traits
+or annotations. The example is exploratory and has no universal error bound.
+
+For each member, normalize its background-adjusted signed profile to unit
+length. Compute its cosine with the normalized sum of the **other** unit
+profiles, then subtract the largest positive edge contribution to that dot
+product without renormalizing. A vanishing reference vector has support zero.
+Repeatedly remove the lowest-scoring member (smallest ID in an exact tie)
+and recompute until all remaining members pass or the group falls below
+the minimum size. Removed members remain unassigned. A zero threshold
+turns pruning off. Final per-family `support` is NaN outside retained groups.
+
+This score penalizes matches driven by a single edge. Nearby edges can
+represent the same ancestral event. Check lineage dependence, annotation
+redundancy and detection quality separately. Dosage still includes state
+zero, so agreement between channels can reflect shared absences alone.

@@ -108,3 +108,59 @@ def test_validation_and_no_variation():
     )
     assert not f.variable.any() and not f.labels.any()
     assert f.scores.shape == (0, 3)
+
+
+def test_member_support_excludes_self_and_dominant_edge():
+    from nwkit.copy_modules import _member_support
+
+    v = np.array([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [0.0, -1.0, 0.0]])
+    v /= np.linalg.norm(v, axis=1, keepdims=True)
+    expected = []
+    for i, row in enumerate(v):
+        other = np.delete(v, i, axis=0).mean(axis=0)
+        dot = row * other / np.linalg.norm(other)
+        expected.append(dot.sum() - max(0.0, dot.max()))
+    np.testing.assert_allclose(_member_support(v), expected, atol=1e-15)
+    np.testing.assert_array_equal(_member_support(np.ones((5, 1))), np.zeros(5))
+    assert _member_support(np.array([[1.0, 0.0], [0.0, 1.0], [0.0, -1.0]]))[0] == 0
+
+
+def test_prune_and_recompute_support_without_changing_original_cut():
+    from nwkit.copy_modules import _cluster
+
+    # Mirroring every row keeps the background projection neutral.
+    a = np.array([[1, 1, 1, 1]] * 5 + [[1, 0, 0, 0]])
+    rows = np.vstack([a, -a]).astype(float)
+    ids = np.array([f"og{i:02d}" for i in range(len(rows))])
+    raw, _ = _cluster(rows, ids, 5, 0.72, 0.0)
+    assert np.bincount(raw).tolist() == [0, 6, 6]
+    filtered, support = _cluster(rows, ids, 5, 0.72, 0.35)
+    assert filtered.tolist() == [1] * 5 + [0] + [2] * 5 + [0]
+    assert np.isnan(support[filtered == 0]).all()
+    np.testing.assert_allclose(support[filtered > 0], 0.75)
+    small, missing = _cluster(rows, ids, 6, 0.72, 0.35)
+    assert not small.any() and np.isnan(missing).all()
+
+
+@pytest.mark.parametrize("value", [-0.01, 1.01, np.nan])
+def test_invalid_member_support(value):
+    with pytest.raises(ValueError, match="min_support"):
+        discover_modules(three(), list("abc"), ["one"], [[0, 1, 1]], min_support=value)
+
+
+def test_support_matches_og_order_and_is_scale_invariant():
+    tr = Tree("(((a:1,b:1):1,(c:1,d:1):1):1,((e:1,f:1):1,(g:1,h:1):1):1);", parser=1)
+    x = np.repeat(
+        [[0, 1, 1, 0, 1, 0, 0, 1], [1, 0, 0, 1, 0, 1, 1, 0], [1] * 8], 5, axis=0
+    )
+    names = list("abcdefgh")
+    ids = np.array([f"og{i:03d}" for i in range(len(x))])
+    f = discover_modules(tr, names, ids, x, cut=0.72, min_support=0.35)
+    assert len(f.scores) == 2 and (f.support[:10] >= 0.35).all()
+    assert np.isnan(f.support[10:]).all()
+    for node in tr.traverse():
+        if not node.is_root:
+            node.dist *= 100
+    g = discover_modules(tr, names, ids[::-1], x[::-1], cut=0.72, min_support=0.35)
+    np.testing.assert_allclose(g.support[::-1], f.support, atol=1e-12)
+    np.testing.assert_array_equal(g.labels[::-1], f.labels)

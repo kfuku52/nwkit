@@ -26,6 +26,7 @@ class CopyModules:
     labels: np.ndarray
     scores: np.ndarray
     concentration: np.ndarray
+    support: np.ndarray | None = None
 
 
 def _topology(tree, names):
@@ -150,10 +151,21 @@ def _cosine_distances(unit):
     return np.clip(distances, 0.0, 2.0, out=distances)
 
 
-def _cluster(profiles, family_ids, minimum, cut):
+def _member_support(unit):
+    """Leave each row out and discount its strongest shared edge."""
+    other = unit.sum(axis=0) - unit
+    length = np.linalg.norm(other, axis=1, keepdims=True)
+    # A cancelling centroid conveys no evidence of common direction.
+    valid = length > 64 * np.finfo(float).eps * len(unit)
+    products = np.divide(unit * other, length, out=np.zeros_like(unit), where=valid)
+    return products.sum(axis=1) - products.max(axis=1, initial=0.0)
+
+
+def _cluster(profiles, family_ids, minimum, cut, min_support):
+    support = np.full(len(profiles), np.nan)
     labels = np.zeros(len(profiles), dtype=int)
     if len(labels) < minimum:
-        return labels
+        return labels, support
     # Remove the mean branch pattern (for example, a genome-wide change).
     mean = profiles.mean(axis=0)
     if mean @ mean > 0:
@@ -161,25 +173,45 @@ def _cluster(profiles, family_ids, minimum, cut):
     length = np.linalg.norm(profiles, axis=1)
     keep = np.flatnonzero(length > 64 * np.finfo(float).eps * profiles.shape[1])
     if len(keep) < minimum:
-        return labels
+        return labels, support
     unit = profiles[keep] / length[keep, None]
     groups = fcluster(
         linkage(_cosine_distances(unit), method="average"), cut, criterion="distance"
     )
     counts = np.bincount(groups)
     clusters: dict[int, list[int]] = {}
-    for idx, group in zip(keep, groups, strict=True):
+    for row, group in enumerate(groups):
         if counts[group] >= minimum:
-            clusters.setdefault(group, []).append(idx)
+            clusters.setdefault(group, []).append(row)
+    retained = []
+    for rows in clusters.values():
+        while len(rows) >= minimum:
+            values = _member_support(unit[rows])
+            worst = int(values.argmin())
+            if min_support == 0 or values[worst] >= min_support:
+                indices = keep[rows].tolist()
+                support[indices] = values
+                retained.append(indices)
+                break
+            # Sorted family IDs provide deterministic tie breaking.
+            rows.pop(worst)
     for label, indices in enumerate(
-        sorted(clusters.values(), key=lambda v: (-len(v), family_ids[v[0]])), 1
+        sorted(retained, key=lambda v: (-len(v), family_ids[v[0]])), 1
     ):
         labels[indices] = label
-    return labels
+    return labels, support
 
 
 def discover_modules(
-    tree, names, family_ids, counts, *, channel="dosage", minimum=5, cut=0.35
+    tree,
+    names,
+    family_ids,
+    counts,
+    *,
+    channel="dosage",
+    minimum=5,
+    cut=0.35,
+    min_support=0.0,
 ):
     """Cluster family-by-tip counts without using traits, annotations or seeds.
 
@@ -187,11 +219,15 @@ def discover_modules(
     presence uses two states. A positive label only indicates similarity.
     concentration is the largest single edge's share of squared signed
     changes averaged across module members, before background removal.
+    Positive min_support iteratively prunes members with weak agreement
+    after discounting their strongest matching edge. Zero disables pruning.
     """
     if channel not in ("dosage", "presence"):
         raise ValueError("Unknown copy-number channel.")
     if not isinstance(minimum, (int, np.integer)) or minimum < 2 or not 0 < cut < 2:
         raise ValueError("Expected minimum >= 2 and 0 < cut < 2.")
+    if not 0 <= min_support <= 1:
+        raise ValueError("Expected 0 <= min_support <= 1.")
     if (
         not len(family_ids)
         or len(set(family_ids)) != len(family_ids)
@@ -217,7 +253,10 @@ def discover_modules(
     increase, decrease = prob[:, inv.ravel()]
     change = increase - decrease
     labels = np.zeros(len(ids), dtype=int)
-    labels[variable] = _cluster(change[variable], ids[variable], minimum, cut)
+    support = np.full(len(ids), np.nan)
+    labels[variable], support[variable] = _cluster(
+        change[variable], ids[variable], minimum, cut, min_support
+    )
     scores = np.empty((labels.max(), len(names)))
     concentration = np.empty(len(scores))
     values = states.astype(float) if binary else np.log1p(data)
@@ -238,4 +277,5 @@ def discover_modules(
         labels[restore],
         scores,
         concentration,
+        support[restore],
     )
