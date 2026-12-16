@@ -1,11 +1,11 @@
-"""Unsupervised clustering of posterior changes in ordered copy-number states."""
+"""Unsupervised clustering of posterior changes in copy number."""
 
 from dataclasses import dataclass
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.linalg import expm
-from scipy.special import softmax
+from scipy.special import softmax, stdtr
 
 from nwkit.ordinary_regression import _validate_ordinary_tree
 
@@ -137,6 +137,76 @@ def _edge_probabilities(tree, names, states, n_states):
     return edges, result
 
 
+def _combine_gaussians(left, right):
+    """Combine independent estimates of one node, in units of diffusion rate."""
+    x, u = left
+    y, v = right
+    return x + (y - x) * (u / (u + v)), u * (v / (u + v))
+
+
+def _brownian_probabilities(tree, names, values):
+    """Marginal signs of log1p increments with flat root and scale prior 1/rate."""
+    nodes, children, edges, height = _topology(tree, names)
+    positions = {name: i for i, name in enumerate(names)}
+    lengths = {v: v.dist / height for v in nodes[1:]}
+    # Each bifurcation contributes one independent contrast. Center first
+    # so constant families stay exactly zero even along long unary paths.
+    reference = positions[min(names)]
+    y = values - values[:, reference : reference + 1]
+    ss = np.zeros(len(values))
+    below: dict[object, tuple[np.ndarray, float]] = {}
+    upward: dict[object, tuple[np.ndarray, float]] = {}
+    for node in reversed(nodes):
+        if node.is_leaf:
+            below[node] = y[:, positions[node.name]], 0.0
+        else:
+            first, *rest = children[node]
+            estimate = upward[first]
+            if rest:
+                other = upward[rest[0]]
+                ss += (estimate[0] - other[0]) ** 2 / (estimate[1] + other[1])
+                estimate = _combine_gaussians(estimate, other)
+            below[node] = estimate
+        if node is not tree:
+            x, u = below[node]
+            upward[node] = x, u + lengths[node]
+
+    df = len(names) - 1
+    scale = np.sqrt(ss / df)
+    variable = scale > 0
+    # Removing an edge leaves two independent endpoint estimates x and y
+    # with error variances u and v per unit rate. Given their difference,
+    # the increment has mean (x-y)*l/(l+u+v), variance rate*l*(u+v)/(l+u+v).
+    # Integrating the rate yields a Student t with n-1 degrees of freedom.
+    above: dict[object, tuple[np.ndarray, float]] = {}
+    increase = np.zeros((len(values), len(edges)))
+    decrease = np.zeros_like(increase)
+    for edge, child in enumerate(nodes[1:]):
+        parent = child.up
+        context = above.get(parent)
+        for sibling in children[parent]:
+            if sibling is not child:
+                other = upward[sibling]
+                context = (
+                    other if context is None else _combine_gaussians(context, other)
+                )
+        if context is None:
+            # A stem above every tip is uninformative under a flat root.
+            increase[variable, edge] = decrease[variable, edge] = 0.5
+            continue
+        outside, v = context
+        length = lengths[child]
+        above[child] = outside, v + length
+        inside, u = below[child]
+        noise = u + v
+        z = (inside - outside) * np.sqrt(length / (noise + length) / noise)
+        t = z[variable] / scale[variable]
+        increase[variable, edge] = stdtr(df, t)
+        decrease[variable, edge] = stdtr(df, -t)
+    # Constants have no estimable diffusion rate. Report no change.
+    return edges, increase, decrease
+
+
 def _cosine_distances(unit):
     """Condensed upper triangle with bounded temporary matrix storage."""
     n = len(unit)
@@ -212,13 +282,15 @@ def discover_modules(
     minimum=5,
     cut=0.35,
     min_support=0.0,
-    dosage_top=2048,
+    dosage_top=None,
+    dosage_model="ctmc",
 ):
     """Cluster family-by-tip counts without using traits, annotations or seeds.
 
     dosage separates zero and successive powers of two through dosage_top.
     Set dosage_top=16 for the original six-state model.
-    presence uses two states. A positive label only indicates similarity.
+    dosage_model="brownian" uses continuous log1p counts with no bins.
+    presence uses two states in either case. A positive label only indicates similarity.
     concentration is the largest single edge's share of squared signed
     changes averaged across module members, before background removal.
     Positive min_support iteratively prunes members with weak agreement
@@ -226,6 +298,8 @@ def discover_modules(
     """
     if channel not in ("dosage", "presence"):
         raise ValueError("Unknown copy-number channel.")
+    if dosage_model not in ("ctmc", "brownian"):
+        raise ValueError("Expected dosage_model to be ctmc or brownian.")
     if not isinstance(minimum, (int, np.integer)) or minimum < 2 or not 0 < cut < 2:
         raise ValueError("Expected minimum >= 2 and 0 < cut < 2.")
     if not 0 <= min_support <= 1:
@@ -244,6 +318,10 @@ def discover_modules(
         or np.any(counts != np.floor(counts))
     ):
         raise ValueError("Expected finite nonnegative integer family-by-tip counts.")
+    if dosage_top is None:
+        dosage_top = 2048
+    elif dosage_model == "brownian":
+        raise ValueError("dosage_top only applies to the CTMC dosage model.")
     if (
         not isinstance(dosage_top, (int, np.integer))
         or not 16 <= dosage_top <= 2**52
@@ -254,13 +332,20 @@ def discover_modules(
     ids = np.asarray(family_ids)[order]
     data = counts[order]
     binary = channel == "presence"
-    # Keep the same state space across species subsets, independent of their maxima.
-    thresholds = [1] if binary else [2**i for i in range(int(dosage_top).bit_length())]
-    states = np.digitize(data, thresholds)
-    variable = np.ptp(states, axis=1) > 0
-    unique, inv = np.unique(states, axis=0, return_inverse=True)
-    edges, prob = _edge_probabilities(tree, names, unique, len(thresholds) + 1)
-    increase, decrease = prob[:, inv.ravel()]
+    values = (data > 0).astype(float) if binary else np.log1p(data)
+    if dosage_model == "brownian" and not binary:
+        variable = np.ptp(values, axis=1) > 0
+        edges, increase, decrease = _brownian_probabilities(tree, names, values)
+    else:
+        # Keep the same state space across species subsets, independent of their maxima.
+        thresholds = (
+            [1] if binary else [2**i for i in range(int(dosage_top).bit_length())]
+        )
+        states = np.digitize(data, thresholds)
+        variable = np.ptp(states, axis=1) > 0
+        unique, inv = np.unique(states, axis=0, return_inverse=True)
+        edges, prob = _edge_probabilities(tree, names, unique, len(thresholds) + 1)
+        increase, decrease = prob[:, inv.ravel()]
     change = increase - decrease
     labels = np.zeros(len(ids), dtype=int)
     support = np.full(len(ids), np.nan)
@@ -269,7 +354,6 @@ def discover_modules(
     )
     scores = np.empty((labels.max(), len(names)))
     concentration = np.empty(len(scores))
-    values = states.astype(float) if binary else np.log1p(data)
     for idx in range(len(scores)):
         members = labels == idx + 1
         z = values[members]

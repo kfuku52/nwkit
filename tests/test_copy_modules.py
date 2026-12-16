@@ -198,3 +198,92 @@ def test_extended_dosage_boundaries_and_high_copy_gains():
 def test_invalid_dosage_top(top):
     with pytest.raises(ValueError, match="dosage_top"):
         discover_modules(three(), list("abc"), ["a"], [[0, 1, 42]], dosage_top=top)
+
+
+def test_brownian_edge_signs_against_joint_ancestral_regression():
+    # Direct weighted regression on the two unknown internal states (root, ab).
+    # With three tips, integrating the variance gives the closed-form t(2) CDF.
+    x = np.array([[0, 3, 29], [16, 31, 16], [32, 33, 40], [999, 0, 500]])
+    fit = discover_modules(
+        three(), list("abc"), list("wxyz"), x, dosage_model="brownian"
+    )
+    incidence = np.array([[-1, 1], [0, -1], [0, -1], [-1, 0]])
+    weights = np.diag(1.0 / np.array([0.7, 0.3, 0.3, 1.0]))
+    cov = np.linalg.inv(incidence.T @ weights @ incidence)
+    offsets = np.column_stack([np.zeros(len(x)), np.log1p(x)])
+    states = -offsets @ weights @ incidence @ cov
+    increments = offsets + states @ incidence.T
+    scale = np.diag(increments @ weights @ increments.T) / 2
+    variance = np.diag(incidence @ cov @ incidence.T)
+    z = increments / np.sqrt(np.outer(scale, variance))
+    p = 0.5 + z / (2 * np.sqrt(2 + z**2))
+    np.testing.assert_allclose(fit.increase, p, rtol=0, atol=2e-14)
+    np.testing.assert_allclose(fit.decrease, 1 - p, rtol=0, atol=2e-14)
+    assert fit.variable.all()
+    assert fit.increase[1, 2] > 0.5
+    assert (
+        not discover_modules(three(), list("abc"), list("wxyz"), x).variable[1:3].any()
+    )
+
+
+def test_brownian_unary_stem_and_invariants():
+    tree = Tree("((((a:0.3,b:0.3):0.3):0.4,c:1):5);", parser=1)
+    tree.add_prop("nwkit_rooted", "yes")
+    args = (list("abc"), list("abc"), [[0, 32, 15], [0, 0, 0], [99, 99, 99]])
+    fit = discover_modules(tree, *args, dosage_model="brownian")
+    simple = discover_modules(three(), *args, dosage_model="brownian")
+    assert fit.increase[0, 0] == fit.decrease[0, 0] == 0.5
+    np.testing.assert_allclose(
+        fit.increase[:, -3:], simple.increase[:, -3:], atol=1e-14
+    )
+    assert fit.variable.tolist() == [True, False, False]
+    assert not fit.increase[1:].any() and not fit.decrease[1:].any()
+    assert not fit.labels.any() and np.isnan(fit.support).all()
+
+
+def test_brownian_recovers_within_bin_changes_and_preserves_presence():
+    tree = Tree("(((a:1,b:2):1,(c:1,d:1):1):1,((e:1,f:1):1,(g:1,h:1):1):1);", parser=1)
+    names = list("abcdefgh")
+    data = np.repeat(
+        [[16, 31, 16, 31, 31, 16, 31, 16], [31, 16, 31, 16, 16, 31, 16, 31], [0] * 8],
+        5,
+        axis=0,
+    )
+    ids = np.array([f"og{i:02}" for i in range(len(data))])
+    assert not discover_modules(tree, names, ids, data).variable.any()
+    fit = discover_modules(
+        tree, names, ids, data, dosage_model="brownian", min_support=0.35
+    )
+    assert fit.labels.tolist() == [1] * 5 + [2] * 5 + [0] * 5
+    assert np.all(fit.support[:10] >= 0.35)
+    np.testing.assert_allclose(fit.increase[:5], fit.decrease[5:10], atol=1e-13)
+    binary = discover_modules(tree, names, ids, data, channel="presence")
+    other = discover_modules(
+        tree, names, ids, data, channel="presence", dosage_model="brownian"
+    )
+    np.testing.assert_array_equal(binary.increase, other.increase)
+    for node in tree.traverse():
+        node.children.reverse()
+        if not node.is_root:
+            node.dist *= 100
+    order = np.random.default_rng(37).permutation(len(ids))
+    refit = discover_modules(
+        tree,
+        names[::-1],
+        ids[order],
+        data[order, ::-1],
+        dosage_model="brownian",
+        min_support=0.35,
+    )
+    assert fit.edges == refit.edges
+    np.testing.assert_allclose(refit.increase, fit.increase[order], atol=1e-13)
+    np.testing.assert_allclose(refit.scores, fit.scores[:, ::-1], atol=1e-13)
+    np.testing.assert_array_equal(refit.labels, fit.labels[order])
+
+
+def test_brownian_rejects_ambiguous_models():
+    args = (three(), list("abc"), ["og"], [[0, 1, 2]])
+    with pytest.raises(ValueError, match="dosage_model"):
+        discover_modules(*args, dosage_model="unknown")
+    with pytest.raises(ValueError, match="dosage_top"):
+        discover_modules(*args, dosage_model="brownian", dosage_top=16)

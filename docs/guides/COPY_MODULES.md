@@ -15,7 +15,7 @@ for label, score in enumerate(fit.scores, 1):
     print(label, len(members), fit.concentration[label - 1])
 ```
 
-Run `dosage` (default) and `presence` separately. The first bins counts
+Run `dosage` (default) and `presence` separately. By default the first bins counts
 as 0, 1, 2–3, 4–7 and successive doubling intervals through 1024–2047
 and 2048+. The highest bin starts at `dosage_top`, a power of two from
 16 to `2**52`. Higher counts stay in the last bin.
@@ -38,6 +38,40 @@ Neither multiple hits nor duplications, losses or changes within a bin are
 identified individually. No observation model corrects a systematic failure
 to detect genes. `edges` lists descendant tip tuples in canonical preorder.
 Unary paths may repeat a tuple, so use the array position as the edge key.
+
+## Continuous dosage
+
+Set `dosage_model="brownian"` for a continuous model of `log1p(counts)`.
+The input is still raw integer counts. Omit `dosage_top`. Presence always
+uses the binary CTMC. The default `dosage_model="ctmc"` keeps the binned
+model above. Fit the same model in subsamples as in the full data.
+
+For each family assume independent zero-mean Gaussian increments with
+variance **r** times branch length, exact tip observations, a flat root
+prior and a prior proportional to 1/r on the diffusion rate. Normalize
+lengths by mean tip depth. Integrate out the root and rate separately for
+each family. The rate scale is the sum of squared standardized independent
+contrasts divided by the number of tips minus one.
+
+Cutting an edge of length L gives independent endpoint estimates with
+difference D (child minus parent) and summed estimation variance rV.
+Gaussian pruning and a second pass from the root compute these estimates.
+The posterior increment has a Student t distribution with n−1 degrees
+of freedom, location DL/(L+V) and squared scale equal to the rate scale
+times LV/(L+V). Use its probability above and below zero for `increase`
+and `decrease`. An uninformative stem has equal sign probabilities. For
+constant observations the rate posterior is improper, so mark the row
+invariant, set both entries to zero by convention and exclude it.
+
+Unlike binned changes, the two signs exhaust the probability for variable
+families. They measure direction, not the probability that a discrete
+duplication or loss occurred. Even a one-copy contrast within a bin can
+matter. Log-scale Brownian motion is a working approximation with
+unbounded ancestral states. It has no observation error, zero inflation
+or special mechanism for absence. Examine stability under tip removal
+and sample-source changes, especially for short branches and many zeros.
+
+## Clustering and module scores
 
 For variable families take increase minus decrease. Project each signed
 profile off the mean profile across variable families, without an intercept.
