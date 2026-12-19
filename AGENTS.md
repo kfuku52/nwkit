@@ -51,7 +51,7 @@ Use the matching skill in `.agents/skills/` for the work in scope.
 
 ## Start here
 
-- Read [DEVELOPMENT.md](DEVELOPMENT.md) for environment setup and the
+- Use [DEVELOPMENT.md](DEVELOPMENT.md) for environment setup and the
   change-to-test table. [README.md](README.md) describes the command surface;
   [docs/README.md](docs/README.md) routes to command guides and research evidence.
 - For CLI, tree I/O, or table changes, read
@@ -98,6 +98,3 @@ is the delivery gate. Report skipped optional backends separately from passes.
   it. Avoid hand-editing build outputs, caches, `.venv`, `*.egg-info`, or local
   `output/` and `tmp/` contents. Put trial outputs in a fresh temporary directory;
   `dist`/`release` clear build directories, so preserve existing artifacts first.
-
-At completion, review the diff and report changed behavior, exact checks and
-results, skipped/unrun checks with reasons, and any remaining limitations.
