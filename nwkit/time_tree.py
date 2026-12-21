@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from io import StringIO
 
 import numpy as np
-import pandas as pd
 
 from nwkit.rooting_state import require_rooted
 from nwkit.util import read_input_text
@@ -213,6 +212,8 @@ def paml_node_mapping(tree):
 
 
 def _validate_mcmctree_header(table_source):
+    import pandas as pd
+
     try:
         # Read the raw header as data: pandas otherwise silently renames
         # duplicate node-age columns before the validation can inspect them.
@@ -239,6 +240,8 @@ def _validate_mcmctree_header(table_source):
 
 
 def read_mcmctree_table(source):
+    import pandas as pd
+
     is_file = source != "-" and os.path.isfile(source)
     if is_file:
         if os.path.getsize(source) == 0:

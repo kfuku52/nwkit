@@ -2182,6 +2182,18 @@ pdist.set_defaults(handler=command_dist)
 
 
 def command_draw(args):
+    if getattr(args, "circular_annotations", None) and any(
+        getattr(args, key, None)
+        for key in (
+            "panel_table",
+            "document",
+            "comparison",
+            "view",
+            "reconciliation",
+            "radte_prefix",
+        )
+    ):
+        raise ValueError("--circular-annotations requires a single tree input.")
     if getattr(args, "panel_columns", None) is not None and not getattr(
         args, "panel_table", None
     ):
@@ -2762,6 +2774,12 @@ pdraw.add_argument(
     default="none",
     type=str,
     help="default=%(default)s: Display-only wrapping; taxonomy preserves an underscore-delimited genus_species binomial on one line.",
+)
+pdraw.add_argument(
+    "--circular-annotations",
+    "--circular_annotations",
+    metavar="TSV",
+    help="Select tip labels and clade arcs for --layout circular. Columns: node, label, radius, weight, color, marker, placement. Replaces ordinary tip labels.",
 )
 pdraw.add_argument(
     "--tip-spacing",

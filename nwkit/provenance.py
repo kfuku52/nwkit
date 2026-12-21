@@ -178,6 +178,7 @@ INPUT_PATH_ARGUMENTS = frozenset(
         "table",
         "taxid_tsv",
         "tip_image_manifest",
+        "circular_annotations",
         "panel_table",
         "tip_likelihoods",
         "trait",

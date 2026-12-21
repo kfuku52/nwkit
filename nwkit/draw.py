@@ -7,6 +7,7 @@ from typing import Any
 import matplotlib
 import matplotlib.pyplot as plt
 
+from nwkit.draw_circular import draw_circular_annotations, read_circular_annotations
 from nwkit.draw_helpers import (
     BRANCH_COLOR as BRANCH_COLOR,
 )
@@ -413,8 +414,24 @@ def _draw_tree(
     densitree_ci_color="#56B4E9",
     transactional_output=True,
     branch_color_scope="branch",
+    circular_annotations=None,
 ):
     _apply_font_style(font_size=font_size, font_family=font_family)
+    circular_entries = read_circular_annotations(
+        circular_annotations,
+        tree,
+        layout=layout,
+        packing=subtree_packing,
+        densitree=densitree,
+        tip_spacing=tip_spacing,
+    )
+    if circular_entries:
+        tip_labels = False
+        if figure_height is None:
+            figure_height = figure_width
+        matplotlib.rcParams.update(
+            {"pdf.fonttype": 42, "svg.fonttype": "none", "path.simplify": False}
+        )
     matplotlib.rcParams["svg.hashsalt"] = "nwkit"
     property_colors = property_colors or {}
     node_pie_properties = node_pie_properties or []
@@ -533,6 +550,7 @@ def _draw_tree(
     )
 
     geometry = _place_drawing(
+        circular_entries=circular_entries,
         depths=depths,
         panels=panels,
         spacing=spacing,
@@ -712,7 +730,17 @@ def _draw_tree(
         tree=tree,
     )
 
+    if circular_entries:
+        draw_circular_annotations(
+            frame,
+            geometry.drawing_layout,
+            circular_entries,
+            font_size,
+            tip_label_font_style == "italic",
+        )
+
     _draw_distance_guides(
+        scale_inset_pt=font_size * 1.5 if circular_entries else 0.0,
         axes_placement=axes_placement,
         depths=depths,
         font_style=font_style,
@@ -762,6 +790,15 @@ def _draw_tree(
         unrooted_method=unrooted_method,
     )
 
+    if circular_entries:
+        quality_report["circular_annotations"] = {
+            "labels": sum(bool(entry.label) for entry in circular_entries.values()),
+            "arcs": sum(not node.is_leaf for node in circular_entries),
+            "markers": sum(bool(entry.marker) for entry in circular_entries.values()),
+            "weighted_tips": sum(
+                entry.weight is not None for entry in circular_entries.values()
+            ),
+        }
     save_drawing(
         frame.fig,
         outfile,
@@ -797,6 +834,7 @@ def draw_main(args):
         layout_report=layout_report,
         input_paths={
             "--infile": args.infile,
+            "--circular-annotations": getattr(args, "circular_annotations", None),
             "--trait": trait_path,
             "--tip-image-manifest": tip_image_manifest,
             "--mcmctree-posterior": posterior_path,
@@ -1048,6 +1086,7 @@ def draw_main(args):
     os.makedirs(outdir, exist_ok=True)
     _draw_tree(
         tree=tree,
+        circular_annotations=getattr(args, "circular_annotations", None),
         outfile=args.outfile,
         image_format=image_format,
         node_type_by_node=node_type_by_node,

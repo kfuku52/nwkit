@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
 import sys
 from collections import Counter
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any, NamedTuple
 
 
@@ -134,18 +136,26 @@ class _BoundedSegment(NamedTuple):
 def _count_branch_crossings(branch_lines, segment_limit=8000):
     """Count crossing branch pairs with a bounded spatial-index audit."""
 
+    return _count_segment_crossings(_branch_segments(branch_lines), segment_limit)
+
+
+def _branch_segments(branch_lines):
+    for owner, line in branch_lines:
+        for segment in _line_segments(line):
+            yield owner, segment
+
+
+def _count_segment_crossings(segments, segment_limit=8000):
     segment_limit = int(segment_limit)
     if segment_limit < 0:
         return 0, False
     boxes: list[_BoundedSegment] = []
-    for owner, line in branch_lines:
-        segments = _line_segments(line)
-        if len(boxes) + len(segments) > segment_limit:
+    for owner, (start, end) in segments:
+        if len(boxes) >= segment_limit:
             return 0, False
-        for start, end in segments:
-            x0, x1 = sorted((float(start[0]), float(end[0])))
-            y0, y1 = sorted((float(start[1]), float(end[1])))
-            boxes.append(_BoundedSegment((x0, x1, y0, y1), owner, (start, end)))
+        x0, x1 = sorted((float(start[0]), float(end[0])))
+        y0, y1 = sorted((float(start[1]), float(end[1])))
+        boxes.append(_BoundedSegment((x0, x1, y0, y1), owner, (start, end)))
     if not boxes:
         return 0, True
 
@@ -212,12 +222,31 @@ def _artist_bounds(figure, artists, extents=None):
     return bounds
 
 
-def _find_collisions(figure, artists, branch_lines, *, extents=None):
-    visible = [item for item in artists if item.artist.get_visible()]
-    bounds = _artist_bounds(figure, visible, extents)
+def _rotated_bounds(item, renderer):
+    """Measure anchored circular text before rotation and return display corners."""
+    from matplotlib.transforms import Affine2D
+
+    artist = copy.copy(item.artist)
+    angle = artist.get_rotation()
+    artist.set_rotation(0)
+    box = artist.get_window_extent(renderer)
+    x, y = artist.get_transform().transform(artist.get_position())
+    transform = Affine2D().rotate_deg_around(x, y, angle)
+    return transform.transform(box.corners()), transform.inverted(), box
+
+
+def _oriented_overlap(first, second, tolerance=0.75):
+    """The two local text frames supply all four separating axes."""
+    for corners, (_, inverse, box) in ((first[0], second), (second[0], first)):
+        local = inverse.transform(corners)
+        for i, (lo, hi) in enumerate(((box.x0, box.x1), (box.y0, box.y1))):
+            if min(hi, max(local[:, i])) - max(lo, min(local[:, i])) <= tolerance:
+                return False
+    return True
+
+
+def _artist_collisions(visible, bounds, rotated):
     collisions: list[tuple] = []
-    if not visible:
-        return collisions, bounds, True
     if bounds:
         overall_x = max(bound.x1 for bound in bounds.values()) - min(
             bound.x0 for bound in bounds.values()
@@ -251,28 +280,68 @@ def _find_collisions(figure, artists, branch_lines, *, extents=None):
             ):
                 continue
             if _bbox_overlap(first_bounds, bounds[id(second)]):
+                if (
+                    id(first) in rotated
+                    and id(second) in rotated
+                    and not _oriented_overlap(rotated[id(first)], rotated[id(second)])
+                ):
+                    continue
                 collisions.append(("artist", first, second))
         active.append(first)
-    branch_segments = [
-        (owner, segment)
-        for owner, line in branch_lines
-        for segment in _line_segments(line)
-    ]
-    cell_size = 36.0
-    segment_grid: dict[tuple[int, int], list[int]] = {}
-    broad_segments = []
-    for index, (_, (start, end)) in enumerate(branch_segments):
-        x0, x1 = sorted((float(start[0]), float(end[0])))
-        y0, y1 = sorted((float(start[1]), float(end[1])))
-        x_cells = range(math.floor(x0 / cell_size), math.floor(x1 / cell_size) + 1)
-        y_cells = range(math.floor(y0 / cell_size), math.floor(y1 / cell_size) + 1)
-        cell_count = len(x_cells) * len(y_cells)
-        if cell_count > 4096:
-            broad_segments.append(index)
-            continue
-        for x_cell in x_cells:
-            for y_cell in y_cells:
-                segment_grid.setdefault((x_cell, y_cell), []).append(index)
+    return collisions
+
+
+class _BranchGeometry:
+    """Reuse the display-space grid while only annotation positions change.
+
+    Build after the first canvas draw has set the axes transform. A new
+    evaluation after resizing always creates a fresh index.
+    """
+
+    def __init__(self, lines):
+        self.lines = lines
+        self._segments = None
+
+    @cached_property
+    def grid(self):
+        branch_segments = list(_branch_segments(self.lines))
+        self._segments = branch_segments
+        cell_size = 36.0
+        segment_grid: dict[tuple[int, int], list[int]] = {}
+        broad_segments = []
+        for index, (_, (start, end)) in enumerate(branch_segments):
+            x0, x1 = sorted((float(start[0]), float(end[0])))
+            y0, y1 = sorted((float(start[1]), float(end[1])))
+            x_cells = range(math.floor(x0 / cell_size), math.floor(x1 / cell_size) + 1)
+            y_cells = range(math.floor(y0 / cell_size), math.floor(y1 / cell_size) + 1)
+            cell_count = len(x_cells) * len(y_cells)
+            if cell_count > 4096:
+                broad_segments.append(index)
+                continue
+            for x_cell in x_cells:
+                for y_cell in y_cells:
+                    segment_grid.setdefault((x_cell, y_cell), []).append(index)
+        return branch_segments, cell_size, segment_grid, broad_segments
+
+    def crossings(self):
+        if self._segments is None:
+            # No visible annotations. Keep the bounded streaming path.
+            return _count_branch_crossings(self.lines)
+        return _count_segment_crossings(self._segments)
+
+
+def _find_collisions(figure, artists, branches, *, extents=None):
+    visible = [item for item in artists if item.artist.get_visible()]
+    bounds = _artist_bounds(figure, visible, extents)
+    if not visible:
+        return [], bounds, True
+    rotated = {
+        id(item): _rotated_bounds(item, figure.canvas.get_renderer())
+        for item in visible
+        if item.kind == "circular_label"
+    }
+    collisions = _artist_collisions(visible, bounds, rotated)
+    branch_segments, cell_size, segment_grid, broad_segments = branches.grid
     for item in visible:
         # Branch markers intentionally sit on their selected branch.
         if item.kind in {"legend", "branch_marker"}:
@@ -296,6 +365,9 @@ def _find_collisions(figure, artists, branch_lines, *, extents=None):
                 and getattr(owner, "up", None) is item.owner
             ):
                 continue
+            if id(item) in rotated:
+                _, inverse, item_bounds = rotated[id(item)]
+                start, end = inverse.transform([start, end])
             if _segment_intersects_bbox(start, end, item_bounds):
                 collisions.append(("branch", item, owner))
                 break
@@ -382,8 +454,9 @@ def evaluate_drawing(
         )
     if extents is None:
         extents = {}
+    branches = _BranchGeometry(branch_lines)
     initial, bounds, branch_check_complete = _find_collisions(
-        figure, artists, branch_lines, extents=extents
+        figure, artists, branches, extents=extents
     )
     final = initial
     iterations = 0
@@ -462,7 +535,7 @@ def evaluate_drawing(
             if not collisions or not moved:
                 break
             collisions, bounds, _ = _find_collisions(
-                figure, artists, branch_lines, extents=extents
+                figure, artists, branches, extents=extents
             )
         candidate_score = (
             len(collisions),
@@ -471,12 +544,10 @@ def evaluate_drawing(
         if candidate_score > best_score:
             restore(best_state)
             collisions, bounds, branch_check_complete = _find_collisions(
-                figure, artists, branch_lines, extents=extents
+                figure, artists, branches, extents=extents
             )
         final = collisions
-    branch_crossing_count, branch_crossing_check_complete = _count_branch_crossings(
-        branch_lines
-    )
+    branch_crossing_count, branch_crossing_check_complete = branches.crossings()
     if final and policy in {"resolve", "warn"} and emit_warning:
         sys.stderr.write(
             "Drawing contains {} unresolved collision(s).\n".format(len(final))

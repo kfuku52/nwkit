@@ -4,6 +4,15 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.13] - 2026-12-21
+
+- Add [sparse labels and clade arcs](docs/guides/CIRCULAR_ANNOTATIONS.md)
+  to circular trees with `nwkit draw --circular-annotations`. Tip weights
+  change angular spacing while preserving radial branch lengths.
+- Speed up drawing by avoiding per-branch autoscaling, reusing the branch
+  geometry during collision checks and loading pandas only for tables that
+  need it.
+
 ## 0.50.12 (2026-12-21)
 
 - Dependabot dependency update (automated metadata).

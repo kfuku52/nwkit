@@ -626,6 +626,7 @@ def _prepare_drawing_spacing(
 
 def _place_drawing(
     *,
+    circular_entries=None,
     depths: TreeDepths,
     panels: DrawingPanels,
     spacing: DrawingSpacing,
@@ -683,6 +684,12 @@ def _place_drawing(
     }
     drawing_layout = make_tree_layout(
         tree,
+        precise_arcs=bool(circular_entries),
+        leaf_weight_by_leaf={
+            n: entry.weight
+            for n, entry in (circular_entries or {}).items()
+            if entry.weight is not None
+        },
         layout=time_layout.layout_name,
         use_topology_depth=depths.use_topology_depth,
         aspect_ratio=layout_aspect_ratio,
@@ -696,6 +703,9 @@ def _place_drawing(
         unrooted_method=unrooted_method,
         daylight_iterations=spatial_options.daylight_iterations,
     )
+    if circular_entries:
+        # The center is the root. A synthetic stub could be read as an extra edge.
+        drawing_layout.root_path.clear()
     if time_display.densitree_mode == "none":
         posterior_layouts = []
     elif time_display.densitree_trees:

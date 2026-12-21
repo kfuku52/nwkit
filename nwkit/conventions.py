@@ -76,6 +76,7 @@ STDIN_INPUT_DESTS = (
     "support_source",
     "length_source",
     "tip_image_manifest",
+    "circular_annotations",
     "mcmctree_posterior",
     "densitree_trees",
 )

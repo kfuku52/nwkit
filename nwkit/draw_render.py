@@ -225,7 +225,9 @@ def _draw_tree_branches(
         if node.is_leaf and terminal_branch_color and node not in color_values:
             edge_color = terminal_branch_color
         path_x, path_y = zip(*path, strict=True)
-        line = frame.ax.plot(
+        # Layout already determines the limits. Register the artists without
+        # repeating plot argument parsing, unit handling and autoscaling per edge.
+        line = Line2D(
             path_x,
             path_y,
             color=edge_color,
@@ -233,8 +235,12 @@ def _draw_tree_branches(
             zorder=2,
             solid_capstyle=TREE_LINE_CAPSTYLE,
             solid_joinstyle="round",
-        )[0]
+        )
+        frame.ax.add_artist(line)
         frame.branch_lines.append((node, line))
+    frame.ax.update_datalim(
+        [(geometry.x_min, geometry.y_min), (geometry.x_max, geometry.y_max)]
+    )
 
     if geometry.drawing_layout.root_path:
         root_x, root_y = zip(*geometry.drawing_layout.root_path, strict=True)
@@ -1397,6 +1403,7 @@ def _draw_distance_guides(
     branch_color,
     branch_length_unit,
     depth_guide_color,
+    scale_inset_pt=0.0,
 ):
     if depths.requested_scale_bar is not None:
         scale_label = "{:g}".format(depths.requested_scale_bar)
@@ -1413,8 +1420,9 @@ def _draw_distance_guides(
             color=branch_color,
             font_family=font_style.font_family,
             font_size=font_style.font_size,
-            anchor_x=axes_placement.axes_left,
-            anchor_y=(2.0 / 72.0) / geometry.fig_height,
+            anchor_x=axes_placement.axes_left
+            + scale_inset_pt / (72 * frame.fig.get_figwidth()),
+            anchor_y=((2.0 + scale_inset_pt) / 72.0) / geometry.fig_height,
         )
         frame.drawing_artists.append(
             DrawingArtist(

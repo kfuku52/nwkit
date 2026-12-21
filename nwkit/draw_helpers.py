@@ -10,7 +10,6 @@ from typing import Any
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 from matplotlib import colors as mcolors
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
@@ -192,6 +191,8 @@ def _format_support_value(support):
 
 
 def _read_trait_table(path, group_by, tree, unmatched="warn", missing_values=None):
+    import pandas as pd
+
     trait_df, _, _ = read_tip_table(
         path,
         option_name="--trait",
@@ -219,6 +220,8 @@ def _read_tip_image_manifest(
 ):
     if path in (None, ""):
         return dict()
+    import pandas as pd
+
     if path == "-" and image_root in (None, ""):
         raise ValueError(
             "'--tip-image-root' is required when '--tip-image-manifest' reads from STDIN."

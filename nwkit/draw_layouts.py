@@ -406,14 +406,21 @@ def _polar_coordinates(
     return radius, angle, xcoord, ycoord, leaf_order
 
 
-def _sample_arc(radius, start_angle, end_angle):
+def _sample_arc(radius, start_angle, end_angle, *, radial_clearance=None):
     if radius <= 1e-12 or abs(end_angle - start_angle) <= 1e-12:
         return [
             (radius * math.cos(start_angle), radius * math.sin(start_angle)),
         ]
+    step = math.radians(3.0)
+    if radial_clearance is not None and radial_clearance > 0:
+        # Bound the chord sagitta below half the distance to the parent arc.
+        # The angular floor limits subdivision for effectively zero lengths.
+        step = min(
+            step, max(math.radians(0.025), 2 * math.sqrt(radial_clearance / radius))
+        )
     sample_count = max(
         2,
-        int(math.ceil(abs(end_angle - start_angle) / math.radians(3.0))) + 1,
+        int(math.ceil(abs(end_angle - start_angle) / step)) + 1,
     )
     return [
         (
@@ -441,6 +448,7 @@ def polar_layout(
     subtree_packing="standard",
     fixed_leaf_position_by_name=None,
     fixed_root_position=None,
+    precise_arcs=False,
 ):
     """Return rooted circular or straight radial geometry in a sector."""
 
@@ -470,7 +478,12 @@ def polar_layout(
             ]
             support_anchors[node], support_angles[node] = _path_midpoint(path)
         else:
-            path = _sample_arc(radius[parent], angle[parent], angle[node])
+            path = _sample_arc(
+                radius[parent],
+                angle[parent],
+                angle[node],
+                radial_clearance=parent.dist if precise_arcs else None,
+            )
             radial_end = (xcoord[node], ycoord[node])
             if path[-1] != radial_end:
                 path.append(radial_end)
@@ -1748,6 +1761,8 @@ def make_tree_layout(
     daylight_iterations=5,
     fixed_leaf_position_by_name=None,
     fixed_root_position=None,
+    leaf_weight_by_leaf=None,
+    precise_arcs=False,
 ):
     """Dispatch to a validated layout implementation."""
 
@@ -1794,7 +1809,6 @@ def make_tree_layout(
                 "'--angular-center' is supported only with circular and radial layouts."
             )
     label_size_by_leaf = label_size_by_leaf or {}
-    leaf_weight_by_leaf = None
     if tip_spacing == "label-aware":
         leaf_weight_by_leaf = {
             leaf: max(
@@ -1870,6 +1884,7 @@ def make_tree_layout(
         return polar_layout(
             tree,
             mode=layout,
+            precise_arcs=precise_arcs,
             use_topology_depth=use_topology_depth,
             angular_span=angular_span,
             angular_center=angular_center,

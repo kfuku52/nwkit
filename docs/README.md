@@ -18,6 +18,7 @@ in [`guides/`](guides/):
 - [AngioCal fossil minimum-age constraints](guides/ANGIOCAL.md)
 - [Bounded conditional MUL/MSC estimation](guides/MUL_MSC_FIT.md)
 - [CLI and TSV conventions](guides/CLI_TSV_CONVENTIONS.md)
+- [Circular trees with selected tip labels and clade arcs](guides/CIRCULAR_ANNOTATIONS.md)
 - [Collect and verify taxon images](guides/IMAGE.md)
 - [Conditional allopolyploid MUL/MSC prototype](guides/MUL_MSC.md)
 - [Unsupervised copy-number modules](guides/COPY_MODULES.md)
