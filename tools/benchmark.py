@@ -21,6 +21,48 @@ CLI_ARGUMENTS = {
 }
 
 
+TREE_CLI_CASES = ("root-mad", "root-mad-short", "subtree", "reconcile")
+
+
+def gene_tree_arguments(case, tips):
+    """Build a reproducible gene family before timing CLI imports and execution."""
+    import random
+
+    rng = random.Random(32)
+    species = [f"Genus_species{i}" for i in range(min(tips, 128))]
+    genes = [f"{species[i % len(species)]}_g{i}" for i in range(tips)]
+    random.Random(43).shuffle(genes)
+
+    def newick(names):
+        def subtree(group, root=False):
+            if len(group) == 1:
+                label = group[0]
+                if case == "root-mad-short" and label.endswith("_g0"):
+                    return label + ":1e-8"
+            else:
+                mid = len(group) // 2
+                label = f"({subtree(group[:mid])},{subtree(group[mid:])})"
+            return label + (";" if root else f":{rng.uniform(0.01, 0.5):.8f}")
+
+        return subtree(names, root=True)
+
+    source = ["--infile", newick(genes)]
+    if case in {"root-mad", "root-mad-short"}:
+        return ["root", "--method", "mad", *source]
+    if case == "subtree":
+        return [
+            "subtree",
+            *source,
+            "--leaves",
+            genes[0],
+            "--orthogroup",
+            "yes",
+            "--dup-conf-score-threshold",
+            "0",
+        ]
+    return ["reconcile", *source, "--species-tree", newick(species), "--tree-id", "OG1"]
+
+
 def gaussian_workload(tips):
     import numpy as np
     from ete4 import Tree
@@ -204,7 +246,12 @@ def worker(args):
         elapsed, result = STATISTICAL_WORKLOADS[args.case](args.tips)
     else:
         stream = io.StringIO()
-        sys.argv = ["nwkit", *CLI_ARGUMENTS[args.case]]
+        arguments = (
+            gene_tree_arguments(args.case, args.tips)
+            if args.case in TREE_CLI_CASES
+            else CLI_ARGUMENTS[args.case]
+        )
+        sys.argv = ["nwkit", *arguments]
         start = time.perf_counter()
         with contextlib.redirect_stdout(stream):
             try:
@@ -217,8 +264,9 @@ def worker(args):
 
         output = stream.getvalue()
         # A required patch-version bump is not a change to command behavior.
-        normalized = output.replace(__version__, "<version>")
-        result = {"stdout_sha256": hashlib.sha256(normalized.encode()).hexdigest()}
+        if args.case in CLI_ARGUMENTS:
+            output = output.replace(__version__, "<version>")
+        result = {"stdout_sha256": hashlib.sha256(output.encode()).hexdigest()}
     print(
         json.dumps(
             {
@@ -254,7 +302,9 @@ def equivalent(first, second, *, absolute_tolerances=None, absolute_tolerance=1e
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--case", choices=[*CLI_ARGUMENTS, *STATISTICAL_WORKLOADS], default="version"
+        "--case",
+        choices=[*CLI_ARGUMENTS, *TREE_CLI_CASES, *STATISTICAL_WORKLOADS],
+        default="version",
     )
     parser.add_argument("--checkout", type=Path, default=PROJECT_ROOT)
     parser.add_argument("--baseline", type=Path)
@@ -320,7 +370,7 @@ def main(argv=None):
         json.dumps(
             {
                 "case": args.case,
-                "tips": args.tips if args.case in STATISTICAL_WORKLOADS else None,
+                "tips": None if args.case in CLI_ARGUMENTS else args.tips,
                 "equivalent": matched,
                 "records": records,
             },

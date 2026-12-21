@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from collections.abc import Set
 from contextlib import contextmanager
 from io import StringIO
+from itertools import dropwhile
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
@@ -27,7 +28,7 @@ from ete4 import Tree
 
 from nwkit import __version__
 from nwkit.conventions import DEFAULT_TABLE_MISSING_VALUES
-from nwkit.fasta import parse_fasta, write_fasta
+from nwkit.fasta import open_fasta_text, parse_fasta, write_fasta
 from nwkit.file_paths import (
     normalized_missing_path_key as normalized_missing_path_key,
 )
@@ -197,62 +198,48 @@ def normalize_phylogenetic_tree_text(tree_text, collection=False):
     return _convert_paml_figtree_intervals(text)
 
 
-def _read_raw_tsv_column_values(text, column_name):
-    reader = csv.reader(StringIO(text), delimiter="\t")
-    try:
-        header = next(reader)
-    except StopIteration:
-        return None
-    if column_name not in header:
-        return None
-    column_index = header.index(column_name)
-    values = list()
-    for row in reader:
-        if (len(row) == 0) or all(cell == "" for cell in row):
-            continue
-        values.append(row[column_index] if column_index < len(row) else "")
-    return values
+def read_tsv_frame(text, *, dtype, option_name, allow_unnamed_duplicates=False):
+    """Validate literal header names before pandas disambiguates duplicates."""
+    import pandas as pd
 
-
-def _duplicated_tsv_headers(header):
-    return sorted(
-        name for name, count in Counter(header).items() if name != "" and count > 1
-    )
+    with StringIO(text.removeprefix("\ufeff")) as source:
+        # Blank lines are skipped by read_csv. A tab still denotes a field
+        # separator, and a quoted space is a literal header.
+        lines = dropwhile(lambda line: not line.strip(" \r\n"), source)
+        header = next(csv.reader(lines, delimiter="\t"), [])
+        duplicates = sorted(
+            name
+            for name, count in Counter(header).items()
+            if count > 1 and (name or not allow_unnamed_duplicates)
+        )
+        if duplicates:
+            raise ValueError(
+                f"{option_name} contains duplicated column header(s): {', '.join(duplicates)}."
+            )
+        source.seek(0)
+        try:
+            # Older pandas C parsers silently truncate a label at a NUL byte.
+            frame = pd.read_csv(
+                source,
+                sep="\t",
+                dtype=dtype,
+                keep_default_na=False,
+                engine="python" if "\0" in text else "c",
+            )
+        except pd.errors.ParserError as exc:
+            raise ValueError(f"{option_name} is not a valid TSV table.") from exc
+    if not isinstance(frame.index, pd.RangeIndex):
+        raise ValueError(f"{option_name} contains more fields than column headers.")
+    return frame
 
 
 def read_tsv_preserving_leaf_name(path, *, preserve_columns=()):
-    import pandas as pd
-
-    text = read_input_text(path)
-    reader = csv.reader(StringIO(text), delimiter="\t")
-    try:
-        header = next(reader)
-    except StopIteration:
-        header = []
-    duplicates = _duplicated_tsv_headers(header)
-    if duplicates:
-        raise ValueError(
-            "TSV input contains duplicated column header(s): {}.".format(
-                ", ".join(duplicates)
-            )
-        )
-    dataframe = pd.read_csv(
-        StringIO(text),
-        sep="\t",
-        keep_default_na=False,
-        dtype=dict.fromkeys(preserve_columns, str),
+    return read_tsv_frame(
+        read_input_text(path),
+        dtype=dict.fromkeys(("leaf_name", *preserve_columns), str),
+        option_name="TSV input",
+        allow_unnamed_duplicates=True,
     )
-    if "leaf_name" not in dataframe.columns:
-        return dataframe
-    raw_leaf_names = _read_raw_tsv_column_values(text, "leaf_name")
-    if raw_leaf_names is None:
-        return dataframe
-    if len(raw_leaf_names) != len(dataframe.index):
-        raise ValueError(
-            "Failed to preserve the 'leaf_name' column while parsing: {}".format(path)
-        )
-    dataframe["leaf_name"] = raw_leaf_names
-    return dataframe
 
 
 def parse_table_missing_values(value=None):
@@ -382,6 +369,25 @@ def read_tip_table(
 
 def count_set_bits(value):
     return int(value).bit_count()
+
+
+def get_process_pool_context():
+    import multiprocessing
+
+    try:
+        return multiprocessing.get_context("forkserver")
+    except ValueError:
+        return None
+
+
+def validate_threads(threads):
+    try:
+        threads = int(threads)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("'--threads' must be an integer.") from exc
+    if threads <= 0:
+        raise ValueError("'--threads' must be positive.")
+    return threads
 
 
 def warn_cleanup_failure(resource_label, exc):
@@ -1267,6 +1273,15 @@ def _taxonomy_cache_is_stale(dbfile, args):
     )
 
 
+def close_ncbi_db(ncbi):
+    db = getattr(ncbi, "db", None)
+    if db is not None:
+        try:
+            db.close()
+        except Exception as exc:
+            warn_cleanup_failure("NCBI taxonomy database handle", exc)
+
+
 def get_ete_ncbitaxa(args=None):
     ete_data_dir = resolve_ete_data_dir(args)
     if ete_data_dir is None:
@@ -1842,7 +1857,7 @@ def read_seqs(seqfile, seqformat, quiet):
     if seqfile == "-":
         records = parse_fasta(sys.stdin)
     else:
-        with open(seqfile, newline="") as fh:
+        with open_fasta_text(seqfile) as fh:
             records = parse_fasta(fh)
     if not quiet:
         sys.stderr.write("Number of input sequences: {:,}\n".format(len(records)))
@@ -1863,7 +1878,7 @@ def write_seqs(records, outfile, seqformat="fasta", quiet=False):
     elif hasattr(outfile, "write"):
         write_fasta(records, outfile)
     else:
-        with open(outfile, "w", newline="") as fh:
+        with open_fasta_text(outfile, "wt") as fh:
             write_fasta(records, fh)
 
 
@@ -1996,6 +2011,7 @@ def label2sciname(
             labels,
         ]
     scinames: list[Any | None] = []
+    parser = None
     use_species_parser = any(
         [
             args is not None,
@@ -2009,14 +2025,14 @@ def label2sciname(
         if label is None:
             sciname = None
         elif use_species_parser:
-            parsed_species = extract_parsed_species(
-                label,
-                args=args,
-                species_parser=species_parser,
-                species_regex=species_regex,
-                species_map_tsv=species_map_tsv,
-            )
-            sciname = parsed_species.species_label
+            if parser is None:
+                parser = get_species_parser(
+                    args=args,
+                    species_parser=species_parser,
+                    species_regex=species_regex,
+                    species_map_tsv=species_map_tsv,
+                )
+            sciname = parser.parse(label).species_label
             if (sciname is not None) and (out_delim != "_"):
                 sciname = sciname.replace("_", out_delim)
         else:
@@ -2306,14 +2322,14 @@ def read_item_per_line_file(file):
 def annotate_scientific_names(
     tree, species_regex=None, args=None, species_parser=None, species_map_tsv=None
 ):
+    parser = get_species_parser(
+        args=args,
+        species_parser=species_parser,
+        species_regex=species_regex,
+        species_map_tsv=species_map_tsv,
+    )
     for node in tree.leaves():
-        parsed_species = extract_parsed_species(
-            node.name,
-            args=args,
-            species_parser=species_parser,
-            species_regex=species_regex,
-            species_map_tsv=species_map_tsv,
-        )
+        parsed_species = parser.parse(node.name)
         node.add_props(
             species_label=parsed_species.species_label,
             taxonomy_query=parsed_species.taxonomy_query,

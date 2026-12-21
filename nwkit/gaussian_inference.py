@@ -236,18 +236,6 @@ def _combine(first: _Factor, second: _Factor) -> _Factor:
     )
 
 
-def _combine_constant(constant: _Factor, factor: _Factor) -> _Factor:
-    if constant.log_weight == 0.0 and constant.density_rank == 0:
-        return factor
-    return _Factor(
-        factor.mean,
-        factor.variance,
-        constant.log_weight + factor.log_weight,
-        constant.density_rank + factor.density_rank,
-        factor.roundoff,
-    )
-
-
 def _push_up(
     factor: _Factor, slope: float, intercept: float, innovation: float
 ) -> _Factor:
@@ -306,25 +294,6 @@ def _push_up(
         parent_variance,
         factor.log_weight - math.log(absolute_slope),
         factor.density_rank,
-    )
-
-
-def _independent_branch_likelihood(factor, intercept, variance):
-    if variance == 0.0:
-        if factor.mean != intercept:
-            raise ValueError(
-                "An exact deterministic branch conflicts with an observation."
-            )
-        return _Factor(
-            None, log_weight=factor.log_weight, density_rank=factor.density_rank
-        )
-    log_density = _normal_log_density(factor.mean, intercept, variance)
-    if not math.isfinite(log_density):
-        raise ValueError("Observed values have zero Gaussian likelihood.")
-    return _Factor(
-        None,
-        log_weight=factor.log_weight + log_density,
-        density_rank=factor.density_rank + 1,
     )
 
 

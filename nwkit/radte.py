@@ -1,6 +1,5 @@
 """Native Reconciliation-Assisted Divergence Time Estimation entry point."""
 
-import hashlib
 import json
 import sys
 import time
@@ -13,6 +12,7 @@ import scipy
 
 from nwkit import __version__
 from nwkit.clade_index import CladeIndex
+from nwkit.file_paths import sha256_file
 from nwkit.output_transaction import output_transaction, validate_output_targets
 from nwkit.radte_codon import CODON_MODELS
 from nwkit.radte_inputs import read_inputs
@@ -22,7 +22,12 @@ from nwkit.radte_sequence import (
     SequenceLikelihood,
     build_quadratic,
 )
-from nwkit.radte_sequence_fit import default_sequence_model, fit_sequence_model
+from nwkit.radte_sequence_fit import (
+    default_lg_freerate,
+    default_sequence_model,
+    fit_sequence_model,
+)
+from nwkit.radte_site_model import native_model_options, resolve_model, site_metadata
 from nwkit.radte_studentized import studentized_intervals
 from nwkit.radte_uncertainty import (
     ProfileApproximationError,
@@ -70,14 +75,6 @@ def radte_paths(prefix):
     if not isinstance(prefix, str) or prefix.strip() in {"", "-"}:
         raise ValueError("--out-prefix must be a nonempty filesystem prefix.")
     return {name: str(prefix) + suffix for name, suffix in RADTE_SUFFIXES.items()}
-
-
-def _hash_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def validate_options(args):
@@ -131,7 +128,24 @@ def validate_options(args):
         raise ValueError("IQ-TREE controls require --sequence-engine iqtree.")
     if getattr(args, "sequence_engine", None) and args.backend != "native":
         raise ValueError("--sequence-engine requires --backend native.")
+    native_controls = (
+        "free_rate_rates",
+        "free_rate_weights",
+        "invariant_fraction",
+        "sequence_threads",
+    )
+    if args.backend != "native" or getattr(args, "sequence_engine", None) == "iqtree":
+        if getattr(args, "initial_model", None) is not None:
+            raise ValueError("--initial-model requires native sequence inference.")
+        if "+" in (args.substitution_model or "") or any(
+            getattr(args, name, None) is not None for name in native_controls
+        ):
+            raise ValueError(
+                "Native site modifiers require native sequence inference. For IQ-TREE use --model or --iqtree-model."
+            )
     sequence_options = [
+        *native_controls,
+        "initial_model",
         "sequence_engine",
         "iqtree_model",
         "iqtree_executable",
@@ -149,7 +163,7 @@ def validate_options(args):
         "gtr_exchangeabilities",
     ]
     if not args.alignment and any(
-        getattr(args, name) is not None for name in sequence_options
+        getattr(args, name, None) is not None for name in sequence_options
     ):
         raise ValueError(
             "Sequence model/likelihood options require --alignment; a summary already specifies its likelihood."
@@ -170,6 +184,12 @@ def validate_backend_options(args):
     if args.backend == "native" and paml_options:
         raise ValueError("MCMCTree controls require --backend mcmctree.")
     if args.backend != "mcmctree":
+        if args.uncertainty == "rate-slice":
+            from nwkit.radte_rate_slice import validate_rate_slice_model
+
+            validate_rate_slice_model(
+                args.rate_correlation, args.inference == "marginal"
+            )
         return
     if not args.alignment or args.likelihood_summary:
         raise ValueError(
@@ -298,16 +318,13 @@ def prepare_sequence_likelihood(c, args):
         from nwkit.radte_iqtree import prepare_iqtree
 
         exact, metadata = prepare_iqtree(c, args)
-        metadata["alignment_sha256"] = _hash_file(args.alignment)
+        metadata["alignment_sha256"] = sha256_file(args.alignment)
         return exact, metadata
-    metadata = dict(
-        model=args.substitution_model or default_sequence_model(args.alignment),
-        kappa=args.kappa if args.kappa is not None else 2.0,
-        gamma_shape=args.gamma_shape if args.gamma_shape is not None else 1.0,
-        gamma_categories=args.gamma_categories
-        if args.gamma_categories is not None
-        else 4,
+    model = args.substitution_model or default_sequence_model(args.alignment)
+    options = native_model_options(
+        args, "lg+r4" if default_lg_freerate(args, model) else model
     )
+    metadata = dict(model=options["model"])
     if args.kappa is not None and metadata["model"] not in {"hky", "gy94"}:
         raise ValueError("--kappa applies only to HKY or GY94.")
     codon = metadata["model"] in CODON_MODELS
@@ -318,9 +335,8 @@ def prepare_sequence_likelihood(c, args):
     ):
         raise ValueError("Codon controls require a codon substitution model.")
     if codon:
-        metadata.update(
+        options.update(
             omega=args.omega if args.omega is not None else 0.5,
-            codon_frequencies=args.codon_frequencies,
             genetic_code=args.genetic_code if args.genetic_code is not None else 1,
         )
     exchange = None
@@ -332,9 +348,7 @@ def prepare_sequence_likelihood(c, args):
         exchange = np.array(
             [float(value) for value in args.gtr_exchangeabilities.split(",")]
         )
-    exact = SequenceLikelihood(
-        c, args.alignment, exchangeabilities=exchange, **metadata
-    )
+    exact = SequenceLikelihood(c, args.alignment, exchangeabilities=exchange, **options)
     initial_lengths = np.array([n.dist for n in c.edges])
     metadata["prefit"] = fit_sequence_model(
         exact,
@@ -342,22 +356,26 @@ def prepare_sequence_likelihood(c, args):
         fit_kappa=metadata["model"] in {"hky", "gy94"} and args.kappa is None,
         fit_omega=metadata["model"] == "gy94" and args.omega is None,
         fit_gtr=metadata["model"] == "gtr" and exchange is None,
-        fit_gamma=args.gamma_shape is None,
+        fit_gamma=exact.rate_mixture == "gamma" and args.gamma_shape is None,
+        fit_free=exact.rate_mixture == "free" and options["free_rates"] is None,
+        fit_invariant=exact.invariant_fraction is not None
+        and getattr(args, "invariant_fraction", None) is None,
+        initial_model=getattr(args, "initial_model", None),
         maxiter=args.maxiter,
     )
     metadata.update(
         kappa=exact.kappa,
-        gamma_shape=exact.gamma_shape,
+        **site_metadata(exact),
         frequencies=exact.pi.tolist(),
-        gamma_rates=exact.rates.tolist(),
         exchangeabilities=exact.exchangeabilities.tolist()
         if exact.model == "gtr"
         else None,
-        alignment_sha256=_hash_file(args.alignment),
+        alignment_sha256=sha256_file(args.alignment),
     )
     if codon:
         metadata.update(
             omega=exact.omega if exact.model == "gy94" else None,
+            genetic_code=exact.genetic_code,
             codon_frequencies=exact.codon_frequencies,
             branch_length_unit="nucleotide_changes_per_codon",
             alignment_codon_sites=int(exact.raw_matrix.shape[1]),
@@ -420,6 +438,10 @@ def run_dating(c, args):
         laplace_intervals(fit, problem, args.interval_level)
     elif args.uncertainty == "studentized":
         studentized_intervals(fit, problem, args.interval_level)
+    elif args.uncertainty == "rate-slice":
+        from nwkit.radte_rate_slice import rate_slice_intervals
+
+        rate_slice_intervals(fit, problem, args.interval_level)
     elif args.uncertainty == "profile":
         profile_options = dict(
             level=args.interval_level,
@@ -484,17 +506,11 @@ def dated_newick(c, fit, args=None):
     from nwkit.util import write_tree
 
     output = copy_tree_iteratively(c.gene)
-    by_id = dict(
-        zip(c.events.gene_clade_id, fit.ages[c.group_by_node] * c.scale, strict=True)
-    )
-    index = CladeIndex(output)
-    for node in output.traverse():
-        node.dist = (
-            0.0
-            if node is output
-            else by_id[index.clade_id_for_node(node.up)]
-            - by_id[index.clade_id_for_node(node)]
-        )
+    # The copy preserves child order. Match source nodes to their copies
+    # directly instead of recomputing all descendant clade hashes.
+    ages = dict(zip(c.nodes, fit.ages[c.group_by_node] * c.scale, strict=True))
+    for source, node in zip(c.gene.traverse(), output.traverse(), strict=True):
+        node.dist = 0.0 if source is c.gene else ages[source.up] - ages[source]
     # ETE's default six significant figures can destroy equality of shared
     # ages along paths. Preserve all double precision in time branch lengths.
     parser = {
@@ -561,44 +577,26 @@ def result_tables(c, fit, *, bound_policy="hard"):
     nodes["within_original_bounds"] = (
         nodes.estimated_age >= nodes.age_min - c.scale * 1e-8
     ) & (nodes.estimated_age <= nodes.age_max + c.scale * 1e-8)
-    rows = []
-    for group, members in nodes[nodes.event_type == "speciation"].groupby(
-        "shared_age_id", sort=True
-    ):
-        ages = members.estimated_age.to_numpy()
-        rows.append(
-            dict(
-                shared_age_id=group,
-                species_name=members.species_name.iloc[0],
-                member_count=len(members),
-                estimated_age=ages[0],
-                max_member_age_difference=float(np.ptp(ages)),
-                interval_lower=members.interval_lower.iloc[0],
-                interval_upper=members.interval_upper.iloc[0],
-                interval_status=fit.interval_status,
-            )
-        )
-    groups = pd.DataFrame(
-        rows,
-        columns=[
-            "shared_age_id",
-            "species_name",
-            "member_count",
-            "estimated_age",
-            "max_member_age_difference",
-            "interval_lower",
-            "interval_upper",
-            "interval_status",
-        ],
-    )
+    speciation = nodes[nodes.event_type == "speciation"]
+    grouped = speciation.groupby("shared_age_id", sort=True)
+    fields = [
+        "species_name",
+        "estimated_age",
+        "interval_lower",
+        "interval_upper",
+        "interval_status",
+    ]
+    groups = grouped[fields].first()
+    groups.insert(1, "member_count", grouped.size())
+    ages = grouped["estimated_age"]
+    groups.insert(3, "max_member_age_difference", ages.max() - ages.min())
+    groups = groups.reset_index()
     species = c.species_table.copy()
     group_ids = {key: i for i, key in enumerate(c.groups)}
-    species["estimated_age"] = [
-        fit.ages[group_ids["S:" + sid]] * c.scale for sid in species.species_event_id
-    ]
     species_indices = np.array(
         [group_ids["S:" + sid] for sid in species.species_event_id]
     )
+    species["estimated_age"] = fit.ages[species_indices] * c.scale
     species["interval_lower"] = (
         np.nan
         if fit.interval_lower is None
@@ -610,7 +608,7 @@ def result_tables(c, fit, *, bound_policy="hard"):
         else fit.interval_upper[species_indices] * c.scale
     )
     species["interval_status"] = fit.interval_status
-    represented = set(nodes.loc[nodes.event_type == "speciation", "shared_age_id"])
+    represented = set(groups["shared_age_id"])
     species["estimation_status"] = [
         "represented-gene-event" if "S:" + sid in represented else "calibration-only"
         for sid in species.species_event_id
@@ -653,6 +651,7 @@ def radte_main(args):
 
     validate_bootstrap_workers(getattr(args, "bootstrap_workers", 1))
     start = time.monotonic()
+    args = resolve_model(args)
     validate_options(args)
     requested_options = {
         key: value
@@ -674,7 +673,7 @@ def radte_main(args):
         inputs, list(paths.items()), label="RADTE output"
     )
     validate_output_targets(paths.values(), follow_symlinks=False)
-    hashes = {name: _hash_file(path) for name, path in inputs if path}
+    hashes = {name: sha256_file(path) for name, path in inputs if path}
     c = read_inputs(args)
     paml_trace = pd.DataFrame(columns=["chain", "Gen"])
     problem = None
@@ -774,7 +773,7 @@ def radte_main(args):
                 **result_figure_options(args),
             )
         manifest["output_sha256"] = {
-            key: _hash_file(staged[path])
+            key: sha256_file(staged[path])
             for key, path in paths.items()
             if key != "manifest"
         }

@@ -87,6 +87,7 @@ from nwkit.output_transaction import output_transaction
 from nwkit.species_parser import DEFAULT_SPECIES_REGEX, get_species_parser
 from nwkit.util import (
     acquire_exclusive_lock,
+    close_ncbi_db,
     extract_taxonomy_query,
     get_ete_ncbitaxa,
     read_tree,
@@ -233,7 +234,7 @@ DEFAULT_SOURCES = {
     "silhouette": ["phylopic", "bioicons", "wikimedia"],
 }
 PILLOW_INSTALL_HINT = (
-    "Pillow is a required NWKIT dependency; reinstall with: pip install --upgrade nwkit"
+    "Run 'python -m pip install Pillow' or 'conda install -c conda-forge pillow'."
 )
 CAIROSVG_INSTALL_HINT = (
     "Install CairoSVG and the native Cairo library; from a source checkout run: "
@@ -736,12 +737,7 @@ def _close_ncbi_db(ncbi):
         except Exception as exc:
             warn_cleanup_failure("NCBI taxonomy database handle", exc)
         return
-    db = getattr(ncbi, "db", None)
-    if db is not None:
-        try:
-            db.close()
-        except Exception as exc:
-            warn_cleanup_failure("NCBI taxonomy database handle", exc)
+    close_ncbi_db(ncbi)
 
 
 def parse_sources(style, source_arg):
@@ -5187,6 +5183,8 @@ def note_species_level_match(row, query):
 def image_main(args):
     validate_args(args)
     sources = parse_sources(style=args.style, source_arg=args.source)
+    if image_postprocessing_requested(args):
+        load_pillow_modules()
     args = copy(args)
     args._nwkit_request_pacer = RequestPacer(
         parse_provider_intervals(

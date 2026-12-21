@@ -18,7 +18,8 @@ from pathlib import Path
 import numpy as np
 from ete4 import Tree
 
-from nwkit.fasta import parse_fasta
+from nwkit.fasta import open_fasta_text, parse_fasta
+from nwkit.file_paths import sha256_file
 from nwkit.radte_sequence import read_alignment
 from nwkit.util import get_subtree_leaf_bitmasks
 
@@ -65,7 +66,10 @@ def model_tokens(model):
         if (
             kind not in {"F", "I", "G", "R"}
             or kind in seen
-            or (kind in {"G", "R"} and not re.fullmatch(r"[GR][2-9][0-9]*", name))
+            or (
+                kind in {"G", "R"}
+                and not re.fullmatch(r"[GR](?:[2-9]|[1-9][0-9]+)", name)
+            )
             or (kind == "I" and name != "I")
             or (kind == "F" and name not in {"F", "FQ", "F1X4", "F3X4"})
         ):
@@ -96,7 +100,7 @@ def requested_model(args):
             )
         model_tokens(args.iqtree_model)
         return args.iqtree_model
-    from nwkit.radte_sequence_fit import default_sequence_model
+    from nwkit.radte_sequence_fit import default_lg_freerate, default_sequence_model
 
     base = args.substitution_model or default_sequence_model(args.alignment)
     model = ALIASES.get(base, base.upper())
@@ -127,7 +131,9 @@ def requested_model(args):
     categories = args.gamma_categories if args.gamma_categories is not None else 4
     if categories < 1:
         raise ValueError("Gamma categories must be positive.")
-    if categories > 1:
+    if default_lg_freerate(args, base):
+        model += "+R4"
+    elif categories > 1:
         model += f"+G{categories}"
         if args.gamma_shape is not None:
             model += f"{{{args.gamma_shape}}}"
@@ -316,7 +322,7 @@ class IQTreeLikelihood:
                 "IQ-TREE sequence dating requires at least three gene sequences."
             )
         read_alignment(alignment, self.names, self.alphabet)
-        with open(alignment, encoding="utf-8") as handle:
+        with open_fasta_text(alignment) as handle:
             records = parse_fasta(handle)
         self.sequences = {
             r.name: "".join("".join(r.raw.splitlines()[1:]).split()).upper()
@@ -623,8 +629,6 @@ def _iqtree_bootstrap_sites(columns, *, chronology, records, width, model, **opt
 
 
 def prepare_iqtree(c, args):
-    from nwkit.radte import _hash_file
-
     model = requested_model(args)
     exact = IQTreeLikelihood(
         c,
@@ -646,7 +650,7 @@ def prepare_iqtree(c, args):
         iqtree_version=exact.version,
         iqtree_interface=exact.interface,
         iqtree_library=exact.worker_info,
-        iqtree_binary_sha256=_hash_file(exact.executable),
+        iqtree_binary_sha256=sha256_file(exact.executable),
         derivative_method="iqtree-score; finite-difference-log-length-hessian",
         alignment_sites=len(exact.sequences[exact.names[0]])
         // (3 if exact.alphabet == "codon" else 1),

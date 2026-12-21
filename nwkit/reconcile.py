@@ -1,11 +1,14 @@
+import csv
 import json
+import os
 import sys
 from functools import cache
+from io import StringIO
+from operator import itemgetter
 from typing import Any
 
-import pandas as pd
-
 from nwkit.clade_index import CladeIndex, LcaIndex
+from nwkit.output_transaction import output_transaction
 from nwkit.reconciliation_properties import (
     COLLAPSED_EVENT_BOUNDARY_PROP,
     property_is_true,
@@ -564,6 +567,22 @@ def _yes_no(value):
     return "yes" if value else "no"
 
 
+def _event_record(
+    node, mapped_species_node, event_source, event_type, gene_clades, species_clades
+):
+    """Clade placements and event labels needed by both dating and full exports."""
+    return {
+        "gene_clade_id": gene_clades.clade_id_for_node(node),
+        "parent_gene_clade_id": _parent_clade_id(node, gene_clades),
+        "species_event_id": _optional_clade_id(mapped_species_node, species_clades),
+        "event_type": event_type,
+        "event_source": event_source,
+        "collapsed_event_boundary": _yes_no(
+            property_is_true(node.props.get(COLLAPSED_EVENT_BOUNDARY_PROP, "N"))
+        ),
+    }
+
+
 def _reconciliation_row(
     node,
     tree_id,
@@ -594,27 +613,27 @@ def _reconciliation_row(
         else species_clades.mask_by_node[mapped_species_node]
     )
     row = {
+        **_event_record(
+            node,
+            mapped_species_node,
+            event_source,
+            event_type,
+            gene_clades,
+            species_clades,
+        ),
         "tree_id": tree_id,
         "gene_branch_id": gene_branch_ids[node],
-        "gene_clade_id": gene_clades.clade_id_for_node(node),
         "parent_gene_branch_id": _parent_branch_id(node, gene_branch_ids),
-        "parent_gene_clade_id": _parent_clade_id(node, gene_clades),
         "node_class": get_node_class(node),
         "gene_name": _node_name(node),
         "lineage_id": gene_branch_ids[lineage_root],
         "lineage_clade_id": gene_clades.clade_id_for_node(lineage_root),
-        "event_type": event_type,
-        "event_source": event_source,
         "event_status": event_status,
-        "collapsed_event_boundary": _yes_no(
-            property_is_true(node.props.get(COLLAPSED_EVENT_BOUNDARY_PROP, "N"))
-        ),
         "transfer_source_species": transfer_source,
         "transfer_destination_species": transfer_destination,
         "species_branch_id": _optional_node_value(
             mapped_species_node, species_branch_ids.get(mapped_species_node)
         ),
-        "species_event_id": _optional_clade_id(mapped_species_node, species_clades),
         "species_node_class": _optional_node_class(mapped_species_node),
         "species_name": _node_name(mapped_species_node),
         "mapping_status": mapping_status,
@@ -661,12 +680,14 @@ def _reconciliation_row(
     return row
 
 
-def build_reconciliation_table(
+def _iter_reconciliation_rows(
     gene_tree,
     species_tree,
     species_label_by_gene_leaf,
-    event_source="lca",
-    tree_id="",
+    event_source,
+    tree_id,
+    *,
+    events_only=False,
 ):
     _validate_rooted_binary_tree(gene_tree, "--infile")
     _validate_rooted_binary_tree(species_tree, "--species-tree")
@@ -675,12 +696,8 @@ def build_reconciliation_table(
     species_label_by_gene_leaf = _normalized_species_mapping(
         gene_tree, species_label_by_gene_leaf
     )
-    gene_branch_ids = assign_branch_ids(gene_tree)
-    species_branch_ids = assign_branch_ids(species_tree)
     gene_clades = CladeIndex(gene_tree)
     species_clades = CladeIndex(species_tree)
-    # The same species masks occur in event, descendant and coverage fields.
-    species_csv = cache(species_clades.csv_for_mask)
     species_lca = LcaIndex(species_tree)
     species_leaf_by_name = {str(leaf.name): leaf for leaf in species_tree.leaves()}
     species_nodes_by_name, ambiguous_species_names = _named_species_nodes(species_tree)
@@ -711,8 +728,22 @@ def build_reconciliation_table(
         species_nodes_by_name,
         ambiguous_species_names,
     )
+    if events_only:
+        for node in gene_tree.traverse():
+            yield _event_record(
+                node,
+                species_node_by_gene_node[node],
+                event_source,
+                event_type_by_node[node],
+                gene_clades,
+                species_clades,
+            )
+        return
+    gene_branch_ids = assign_branch_ids(gene_tree)
+    species_branch_ids = assign_branch_ids(species_tree)
+    # The same species masks occur in event, descendant and coverage fields.
+    species_csv = cache(species_clades.csv_for_mask)
     lineage_root_by_node = _lineage_roots(gene_tree, event_type_by_node)
-    rows = list()
     species_depths = {
         node: species_lca.depth[index]
         for node, index in species_lca.index_by_node.items()
@@ -729,26 +760,24 @@ def build_reconciliation_table(
             species_mask_by_gene_node,
             species_clades,
         )
-        rows.append(
-            _reconciliation_row(
-                node,
-                tree_id,
-                mapped_species_node,
-                mapping_status,
-                orientation,
-                reason,
-                lineage_root_by_node[node],
-                transfer_by_node[node],
-                event_source,
-                event_type_by_node[node],
-                event_status_by_node[node],
-                gene_branch_ids,
-                species_branch_ids,
-                gene_clades,
-                species_clades,
-                species_mask_by_gene_node,
-                species_csv=species_csv,
-            )
+        row = _reconciliation_row(
+            node,
+            tree_id,
+            mapped_species_node,
+            mapping_status,
+            orientation,
+            reason,
+            lineage_root_by_node[node],
+            transfer_by_node[node],
+            event_source,
+            event_type_by_node[node],
+            event_status_by_node[node],
+            gene_branch_ids,
+            species_branch_ids,
+            gene_clades,
+            species_clades,
+            species_mask_by_gene_node,
+            species_csv=species_csv,
         )
         # LCA losses below this event, excluding losses above the gene root.
         # NHX/overlap events are not an LCA loss model; keep them undefined.
@@ -777,15 +806,42 @@ def build_reconciliation_table(
                     raise ValueError(
                         "LCA loss locations disagree with implied loss count"
                     )
-        rows[-1]["implied_losses"] = losses
-        rows[-1]["implied_loss_species_clade_ids"] = (
+        row["implied_losses"] = losses
+        row["implied_loss_species_clade_ids"] = (
             json.dumps(loss_clades, separators=(",", ":"))
             if loss_clades is not None
             else None
         )
+        yield row
+
+
+def build_reconciliation_table(
+    gene_tree,
+    species_tree,
+    species_label_by_gene_leaf,
+    event_source="lca",
+    tree_id="",
+):
+    rows = _iter_reconciliation_rows(
+        gene_tree, species_tree, species_label_by_gene_leaf, event_source, tree_id
+    )
+    return _reconciliation_frame(rows)
+
+
+def _reconciliation_frame(rows):
+    import pandas as pd
+
     table = pd.DataFrame(rows, columns=RECONCILIATION_COLUMNS)
     table["implied_losses"] = pd.array(table["implied_losses"], dtype="Int64")
     return table
+
+
+def _write_reconciliation_tsv(handle, rows):
+    # Keep the same field order, quoting and nulls as DataFrame.to_csv.
+    writer = csv.writer(handle, delimiter="\t", lineterminator=os.linesep)
+    writer.writerow(RECONCILIATION_COLUMNS)
+    values = itemgetter(*RECONCILIATION_COLUMNS)
+    writer.writerows(map(values, rows))
 
 
 def _parsed_species_labels(gene_tree, args):
@@ -862,38 +918,44 @@ def reconcile_main(args):
     _report_unmatched_species(
         species_label_by_gene_leaf, species_tree, policy=args.unmatched
     )
-    table = build_reconciliation_table(
+    rows = _iter_reconciliation_rows(
         gene_tree,
         species_tree,
         species_label_by_gene_leaf,
         event_source=args.event_source,
         tree_id=getattr(args, "tree_id", ""),
     )
-    if figure_out:
-        from nwkit.output_transaction import output_transaction
-        from nwkit.result_plot import save_result_figure
-        from nwkit.result_plot_cli import result_figure_options
-        from nwkit.result_plot_data import reconciliation_plot_data
-
-        data = reconciliation_plot_data(gene_tree, species_tree, table)
-        paths = [path for _, path in outputs if path != "-"]
-        with output_transaction(paths, follow_symlinks=False) as staged:
-            if args.outfile != "-":
-                staged.write_text(
-                    args.outfile,
-                    lambda handle: table.to_csv(handle, sep="\t", index=False),
-                )
-            save_result_figure(
-                data,
-                staged[figure_out],
-                image_format=figure_format(figure_out),
-                **result_figure_options(args),
-            )
+    if not figure_out:
         if args.outfile == "-":
-            print(table.to_csv(sep="\t", index=False), end="")
-    elif args.outfile == "-":
-        print(table.to_csv(sep="\t", index=False), end="")
-    else:
-        from nwkit.regression_pipeline import _write_dataframes_transactionally
+            # Never expose a partial table if a late event fails validation.
+            stream = StringIO()
+            _write_reconciliation_tsv(stream, rows)
+            print(stream.getvalue(), end="")
+        else:
+            with output_transaction([args.outfile], follow_symlinks=False) as staged:
+                staged.write_text(
+                    args.outfile, lambda handle: _write_reconciliation_tsv(handle, rows)
+                )
+        return
 
-        _write_dataframes_transactionally([(args.outfile, table)])
+    from nwkit.result_plot import save_result_figure
+    from nwkit.result_plot_cli import result_figure_options
+    from nwkit.result_plot_data import reconciliation_plot_data
+
+    table = _reconciliation_frame(rows)
+    data = reconciliation_plot_data(gene_tree, species_tree, table)
+    paths = [path for _, path in outputs if path != "-"]
+    with output_transaction(paths, follow_symlinks=False) as staged:
+        if args.outfile != "-":
+            staged.write_text(
+                args.outfile,
+                lambda handle: table.to_csv(handle, sep="\t", index=False),
+            )
+        save_result_figure(
+            data,
+            staged[figure_out],
+            image_format=figure_format(figure_out),
+            **result_figure_options(args),
+        )
+    if args.outfile == "-":
+        print(table.to_csv(sep="\t", index=False), end="")

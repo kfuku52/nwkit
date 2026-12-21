@@ -356,39 +356,20 @@ def node_gene2species(gene_tree, species_tree, is_ultrametric=False):
 def get_misc_node_statistics(tree_file, tax_annot=False):
     tree = new_tree(tree_file, format=1)
     tree = ensure_branch_ids(tree)
-    cn1 = [
-        "branch_id",
-        "taxon",
-        "taxid",
-        "num_sp",
-        "num_leaf",
-        "so_event",
-        "dup_conf_score",
-    ]
-    cn2 = ["parent", "sister", "child1", "child2", "so_event_parent"]
-    cn = cn1 + cn2
-    nodes = list(tree.traverse())
     if tax_annot:
         raise NotImplementedError(
             "tax_annot=True is unsupported in the ETE4 compatibility path."
         )
-    sci_name_by_node = {}
-    taxid_by_node = {}
-    for node in nodes:
-        taxid_by_node[node] = -999
-        if node_is_leaf(node):
-            sci_name_by_node[node] = scientific_name_from_label(node.name)
-        else:
-            sci_name_by_node[node] = ""
+    leaf_taxa = {}
     species_index: dict[str, int] = {}
     species_mask_by_node = {}
     num_leaf_by_node = {}
     dup_conf_score_by_node = {}
     for node in tree.traverse(strategy="postorder"):
         if node_is_leaf(node):
-            species_id = species_index.setdefault(
-                sci_name_by_node[node], len(species_index)
-            )
+            taxon = scientific_name_from_label(node.name)
+            leaf_taxa[node] = taxon
+            species_id = species_index.setdefault(taxon, len(species_index))
             species_mask_by_node[node] = 1 << species_id
             num_leaf_by_node[node] = 1
             dup_conf_score_by_node[node] = 0.0
@@ -415,7 +396,7 @@ def get_misc_node_statistics(tree_file, tax_annot=False):
         else:
             dup_conf_score_by_node[node] = 0.0
     rows = []
-    for node in nodes:
+    for node in tree.traverse():
         label = get_node_label(node)
         children = node.get_children()
         if not node_is_root(node):
@@ -439,8 +420,8 @@ def get_misc_node_statistics(tree_file, tax_annot=False):
         rows.append(
             {
                 "branch_id": label,
-                "taxon": str(sci_name_by_node[node]),
-                "taxid": taxid_by_node[node],
+                "taxon": str(leaf_taxa.get(node, "")),
+                "taxid": -999,
                 "num_sp": species_mask_by_node[node].bit_count(),
                 "num_leaf": num_leaf_by_node[node],
                 "so_event": so_event,
@@ -452,7 +433,7 @@ def get_misc_node_statistics(tree_file, tax_annot=False):
                 "so_event_parent": so_event_parent,
             }
         )
-    return pandas.DataFrame(rows, columns=cn)
+    return pandas.DataFrame(rows)
 
 
 def map_internal_support_by_split(

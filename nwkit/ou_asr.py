@@ -3,12 +3,15 @@
 import math
 import sys
 from dataclasses import dataclass, replace
+from functools import cached_property
 from sys import float_info
 from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize, minimize_scalar
 
+from nwkit._kernels import ou_profile_coefficients
+from nwkit.compiled_tree import pack_children
 from nwkit.continuous_asr import (
     GaussianMarginal,
     _brownian_observation_records,
@@ -90,6 +93,21 @@ class _OuData:
     likelihood_dimensions: int
     trait_center: float
     trait_exponent: int
+
+    @cached_property
+    def pruning_arrays(self):
+        # Negative variance marks a constant likelihood, including missing tips.
+        observations = np.array(
+            [
+                (
+                    f.marginal.mean if f.marginal else 0.0,
+                    f.marginal.variance if f.marginal else -1.0,
+                    -f.log_weight,
+                )
+                for f in self.local
+            ]
+        )
+        return (*pack_children(self.children), np.asarray(self.lengths), observations)
 
 
 def _combine(first, second):
@@ -404,6 +422,26 @@ def _profile_theta(data, alpha, sigma2, theta_reference):
     """Profile theta exactly from its quadratic tree likelihood in one pass."""
 
     root_variance = _stationary_variance(alpha, sigma2)
+    coefficients = ou_profile_coefficients(
+        *data.pruning_arrays, alpha, root_variance, theta_reference, _LOG_2PI
+    )
+    if coefficients is None:
+        # Extreme exponents or variances need the range-safe scalar operations.
+        coefficients = _scaled_profile_coefficients(
+            data, alpha, root_variance, theta_reference
+        )
+    quadratic, linear, constant = coefficients
+    if not math.isfinite(quadratic) or quadratic <= 0.0:
+        raise ValueError("OU theta is not identifiable from the supplied observations.")
+    delta = -linear / (2.0 * quadratic)
+    fitted_theta = theta_reference + delta
+    negative_log_likelihood = quadratic * delta * delta + linear * delta + constant
+    if not math.isfinite(fitted_theta) or not math.isfinite(negative_log_likelihood):
+        raise ValueError("The profiled OU likelihood exceeds floating-point range.")
+    return fitted_theta, negative_log_likelihood
+
+
+def _scaled_profile_coefficients(data, alpha, root_variance, theta_reference):
     inside = [
         _AffineFactor(
             None if factor.marginal is None else factor.marginal.mean,
@@ -429,18 +467,7 @@ def _profile_theta(data, alpha, sigma2, theta_reference):
     result = _combine_affine(
         _AffineFactor(theta_reference, 1.0, root_variance), inside[0]
     )
-    quadratic = result.nll_quadratic
-    linear = result.nll_linear
-    if not math.isfinite(quadratic) or quadratic <= 0.0:
-        raise ValueError("OU theta is not identifiable from the supplied observations.")
-    delta = -linear / (2.0 * quadratic)
-    fitted_theta = theta_reference + delta
-    negative_log_likelihood = (
-        quadratic * delta * delta + linear * delta + result.nll_constant
-    )
-    if not math.isfinite(fitted_theta) or not math.isfinite(negative_log_likelihood):
-        raise ValueError("The profiled OU likelihood exceeds floating-point range.")
-    return fitted_theta, negative_log_likelihood
+    return result.nll_quadratic, result.nll_linear, result.nll_constant
 
 
 def _predict_down(factor, alpha, root_variance, theta, length):

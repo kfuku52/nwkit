@@ -2,15 +2,18 @@
 
 import math
 from dataclasses import dataclass
-from io import StringIO
 from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
 
+from nwkit._kernels import propagate_affine
+from nwkit.clade_index import preorder_lca_table
+from nwkit.compiled_tree import CompiledTree
 from nwkit.gaussian_tree import (
     GaussianRootPrior,
     GaussianTreeProcess,
+    _fill_shared_covariance,
     brownian_transition,
     exponential_rate_edge_variance,
     ou_branch_transition,
@@ -35,7 +38,7 @@ from nwkit.model_specs import (
     evolution_model_spec as evolution_model_spec,
 )
 from nwkit.sparse_laplace import SparseCovarianceModel
-from nwkit.util import read_input_text
+from nwkit.util import read_input_text, read_tsv_frame
 
 
 @dataclass(frozen=True)
@@ -484,28 +487,11 @@ def read_custom_covariance(path: str, leaf_names) -> np.ndarray:
     text = read_input_text(path)
     if text.strip() == "":
         raise ValueError("'--evolution-covariance' is empty.")
-    header = text.splitlines()[0].split("\t")
-    if not header or header[0] != "leaf_name":
+    dataframe = read_tsv_frame(text, dtype=str, option_name="'--evolution-covariance'")
+    if dataframe.columns[0] != "leaf_name":
         raise ValueError(
             "'--evolution-covariance' must be a wide TSV whose first column is 'leaf_name'."
         )
-    duplicated = sorted({name for name in header if header.count(name) > 1})
-    if duplicated:
-        raise ValueError(
-            "'--evolution-covariance' contains duplicated column(s): {}.".format(
-                ", ".join(duplicated)
-            )
-        )
-    try:
-        dataframe = pd.read_csv(
-            StringIO(text),
-            sep="\t",
-            dtype=str,
-            keep_default_na=False,
-            na_filter=False,
-        )
-    except Exception as exc:
-        raise ValueError("'--evolution-covariance' is not a valid TSV.") from exc
     if dataframe["leaf_name"].duplicated().any():
         raise ValueError("'--evolution-covariance' contains duplicated leaf_name rows.")
     dataframe = dataframe.set_index("leaf_name")
@@ -643,16 +629,58 @@ def build_evolutionary_covariance(
         branch_length=branch_length,
         root_mode="fixed",
     )
-    covariance = process.tip_covariance(leaf_names)
+    return _checked_tip_covariance(process.tip_covariance(leaf_names), spec.name)
+
+
+def _checked_tip_covariance(covariance, model):
     try:
         np.linalg.cholesky(covariance)
     except np.linalg.LinAlgError as exc:
         raise ValueError(
             "Evolutionary model '{}' produced a non-positive-definite covariance matrix.".format(
-                spec.name
+                model
             )
         ) from exc
     return covariance
+
+
+def _transformed_covariance_builder(tree, leaf_names, model, branch_length):
+    """Reuse preorder and ancestor indices for fixed-root Brownian transforms."""
+    compiled = CompiledTree.from_tree(tree)
+    names = [str(name) for name in leaf_names]
+    missing = sorted(set(names) - compiled.leaf_index_by_name.keys())
+    if missing:
+        raise ValueError(
+            "Evolutionary covariance requested absent tree tips: " + ", ".join(missing)
+        )
+    if len(set(names)) != len(names):
+        raise ValueError("Gaussian covariance requested duplicated tree-tip names.")
+    requested = np.array(
+        [compiled.leaf_index_by_name[name] for name in names], dtype=np.intp
+    )
+    table = preorder_lca_table(compiled.parents)
+    transform = _prepare_edge_variance_transform(
+        tree, model, branch_length=branch_length
+    )
+    parents = np.asarray(compiled.parents, dtype=np.intp)
+    slopes = np.ones(len(parents))
+
+    def covariance_at(parameter):
+        edges = transform(validate_evolution_parameter(model, parameter))
+        variances = np.fromiter(
+            map(edges.__getitem__, compiled.nodes), float, len(parents)
+        )
+        if np.any(variances < 0):
+            raise ValueError("Negative Gaussian innovation variance.")
+        # Unit slopes make each node variance the sum on its root path.
+        propagate_affine(parents, slopes, variances, 1)
+        if not np.isfinite(variances).all():
+            raise ValueError("Gaussian covariance exceeds floating-point range.")
+        covariance = np.empty((len(requested), len(requested)))
+        _fill_shared_covariance(covariance, requested, table, variances)
+        return _checked_tip_covariance(covariance, model)
+
+    return covariance_at
 
 
 def evolutionary_covariance_factory(

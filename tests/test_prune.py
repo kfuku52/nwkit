@@ -191,3 +191,23 @@ class TestPruneMain:
         tree = read_tree(tmp_outfile, format="auto", quoted_node_names=True, quiet=True)
         ab = tree.common_ancestor(["A", "B"])
         assert ab.props["NWKIT_COLLAPSED_EVENT_BOUNDARY"] == "Y"
+
+
+@pytest.mark.parametrize("remove, clean", [("X", False), ("X", True), ("B", True)])
+def test_prune_retains_dated_branch_precision(tmp_nwk, tmp_outfile, remove, clean):
+    path = tmp_nwk(
+        "((A:7.123456789012345,B:7.123456789012345):2.876543210987655,C:10);"
+    )
+    args = make_args(
+        infile=path,
+        outfile=tmp_outfile,
+        pattern=remove,
+        invert_match=False,
+        clean_root=clean,
+    )
+    prune_main(args)
+    result = read_tree(tmp_outfile, format="auto", quoted_node_names=True, quiet=True)
+    for tip in result.leaves():
+        assert result.get_distance(result, tip) == pytest.approx(10.0, abs=1e-14)
+    if remove == "X":
+        assert next(result.leaves()).dist == 7.123456789012345

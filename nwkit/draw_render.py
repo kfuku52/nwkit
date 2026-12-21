@@ -1515,8 +1515,10 @@ def _finalize_drawing_quality(
     frame: RenderFrame,
     collision_policy,
 ):
+    extents: dict[int, object] = {}
     fit_report = _fit_artists_within_figure(
         figure=frame.fig,
+        extents=extents,
         axes=frame.ax,
         artists=[item.artist for item in frame.drawing_artists],
     )
@@ -1527,13 +1529,16 @@ def _finalize_drawing_quality(
         )
     quality_report = evaluate_drawing(
         figure=frame.fig,
+        extents=extents,
         artists=frame.drawing_artists,
         branch_lines=frame.branch_lines,
         policy=("resolve" if requested_collision_policy == "resolve" else "ignore"),
         emit_warning=False,
     )
+    position = frame.ax.get_position(original=True).bounds
     final_fit_report = _fit_artists_within_figure(
         figure=frame.fig,
+        extents=extents,
         axes=frame.ax,
         artists=[item.artist for item in frame.drawing_artists],
     )
@@ -1547,9 +1552,10 @@ def _finalize_drawing_quality(
         if str(collision_policy).strip().lower() in {"resolve", "warn"}:
             sys.stderr.write(overflow_message + "\n")
     final_quality = quality_report
-    if frame.drawing_artists:
+    if frame.ax.get_position(original=True).bounds != position:
         final_quality = evaluate_drawing(
             figure=frame.fig,
+            extents=extents,
             artists=frame.drawing_artists,
             branch_lines=frame.branch_lines,
             policy="ignore",

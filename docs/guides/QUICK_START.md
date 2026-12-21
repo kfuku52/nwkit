@@ -2,14 +2,15 @@
 
 Install NWKIT using the [installation instructions](../../README.md#installation),
 then check `nwkit --version` and `nwkit asr --help` in that environment.
-`python -m nwkit` is equivalent to the `nwkit` entry point. This example needs
-only the Python runtime dependencies; it does not call R, IQ-TREE, PAML or image
-services. Native Cairo plus the image extra is needed for SVG rasterization,
-not for these TSV/Newick outputs.
+`python -m nwkit` is equivalent to the `nwkit` entry point. The base pip
+installation is sufficient for these TSV/Newick outputs. This example runs
+without Matplotlib, Pillow, CairoSVG, R, IQ-TREE, PAML or image services.
 
 If installation succeeds but a command reports a native-library import error,
 check `python -m pip check` and
-`python -c 'import scipy.linalg, scipy.sparse.linalg'` in the same environment.
+`python -c 'import nwkit._kernels, scipy.linalg, scipy.sparse.linalg'` in the
+same environment. If running from a source checkout, first build the extension
+with `python -m pip install -e .`.
 Metadata checks and `--help` alone do not establish that compiled dependencies
 can load. Keep the traceback and use the
 [isolated environment troubleshooting guidance](../../DEVELOPMENT.md) before

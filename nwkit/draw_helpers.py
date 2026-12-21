@@ -918,7 +918,9 @@ def _prepare_tip_label_text(
     )
 
 
-def _fit_artists_within_figure(figure, axes, artists, padding_points=2.0):
+def _fit_artists_within_figure(
+    figure, axes, artists, padding_points=2.0, *, extents=None
+):
     """Shrink an axes until rendered artists fit the fixed-size figure."""
 
     if not artists:
@@ -931,9 +933,27 @@ def _fit_artists_within_figure(figure, axes, artists, padding_points=2.0):
             "maximum_overflow_points": 0.0,
         }
     padding_pixels = float(padding_points) * figure.dpi / 72.0
-    for _ in range(4):
-        renderer = measure_figure_renderer(figure)
-        bounds = [artist.get_window_extent(renderer=renderer) for artist in artists]
+    # One final measurement is needed only after the fourth resize.
+    for attempt in range(5):
+        if attempt == 0 and extents:
+            bounds = [extents[id(artist)] for artist in artists]
+        else:
+            if (
+                attempt
+                and axes.get_axes_locator() is None
+                and hasattr(figure, "get_layout_engine")
+                and figure.get_layout_engine() is None
+            ):
+                # Only the axes rectangle changed. Apply its aspect constraint
+                # before querying each artist in the new transform. Font and
+                # offset-box geometry were initialized by the first render.
+                axes.apply_aspect()
+                renderer = figure.canvas.get_renderer()
+            else:
+                renderer = measure_figure_renderer(figure)
+            bounds = [artist.get_window_extent(renderer=renderer) for artist in artists]
+        if attempt == 4:
+            break
         left = min(bound.x0 for bound in bounds)
         right = max(bound.x1 for bound in bounds)
         bottom = min(bound.y0 for bound in bounds)
@@ -955,8 +975,10 @@ def _fit_artists_within_figure(figure, axes, artists, padding_points=2.0):
         axes.set_position(
             [new_left, new_bottom, new_right - new_left, new_top - new_bottom]
         )
-    renderer = measure_figure_renderer(figure)
-    bounds = [artist.get_window_extent(renderer=renderer) for artist in artists]
+    if extents is not None:
+        extents.update(
+            (id(artist), box) for artist, box in zip(artists, bounds, strict=True)
+        )
     figure_bounds = figure.bbox
     overflow = {
         "overflow_left_points": max(

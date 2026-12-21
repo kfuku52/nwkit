@@ -18,7 +18,7 @@ def test_draw_ids_match_table_and_asr(tmp_path, monkeypatch, ladderize, layout):
     tree.write_text("[&R](((A:1,B:1):1,C:2):1,D:3);")
     table = tmp_path / "branches.tsv"
     main(["nwk2table", "-i", str(tree), "-o", str(table)])
-    expected = pd.read_csv(table, sep="\t").fillna("")
+    expected = pd.read_csv(table, sep="\t", keep_default_na=False)
     captured = {}
     original = drawing._draw_tree
 
@@ -80,7 +80,7 @@ def test_draw_ids_match_table_and_asr(tmp_path, monkeypatch, ladderize, layout):
             str(result),
         ]
     )
-    asr = pd.read_csv(result, sep="\t").fillna("")
+    asr = pd.read_csv(result, sep="\t", keep_default_na=False)
     assert captured == dict(zip(asr.branch_id, asr.name, strict=True))
 
 

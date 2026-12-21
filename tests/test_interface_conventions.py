@@ -723,3 +723,37 @@ def test_branch_ids_match_between_nwk2table_and_asr(tmp_path):
     for name in ("ROOT", "AB", "A", "B", "C"):
         assert int(nodes.loc[name, "branch_id"]) == int(asr.loc[name, "branch_id"])
     assert set(asr["node_class"]) == {"root", "intnode", "leaf"}
+
+
+def test_tip_table_preserves_numeric_names_after_blank_lines(tmp_path):
+    path = tmp_path / "tips.tsv"
+    path.write_text('\n \n"leaf_name"\tx\n001\t1.5\n002\t2.5\n')
+    table, _, _ = read_tip_table(
+        str(path), tree_leaf_names=["001", "002"], unmatched="error"
+    )
+    assert table["leaf_name"].tolist() == ["001", "002"]
+    assert table["x"].tolist() == [1.5, 2.5]
+
+
+def test_tip_table_rejects_extra_fields_that_would_shift_the_leaf_name():
+    with pytest.raises(ValueError, match="more fields"):
+        read_tip_table("leaf_name\tx\n001\t2\t3\n")
+
+
+def test_tip_table_does_not_truncate_labels_at_nul(tmp_path):
+    path = tmp_path / "tips.tsv"
+    path.write_bytes(b"leaf_name\tx\nA\x00B\t1\n")
+    if sys.version_info < (3, 11):
+        # The native CSV reader in 3.10 rejects NUL.
+        with pytest.raises(ValueError, match="valid TSV"):
+            read_tip_table(str(path))
+    else:
+        table, _, _ = read_tip_table(str(path))
+        assert table["leaf_name"].tolist() == ["A\x00B"]
+
+
+def test_quoted_duplicate_contrast_headers_are_rejected():
+    from nwkit.regress import _read_tsv
+
+    with pytest.raises(ValueError, match="duplicated column header.*trait"):
+        _read_tsv('\ntrait\t"trait"\nx\ty\n', "--response-contrasts")

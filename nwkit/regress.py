@@ -5,7 +5,6 @@ import os
 import sys
 import warnings
 from functools import partial
-from io import StringIO
 from typing import Any
 
 import numpy as np
@@ -36,6 +35,7 @@ from nwkit.gaussian import (
     is_diagonal,
     materialize_covariance,
     materialize_low_rank_covariance,
+    prepare_grouped_profile_factor,
     regression_total_quadratic,
     rescale_gaussian_covariance,
     residual_variance_scale,
@@ -59,8 +59,9 @@ from nwkit.sparse_laplace import (
     JointPredictorUncertainty,
 )
 from nwkit.util import (
-    normalized_missing_path_key,
+    paths_identify_same_file,
     read_input_text,
+    read_tsv_frame,
     validate_distinct_output_paths,
 )
 
@@ -341,24 +342,7 @@ def _read_tsv(path, option_name):
     text = read_input_text(path)
     if text.strip() == "":
         raise ValueError("'{}' is empty.".format(option_name))
-    header = text.splitlines()[0].split("\t")
-    duplicated = sorted({name for name in header if header.count(name) > 1})
-    if duplicated:
-        raise ValueError(
-            "'{}' contains duplicated column name(s): {}.".format(
-                option_name, ", ".join(duplicated)
-            )
-        )
-    try:
-        dataframe = pd.read_csv(
-            StringIO(text),
-            sep="\t",
-            dtype=str,
-            keep_default_na=False,
-            na_filter=False,
-        )
-    except Exception as exc:
-        raise ValueError("'{}' is not a valid TSV table.".format(option_name)) from exc
+    dataframe = read_tsv_frame(text, dtype=str, option_name=f"'{option_name}'")
     if dataframe.empty:
         raise ValueError("'{}' contains no data rows.".format(option_name))
     return dataframe
@@ -1193,15 +1177,6 @@ def _append_predictor_omnibus_rows(
         rows.append(template)
 
 
-def _clustered_score_crossproduct(design, weighted_residual, inverse, n_events):
-    scores = np.empty((n_events, design.shape[1]), dtype=float)
-    for column, values in enumerate(design.T):
-        scores[:, column] = np.bincount(
-            inverse, weights=values * weighted_residual, minlength=n_events
-        )
-    return scores.T @ scores
-
-
 def _fit_model(
     dataframe,
     predictors,
@@ -1677,6 +1652,29 @@ def _structured_profile_covariance(diagonal, updates, required):
     return DiagonalLowRankCovariance(diagonal, loading)
 
 
+def _profile_response(working_response, design, sampling_diagonal, *, structured_model):
+    """Precenter and set identical variance bounds for dense and tree GLS."""
+    centered_response, beta_offset = center_response(working_response, design)
+    ordinary_beta = np.linalg.lstsq(design, centered_response, rcond=None)[0]
+    initial_residual = centered_response - design @ ordinary_beta
+    # For nearly collinear columns, reconstructing the ordinary fitted values
+    # injects rounding errors along the same weakly identified direction.
+    ordinary_beta = _regression_precentering(design, ordinary_beta, structured_model)
+    ordinary_residual = centered_response - design @ ordinary_beta
+    response_scale = residual_variance_scale(
+        centered_response, initial_residual, sampling_diagonal
+    )
+    lower_variance = max(response_scale * 1e-12, np.finfo(float).tiny)
+    upper_variance = max(response_scale * 1e6, lower_variance * 1e6)
+    return (
+        ordinary_residual,
+        ordinary_beta,
+        beta_offset,
+        response_scale,
+        (lower_variance, upper_variance),
+    )
+
+
 def _profile_covariance_fit(
     y,
     design,
@@ -1736,24 +1734,27 @@ def _profile_covariance_fit(
             if isinstance(fixed_covariance, DiagonalLowRankCovariance)
             else []
         )
-    centered_response, beta_offset = center_response(working_response, design)
-    ordinary_beta = np.linalg.lstsq(design, centered_response, rcond=None)[0]
-    initial_residual = centered_response - design @ ordinary_beta
-    # For nearly collinear columns, reconstructing the ordinary fitted values
-    # injects rounding errors along the same weakly identified direction.
-    ordinary_beta = _regression_precentering(design, ordinary_beta, structured_model)
-    ordinary_residual = centered_response - design @ ordinary_beta
+    ordinary_residual, ordinary_beta, beta_offset, response_scale, variance_bounds = (
+        _profile_response(
+            working_response,
+            design,
+            sampling_diagonal,
+            structured_model=structured_model,
+        )
+    )
+    lower_variance, upper_variance = variance_bounds
     dense_rhs = (
         None if structured_model else np.column_stack((design, ordinary_residual))
     )
     need_grouped_covariance = likelihood_groups is not None
-    response_scale = residual_variance_scale(
-        centered_response, initial_residual, sampling_diagonal
-    )
-    lower_variance = max(response_scale * 1e-12, np.finfo(float).tiny)
-    upper_variance = max(response_scale * 1e6, lower_variance * 1e6)
     bounds = [(math.log(lower_variance), math.log(upper_variance))] * len(
         normalized_components
+    )
+
+    factor_updates = (
+        prepare_grouped_profile_factor(list(normalized_factors.values()))
+        if structured_model and not fixed_updates
+        else factor_diagonal_low_rank_updates
     )
 
     def evaluate(log_variances, return_details=False):
@@ -1776,9 +1777,7 @@ def _profile_covariance_fit(
                 return float("inf")
             try:
                 if low_rank_updates:
-                    cholesky = factor_diagonal_low_rank_updates(
-                        covariance, low_rank_updates
-                    )
+                    cholesky = factor_updates(covariance, low_rank_updates)
                     covariance_representation = _structured_profile_covariance(
                         covariance,
                         low_rank_updates,
@@ -4929,19 +4928,6 @@ def _write_regression_outputs(
         print(results.to_csv(sep="\t", index=False), end="")
 
 
-def _paths_identify_same_file(input_path, output_path):
-    if normalized_missing_path_key(input_path) == normalized_missing_path_key(
-        output_path
-    ):
-        return True
-    if not os.path.exists(input_path) or not os.path.exists(output_path):
-        return False
-    try:
-        return os.path.samefile(input_path, output_path)
-    except OSError:
-        return False
-
-
 def _validate_regression_file_output_paths(args):
     random_effects_path = getattr(args, "random_effects_out", None)
     sensitivity_path = getattr(args, "sensitivity_out", None)
@@ -4988,7 +4974,7 @@ def _validate_regression_file_output_paths(args):
         for output_path in output_paths:
             if output_path in (None, "", "-"):
                 continue
-            if _paths_identify_same_file(input_path, output_path):
+            if paths_identify_same_file(input_path, output_path):
                 raise ValueError(
                     "Regression output must not overwrite an input file: '{}'".format(
                         os.path.realpath(output_path)

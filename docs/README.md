@@ -5,24 +5,29 @@ project entry points and release metadata.
 
 ## Guides
 
-- [Generic reconciliation documents and embedded PDF/SVG drawing](guides/RECONCILIATION_DOCUMENT.md)
-
 User-facing command, data-format, model, and mathematical documentation lives
 in [`guides/`](guides/):
 
+- [Pairwise Ks distributions](guides/KSD.md)
 - [Partial constraints and inferred-tree verification](guides/PARTIAL_CONSTRAINTS.md)
+- [Plain tool trees and ASTRAL labels](guides/TOOL_TREES.md)
 - [All optimal reconciliation roots and loss exports](guides/RECONCILIATION_EXPORTS.md)
 - [ASR and ancestral-trait models](guides/ASR.md)
+- [BioNJ and neighbor joining](guides/NJ.md)
+- [Adaptive MCMCtree runs](guides/MCMCTREE_RUN.md)
 - [AngioCal fossil minimum-age constraints](guides/ANGIOCAL.md)
 - [Bounded conditional MUL/MSC estimation](guides/MUL_MSC_FIT.md)
 - [CLI and TSV conventions](guides/CLI_TSV_CONVENTIONS.md)
 - [Collect and verify taxon images](guides/IMAGE.md)
 - [Conditional allopolyploid MUL/MSC prototype](guides/MUL_MSC.md)
+- [Unsupervised copy-number modules](guides/COPY_MODULES.md)
+- [Codon mapping and branch dN/dS](guides/MAPDNDS.md)
 - [Discrete stochastic maps](guides/STOCHASTIC_MAPS.md)
 - [Disparity through time](guides/DTT.md)
 - [Experimental locus DL + ILS null comparison](guides/MUL_LOCUS_MC.md)
 - [Fixed gene-topology DL/WGD likelihood](guides/WGD_TREE.md)
 - [Focal-lineage Ks correction](guides/KSRATE.md)
+- [Generic reconciliation documents and embedded PDF/SVG drawing](guides/RECONCILIATION_DOCUMENT.md)
 - [Installation check and first analysis](guides/QUICK_START.md)
 - [Native gene-count DL/WGM candidates](guides/WGD_COUNT.md)
 - [Native MUL-tree reconciliation](guides/MUL_RECONCILE.md)
@@ -37,7 +42,6 @@ in [`guides/`](guides/):
 
 The complete guide list is available in the directory; filenames retain the
 historical names used by the CLI and examples.
-- [Adaptive MCMCtree runs](guides/MCMCTREE_RUN.md)
 
 ## Validation and research notes
 
@@ -46,6 +50,7 @@ adoption decisions live in [`validation/`](validation/). These documents record
 the evidence and limits for experimental features; they are not a replacement
 for the corresponding user guide.
 
+- [Branch dN/dS reference checks, recovery and timing](validation/MAPDNDS.md)
 - [Generic reconciliation contract and N1/N2 validation](validation/RECONCILIATION_N1_N2.md)
 - [Native WGD and Ks scientific audit](validation/WGD_SCIENTIFIC_VALIDATION.md)
 - [MUL-tree exact and original-GRAMPA validation](validation/MUL_RECONCILE_VALIDATION.md)
@@ -59,6 +64,7 @@ for the corresponding user guide.
 - [Conditional reference, KL intervals and GeneGalleon integration](validation/MUL_LOCUS_CONDITIONAL_INTEGRATION.md)
 - [Node diagnostics and fixed-data MC budget follow-up](validation/MUL_NODE_DIAGNOSTICS_AND_MC_BUDGET.md)
 - [Targeted gene-tree search using the supplied BMI1 dataset](validation/GENE_TREE_SEARCH_BMI1.md)
+- [Cython kernels, covariance threading and κ regression benchmarks](validation/CYTHON_KERNELS.md)
 - [Ten performance candidates and adoption decisions](validation/PERFORMANCE_CANDIDATES_20261023.md)
 - [Further performance candidates and consumer checks](validation/PERFORMANCE_CANDIDATES_20261023_ROUND2.md)
 

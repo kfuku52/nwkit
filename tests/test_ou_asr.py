@@ -621,3 +621,26 @@ def test_ou_cli_rejects_alpha_bounds_when_alpha_is_fixed(tmp_path):
                 "0.01,1",
             ]
         )
+
+
+@pytest.mark.parametrize("alpha", [1e-20, 0.7, 1e4])
+def test_ou_profile_matches_scalar_pass_with_grouped_tips_and_missing_data(alpha):
+    tree = tree_from("((A:0,B:0,C:0.5):0.7,D:1,E:0.6,F:0.1)R;")
+    values = {"A": 0.7, "B": 0.5, "C": None, "D": 0.1, "E": -0.6, "F": 2.1}
+    errors = {"A": 0.2, "B": 0.25, "D": 0.0, "E": 0.8, "F": 0.3}
+    data = ou_asr._prepare_data(tree, values, errors)
+    reference, sigma2 = 0.2, 3.0 * alpha
+    variance = sigma2 / (2.0 * alpha)
+    expected = ou_asr._scaled_profile_coefficients(data, alpha, variance, reference)
+    native = ou_asr.ou_profile_coefficients(
+        *data.pruning_arrays, alpha, variance, reference, math.log(math.tau)
+    )
+    if alpha == 1e4:
+        assert native is None
+    else:
+        assert native == expected
+    q, linear, constant = expected
+    delta = -linear / (2.0 * q)
+    theta, nll = ou_asr._profile_theta(data, alpha, sigma2, reference)
+    assert theta == reference + delta
+    assert nll == q * delta * delta + linear * delta + constant

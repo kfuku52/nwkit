@@ -86,14 +86,50 @@ def test_runner_compares_profile_on_the_same_point_fit(runner, monkeypatch, tmp_
             "--methods",
             "studentized",
             "profile",
+            "rate-slice",
         ],
     )
     rows = runner.evaluate_family(directory, runner.options(), 0)
-    assert len(rows) == 2
-    assert [row["method"] for row in rows] == ["studentized", "profile"]
+    assert len(rows) == 3
+    assert [row["method"] for row in rows] == ["studentized", "profile", "rate-slice"]
     assert all(row["status"] == "completed" for row in rows)
-    assert rows[0]["age"] == rows[1]["age"]
+    assert rows[0]["age"] == rows[1]["age"] == rows[2]["age"]
     assert rows[1]["interval_status"].startswith("conditional-profile")
+    assert rows[2]["interval_status"].startswith("conditional-rate-slice")
+    assert rows[2]["width"] < rows[1]["width"]
+
+
+def test_interval_runner_fits_free_rates_to_independent_simulation(
+    runner, monkeypatch, tmp_path
+):
+    from radte_interval_simulation import simulate
+
+    directory = tmp_path / "input"
+    simulate(directory, 4, 126, 88880000, 0.3, scenario="nested", model="gtr+r4")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "validate",
+            "--output",
+            str(tmp_path / "out"),
+            "--fit-model",
+            "gtr+r4",
+            "--likelihood",
+            "exact",
+            "--inference",
+            "joint-map",
+            "--methods",
+            "rate-slice",
+        ],
+    )
+    args = runner.dating_args(directory, runner.options(), 0)
+    fit, problem, _, _ = runner.run_dating(runner.read_inputs(args), args)
+    assert problem.likelihood.model == "gtr"
+    assert problem.likelihood.rate_mixture == "free"
+    assert len(problem.likelihood.rates) == 4
+    runner.rate_slice_intervals(fit, problem)
+    assert fit.interval_status.startswith("conditional-rate-slice")
 
 
 def test_validation_role_requires_frozen_protocol(runner, monkeypatch, tmp_path):

@@ -1,6 +1,10 @@
 """Lightweight argument registration (no numerical imports during --help)."""
 
 
+def sequence_threads(value):
+    return "auto" if value.lower() == "auto" else int(value)
+
+
 def register_radte(subparsers, audit_parent, species_parent, finite_float):
     parser = subparsers.add_parser(
         "radte",
@@ -107,9 +111,24 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         help="Sequence likelihood engine (default: native); dating constraints remain in NWKIT.",
     )
     add(
+        "sequence_threads",
+        type=sequence_threads,
+        metavar="N|auto",
+        help="Native CPU threads shared by rate categories, subtrees, transition matrices and profile searches per fit "
+        "(default: 1). Auto selects up to 8 and uses 1 in bootstrap workers.",
+    )
+    parser.add_argument(
+        "-m",
+        "--model",
+        metavar="MODEL",
+        help="Complete sequence model, e.g. GY+F3X4+R4, GTR+R4 or LG+R4. "
+        "A bare model has homogeneous rates. Without a model the native default "
+        "is GTR+G4 for DNA or LG+R4 for protein.",
+    )
+    add(
         "iqtree_model",
         default=None,
-        help="Complete IQ-TREE reversible model, e.g. GY+F3X4+R4; replaces separate model parameter controls.",
+        help="Deprecated, use --model. Complete IQ-TREE reversible model, e.g. GY+F3X4+R4; replaces separate model parameter controls.",
     )
     add(
         "iqtree_executable",
@@ -135,20 +154,25 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
     )
     add(
         "substitution_model",
-        choices=[
-            "jc69",
-            "hky",
-            "gtr",
-            "f81",
-            "poisson",
-            "lg",
-            "lg-f",
-            "gy94",
-            "ecmk07",
-            "ecmrest",
-        ],
+        type=str.lower,
+        metavar="MODEL",
         default=None,
-        help="Default detects DNA (native GTR, MCMCTree HKY) or protein (LG). Choose explicitly for ambiguous alphabets.",
+        help="Deprecated, use --model. JC69, HKY, GTR, F81, Poisson, LG, LG-F, GY94, ECMK07, ECMrest. "
+        "Native site models include GTR+R4, LG+I+R6, GY94+F3X4+G4. "
+        "Default detects DNA (native GTR, MCMCTree HKY) or protein (LG).",
+    )
+    add(
+        "free_rate_rates",
+        help="Fix +R variable rates, comma-separated. Also supply --free-rate-weights.",
+    )
+    add(
+        "free_rate_weights",
+        help="Fix +R positive weights, comma-separated. Also supply --free-rate-rates.",
+    )
+    add(
+        "invariant_fraction",
+        type=finite_float,
+        help="Fix the +I fraction in [0,1). Default estimates it.",
     )
     add(
         "kappa",
@@ -166,13 +190,20 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         "codon_frequencies",
         choices=["model", "f", "f1x4", "f3x4", "fq"],
         default=None,
-        help="Codon frequencies: GY94 defaults to f3x4, ECM to model. Native f uses 0.5 pseudocounts; IQ-TREE uses its own frequency estimator.",
+        help="Deprecated, use --model with a frequency suffix. Codon frequencies: GY94 defaults to f3x4, ECM to model. Native f uses 0.5 pseudocounts; IQ-TREE uses its own frequency estimator.",
     )
     add(
         "genetic_code",
         type=int,
         default=None,
         help="Codon translation table; currently only standard code 1 is supported.",
+    )
+    add(
+        "initial_model",
+        metavar="MODEL",
+        help="Initialize the first native fit from IQ-TREE estimates "
+        "(GTR{AC,AG,AT,CG,CT}+F or LG followed by +Rk{weight,rate,...} or +Gk{alpha}). "
+        "Re-estimates the supplied parameters and keeps the second FreeRate start.",
     )
     add(
         "gtr_exchangeabilities",
@@ -189,7 +220,7 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         "gamma_categories",
         type=int,
         default=None,
-        help="Gamma categories; 1 means homogeneous sites (default: 4).",
+        help="Deprecated, use --model with +Gk. Gamma categories; 1 means homogeneous sites (default: 4).",
     )
     add(
         "inference",
@@ -211,13 +242,17 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
             "laplace",
             "studentized",
             "profile",
+            "rate-slice",
             "exact-log-duration",
             "bootstrap",
             "input-ensemble",
         ],
         default="none",
         help="Conditional interval method (default: none); studentized uses small-sample "
-        "t-adjusted curvature; exact-log-duration requires a branch-only linear log-duration contrast. Diagnostics describe unavailable intervals.",
+        "t-adjusted curvature; rate-slice is an exploratory sensitivity range for independent "
+        "rates (use --inference joint-map with sequences). It holds lengths, other ages and "
+        "clock parameters fixed. Coverage can be well below the requested level. "
+        "Exact-log-duration requires a branch-only linear log-duration contrast. Diagnostics describe unavailable intervals.",
     )
     add(
         "ensemble_within_uncertainty",
@@ -241,7 +276,7 @@ def register_radte(subparsers, audit_parent, species_parent, finite_float):
         "bootstrap_workers",
         type=int,
         default=1,
-        help="Concurrent bootstrap refits (default: 1). IQ-TREE threads apply per refit.",
+        help="Concurrent bootstrap refits (default: 1). Explicit thread counts apply per refit.",
     )
     add(
         "starts",

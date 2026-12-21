@@ -1,5 +1,4 @@
 import math
-import multiprocessing
 import sys
 from collections import defaultdict
 from collections.abc import Callable
@@ -16,6 +15,13 @@ from scipy.sparse.csgraph import connected_components
 from scipy.special import gammainc, gammaincinv, gammaln, logsumexp
 from scipy.stats import poisson
 
+from nwkit._kernels import (
+    mk_er_transitions,
+    mk_inside,
+    mk_outside,
+    mk_parent,
+    mk_small_transition,
+)
 from nwkit.asr_input import (
     AsrSettings,
     asr_standard_error_columns,
@@ -28,7 +34,7 @@ from nwkit.asr_input import (
     resolve_trait_type,
 )
 from nwkit.asr_models import model_names
-from nwkit.compiled_tree import CompiledTree
+from nwkit.compiled_tree import CompiledTree, pack_children
 from nwkit.discrete_asr_models import (
     FREQUENCY_RATIO_BOUNDS,
     model_equivalence_family,
@@ -44,6 +50,7 @@ from nwkit.discrete_asr_models import parameter_kinds as _structured_parameter_k
 from nwkit.discrete_asr_models import parameter_labels as _structured_parameter_labels
 from nwkit.optimization import deterministic_multistart
 from nwkit.rooting_state import require_rooted
+from nwkit.site_rates import normalized_log_mixture
 from nwkit.util import (
     assign_branch_ids,
     get_node_class,
@@ -53,6 +60,9 @@ from nwkit.util import (
     validate_distinct_output_paths,
     validate_unique_named_leaves,
     write_tree,
+)
+from nwkit.util import (
+    get_process_pool_context as _get_process_pool_context,
 )
 
 DEFAULT_RATE_BOUNDS = (10**-9, 10**3)
@@ -551,8 +561,6 @@ def _exponentiate_generator(exponent, sparse_rates):
 
 
 def _validated_transition_matrix(matrix, exponent_norm):
-    if np.any(~np.isfinite(matrix)):
-        raise ValueError("Failed to calculate a finite Mk transition matrix.")
     tolerance = min(
         1e-8,
         max(
@@ -560,6 +568,11 @@ def _validated_transition_matrix(matrix, exponent_norm):
             512.0 * np.finfo(float).eps * max(1.0, exponent_norm),
         ),
     )
+    # NumPy switches to a pairwise summation starting at eight elements.
+    if matrix.shape[1] < 8 and matrix.dtype == np.float64:
+        return mk_small_transition(matrix, tolerance)
+    if np.any(~np.isfinite(matrix)):
+        raise ValueError("Failed to calculate a finite Mk transition matrix.")
     if float(np.min(matrix)) < -tolerance:
         raise ValueError(
             "Mk matrix exponentiation produced materially negative probabilities."
@@ -679,12 +692,32 @@ def _compute_log_inside_likelihoods(
                 tree, rate_matrix, prepared_branches=prepared_branches
             )
     num_states = sample_matrix.shape[0]
-    inside = dict()
+    inside: dict[Any, np.ndarray] = {}
     log_scales = dict()
     child_terms: dict[Any, Any] = {}
     transition_matrices = dict()
     prepared_generators: dict[int, tuple[Callable, dict]] = {}
     er_descriptions = {}
+    # During fitting the child messages can be consumed immediately. Keep
+    # just the last log matrix for consecutive branches of equal length.
+    native_score = not retain_messages and num_states <= _MAX_DIRECT_LOG_SUM_STATES
+    previous_matrix = previous_log = None
+
+    def score_terms(children):
+        nonlocal previous_matrix, previous_log
+        for child in children:
+            if fixed_transition_matrices is None:
+                _, log_matrix = _mk_regime_edge_transition(
+                    rate_matrix[child], child.dist, prepared_generators
+                )
+            else:
+                matrix = fixed_transition_matrices[child]
+                if matrix is not previous_matrix:
+                    previous_log = np.asarray(_log_probabilities(matrix), dtype=float)
+                    previous_matrix = matrix
+                log_matrix = previous_log
+            yield log_matrix, inside.pop(child)[None, :]
+
     structured = _structured_er and num_states >= 32
     for node in tree.traverse(strategy="postorder"):
         if node.is_leaf:
@@ -696,11 +729,20 @@ def _compute_log_inside_likelihoods(
             log_scales[node] = 0.0
             continue
 
-        likelihood = np.zeros(num_states, dtype=float)
+        children = node.get_children()
         log_scale = 0.0
+        if native_score:
+            for child in children:
+                log_scale += log_scales.pop(child)
+            normalized, scales = mk_parent(score_terms(children), 1, num_states)
+            inside[node] = normalized[0]
+            log_scales[node] = log_scale + float(scales[0])
+            continue
+
+        likelihood = np.zeros(num_states, dtype=float)
         if retain_messages:
             child_terms[node] = dict()
-        for child in node.get_children():
+        for child in children:
             if fixed_transition_matrices is not None:
                 matrix = fixed_transition_matrices[child]
                 if not structured:
@@ -792,6 +834,97 @@ def _mk_log_tip_probabilities(tree, likelihood_by_leaf):
 def _mk_root_log_likelihood(root_prior, inside, log_scale):
     root_term = float(_edge_logsumexp(_log_probabilities(root_prior) + inside))
     return log_scale + root_term
+
+
+class _MkPruning:
+    """One fixed topology and tip observation matrix per homogeneous Mk fit."""
+
+    def __init__(self, tree, likelihoods, states):
+        compiled = CompiledTree.from_tree(tree)
+        self.compiled = compiled
+        self.children = pack_children(compiled.children)
+        self.tips = np.zeros((len(compiled.nodes), states))
+        leaves = list(compiled.leaf_indices)
+        self.tips[leaves] = _log_probabilities(
+            np.asarray(
+                [likelihoods[compiled.nodes[i].name] for i in leaves], dtype=float
+            )
+        )
+        # Slot zero is the identity, also used by any zero-length edges.
+        positions = {0.0: 0}
+        self.indices = np.zeros(len(compiled.nodes), dtype=np.intp)
+        for i, node in enumerate(compiled.nodes[1:], 1):
+            length = _validated_branch_length(node.dist)
+            self.indices[i] = positions.setdefault(length, len(positions))
+        self.lengths = np.fromiter(positions, dtype=float)
+
+    def _transitions(self, matrix):
+        states = len(matrix)
+        rate = _get_er_rate_from_matrix(matrix)
+        if rate is not None:
+            return mk_er_transitions(self.lengths, rate, states)
+        prepared = _prepare_generator_exponential(matrix)
+        transitions = np.empty((len(self.lengths), states, states))
+        transitions[0] = np.eye(states)
+        for i, length in enumerate(self.lengths[1:], 1):
+            transitions[i] = _transition_from_generator(matrix, float(length), prepared)
+        return transitions
+
+    def __call__(self, prior, matrix, *, retain=None):
+        transitions = self._transitions(matrix)
+        inside = self.tips.copy()
+        if retain is None:
+            with np.errstate(divide="ignore"):
+                np.log(transitions, out=transitions)
+            scale = mk_inside(*self.children, self.indices, transitions, inside)
+            return _mk_root_log_likelihood(prior, inside[0], scale)
+
+        log_matrices = _log_probabilities(transitions)
+        terms = np.empty_like(inside)
+        outside = np.empty_like(inside)
+        scale = mk_inside(
+            *self.children, self.indices, log_matrices, inside, terms, outside
+        )
+        score = _mk_root_log_likelihood(prior, inside[0], scale)
+        if math.isfinite(score):
+            outside[0] = _log_probabilities(prior)
+            mk_outside(*self.children, self.indices, log_matrices, terms, outside)
+            retain["_packed_messages"] = (self, transitions, inside, outside)
+        return score
+
+    def store_marginals(self, fit, transitions, inside, outside):
+        outside += inside
+        normalizers = _edge_logsumexp(outside)
+        if not np.isfinite(normalizers).all():
+            raise ValueError("Failed to calculate posterior state probabilities.")
+        outside -= normalizers[:, None]
+        posterior = np.exp(outside, out=outside)
+        index = self.compiled.index_by_node
+        postorder = list(self.compiled.tree.traverse(strategy="postorder"))
+        probabilities = np.exp(inside)
+        matrices = list(transitions)
+        fit["inside"] = {n: probabilities[index[n]] for n in postorder}
+        fit["log_inside"] = {n: inside[index[n]] for n in postorder}
+        fit["transition_matrices"] = {
+            child: matrices[self.indices[index[child]]]
+            for node in postorder
+            for child in node.children
+        }
+        fit["posterior_by_node"] = {
+            n: posterior[index[n]] for n in self.compiled.tree.traverse()
+        }
+
+
+def _mk_scorer(tree, likelihoods, states):
+    if states <= _MAX_DIRECT_LOG_SUM_STATES:
+        return _MkPruning(tree, likelihoods, states)
+    return partial(
+        _log_likelihood,
+        tree,
+        likelihoods,
+        prepared_leaves=_mk_log_tip_probabilities(tree, likelihoods),
+        prepared_branches=_mk_branch_lengths(tree),
+    )
 
 
 def _is_informative_tip_likelihood(likelihood):
@@ -916,9 +1049,19 @@ def _fixed_parametric_rate_fit(
     return _fit_mk_likelihood(tree, likelihood_by_leaf, fit, retain_inside)
 
 
-def _fit_mk_likelihood(tree, likelihood_by_leaf, fit, retain_inside):
+def _fit_mk_likelihood(tree, likelihood_by_leaf, fit, retain_inside, scorer=None):
     rate_matrix = fit.get("rate_matrix_by_node", fit["rate_matrix"])
     root_prior = fit["root_prior"]
+    if (
+        not isinstance(rate_matrix, dict)
+        and len(rate_matrix) <= _MAX_DIRECT_LOG_SUM_STATES
+    ):
+        if scorer is None:
+            scorer = _MkPruning(tree, likelihood_by_leaf, len(rate_matrix))
+        fit["log_likelihood"] = scorer(
+            root_prior, rate_matrix, retain=fit if retain_inside else None
+        )
+        return fit
     if retain_inside:
         inside, scales, child_terms, matrices = _compute_inside_likelihoods(
             tree,
@@ -939,9 +1082,8 @@ def _fit_mk_likelihood(tree, likelihood_by_leaf, fit, retain_inside):
 
 
 def _validate_initial_rate_likelihood(
-    tree,
+    scorer,
     states,
-    likelihood_by_leaf,
     model,
     values,
     transition_graph,
@@ -950,7 +1092,7 @@ def _validate_initial_rate_likelihood(
 ):
     matrix = _build_rate_matrix(model, states, values, transition_graph, rate_design)
     try:
-        value = _log_likelihood(tree, likelihood_by_leaf, prior_for(matrix), matrix)
+        value = scorer(prior_for(matrix), matrix)
     except (ValueError, ArithmeticError):
         return
     if not math.isfinite(value):
@@ -1099,18 +1241,16 @@ def _fit_parametric_rate_matrix(
     )
     initial_logs = np.log(initial_values)
 
+    scorer = _mk_scorer(tree, likelihood_by_leaf, len(states))
     _validate_initial_rate_likelihood(
-        tree,
+        scorer,
         states,
-        likelihood_by_leaf,
         model,
         initial_values,
         transition_graph,
         rate_design,
         prior_for,
     )
-    prepared_leaves = _mk_log_tip_probabilities(tree, likelihood_by_leaf)
-    prepared_branches = _mk_branch_lengths(tree)
 
     def objective(log_rates):
         try:
@@ -1119,14 +1259,7 @@ def _fit_parametric_rate_matrix(
                 model, states, rates, transition_graph, rate_design
             )
             current_prior = prior_for(rate_matrix)
-            log_likelihood = _log_likelihood(
-                tree,
-                likelihood_by_leaf,
-                current_prior,
-                rate_matrix,
-                prepared_leaves=prepared_leaves,
-                prepared_branches=prepared_branches,
-            )
+            log_likelihood = scorer(current_prior, rate_matrix)
         except (ValueError, ArithmeticError):
             return 1e100
         if not math.isfinite(log_likelihood):
@@ -1174,7 +1307,7 @@ def _fit_parametric_rate_matrix(
         "root_prior": final_prior,
     }
     result.update(_parameter_boundary_summary(rates, parameter_kinds, parameter_bounds))
-    return _fit_mk_likelihood(tree, likelihood_by_leaf, result, retain_inside)
+    return _fit_mk_likelihood(tree, likelihood_by_leaf, result, retain_inside, scorer)
 
 
 def _fit_rate_matrix(
@@ -1560,6 +1693,10 @@ def compute_mk_marginals(
 
 
 def _mk_marginals_from_fit(tree, likelihood_by_leaf, fit):
+    if "_packed_messages" in fit:
+        scorer, matrices, inside, outside = fit.pop("_packed_messages")
+        scorer.store_marginals(fit, matrices, inside, outside)
+        return fit["posterior_by_node"]
     messages = fit.pop("_inside_messages", None)
     if messages is None:
         inside, _, child_terms, transition_matrices = _compute_inside_likelihoods(
@@ -1737,6 +1874,11 @@ def _mixture_log_likelihoods(compiled, tips, log_prior, log_transitions):
     for index in compiled.postorder:
         children = compiled.children[index]
         if not children:
+            continue
+        if len(log_prior) <= _MAX_DIRECT_LOG_SUM_STATES:
+            terms = ((log_transitions[child], inside.pop(child)) for child in children)
+            inside[index], scale = mk_parent(terms, len(log_scales), len(log_prior))
+            log_scales += scale
             continue
         likelihood = np.zeros((len(log_scales), len(log_prior)))
         for child in children:
@@ -1958,10 +2100,7 @@ def compute_mk_mixture_marginals(
             )
         )
         log_rates = np.concatenate((np.zeros(1), np.cumsum(np.exp(gap_parameters))))
-        weights = np.exp(weight_logits - float(np.max(weight_logits)))
-        weights /= float(weights.sum())
-        category_rates = np.exp(log_rates - float(np.max(log_rates)))
-        category_rates /= float(weights @ category_rates)
+        category_rates, weights = normalized_log_mixture(log_rates, weight_logits)
         return category_rates, weights, None
 
     def unpack(parameters):
@@ -2384,8 +2523,7 @@ def compute_covarion_marginals(
             effective_rate_bounds=rate_bounds,
         )
 
-    prepared_leaves = _mk_log_tip_probabilities(tree, expanded_likelihoods)
-    prepared_branches = _mk_branch_lengths(tree)
+    scorer = _mk_scorer(tree, expanded_likelihoods, len(root_prior))
 
     def objective(parameters):
         try:
@@ -2393,14 +2531,7 @@ def compute_covarion_marginals(
             prior = (
                 root_prior if root_prior_factory is None else root_prior_factory(matrix)
             )
-            likelihood = _log_likelihood(
-                tree,
-                expanded_likelihoods,
-                prior,
-                matrix,
-                prepared_leaves=prepared_leaves,
-                prepared_branches=prepared_branches,
-            )
+            likelihood = scorer(prior, matrix)
         except (ValueError, ArithmeticError, OverflowError):
             return 1e100
         return -likelihood if math.isfinite(likelihood) else 1e100
@@ -3251,13 +3382,6 @@ def _merge_projected_branch_counts(
             simulation_counts[(branch_id, from_state, to_state)] += count
 
 
-def _simulate_stochastic_map_chunk(spec, seed_sequences):
-    return [
-        _simulate_stochastic_map_once(spec, seed_sequence)
-        for seed_sequence in seed_sequences
-    ]
-
-
 def _simulate_stochastic_map_chunk_worker(payload):
     spec, seed_sequences = payload
     return _merge_simulation_counts(
@@ -3285,13 +3409,6 @@ def _merge_count_summaries(count_summaries):
         for key, count in chunk_any_counts.items():
             any_counts[key] += count
     return total_counts, any_counts
-
-
-def _get_process_pool_context():
-    try:
-        return multiprocessing.get_context("forkserver")
-    except ValueError:
-        return None
 
 
 def _validated_simulation_threads(num_simulations, threads):

@@ -8,12 +8,14 @@ input branch-length unit; no tip-variance normalization is applied.
 
 import math
 from dataclasses import dataclass, replace
+from functools import cached_property
 from sys import float_info
 from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize_scalar
 
+from nwkit._kernels import brownian_prune, brownian_smooth
 from nwkit.continuous_asr_optimize import minimize_brownian_rate
 from nwkit.gaussian_tree import _mean_at_tiny_variance_ratio
 from nwkit.rooting_state import require_rooted
@@ -56,10 +58,20 @@ class _BrownianData:
     trait_exponent: int
     time_exponent: int
 
+    @cached_property
+    def pruning_arrays(self):
+        # A negative variance denotes an unobserved group. Zero is exact.
+        return (
+            np.asarray(self.parents, dtype=np.intp),
+            np.asarray(self.lengths, dtype=float),
+            np.array([obs.mean if obs else 0.0 for obs in self.observations]),
+            np.array([obs.variance if obs else -1.0 for obs in self.observations]),
+        )
+
 
 @dataclass(frozen=True)
 class _PruningResult:
-    inside: tuple[GaussianMarginal | None, ...]
+    inside: tuple[np.ndarray, np.ndarray] | None
     log_variance: float
     quadratic: float
     residual_df: int
@@ -341,19 +353,6 @@ def _prepare_data(
     )
 
 
-def _edge_variance(rate, length, *, allow_underflow=False):
-    variance = rate * length
-    if not math.isfinite(variance):
-        raise ValueError(
-            "An evolutionary variance exceeds floating-point range; rescale the input units."
-        )
-    if rate > 0.0 and length > 0.0 and variance == 0.0 and not allow_underflow:
-        raise ValueError(
-            "An evolutionary variance underflowed; rescale the input units."
-        )
-    return variance
-
-
 def _prune(
     data, rate, *, allow_edge_underflow=False, collect_inside=True, half_quadratic=False
 ):
@@ -361,84 +360,28 @@ def _prune(
         raise _ExactConstraintError(
             "Conflicting exact observations have zero likelihood under sigma2=0."
         )
-    parents = data.parents
-    lengths = data.lengths
-    inside = list(data.observations)
-    log_variances = [data.local_log_variance]
-    quadratics = [data.local_quadratic]
-    residual_df = data.local_df
-    for index in range(len(parents) - 1, 0, -1):
-        message = inside[index]
-        if message is None:
-            continue
-        length = lengths[index]
-        edge_variance = rate * length
-        if not math.isfinite(edge_variance):
-            raise ValueError(
-                "An evolutionary variance exceeds floating-point range; "
-                "rescale the input units."
-            )
-        if (
-            edge_variance == 0.0
-            and rate > 0.0
-            and length > 0.0
-            and not allow_edge_underflow
-        ):
-            raise ValueError(
-                "An evolutionary variance underflowed; rescale the input units."
-            )
-        variance = message.variance + edge_variance
-        if not math.isfinite(variance):
-            raise ValueError("An ancestral variance exceeds floating-point range.")
-        parent = parents[index]
-        parent_message = inside[parent]
-        if parent_message is None:
-            inside[parent] = GaussianMarginal(message.mean, variance)
-            continue
-        merged, log_variance, quadratic, df = _merge(
-            inside[parent], message.mean, variance, half_quadratic
-        )
-        inside[parent] = merged
-        if df:
-            log_variances.append(log_variance)
-            quadratics.append(quadratic)
-            residual_df += df
+    parents, lengths, means, variances = data.pruning_arrays
+    means, variances = means.copy(), variances.copy()
+    log_variances, quadratics = brownian_prune(
+        parents,
+        lengths,
+        means,
+        variances,
+        rate,
+        data.local_log_variance,
+        data.local_quadratic,
+        allow_edge_underflow,
+        half_quadratic,
+        _ExactConstraintError,
+        _mean_at_tiny_variance_ratio,
+    )
     return _PruningResult(
-        tuple(inside) if collect_inside else (),
+        (means, variances) if collect_inside else None,
         math.fsum(log_variances),
         _nonnegative_sum(quadratics),
-        residual_df,
+        data.local_df + len(log_variances) - 1,
         half_quadratic,
     )
-
-
-def _smooth(data, rate, inside):
-    root = inside[0]
-    if root is None:
-        raise ValueError("The flat root prior is improper without observed tip values.")
-    marginals = [root]
-    for index in range(1, len(data.parents)):
-        parent = marginals[data.parents[index]]
-        child = inside[index]
-        innovation = _edge_variance(rate, data.lengths[index])
-        if innovation == 0.0:
-            marginal = parent
-        elif child is None:
-            marginal = GaussianMarginal(parent.mean, parent.variance + innovation)
-        else:
-            conditional, _, _, _ = _merge(child, parent.mean, innovation)
-            assert conditional is not None
-            scale = max(child.variance, innovation)
-            gain = (child.variance / scale) / (
-                child.variance / scale + innovation / scale
-            )
-            marginal = GaussianMarginal(
-                conditional.mean, conditional.variance + gain * gain * parent.variance
-            )
-        if not math.isfinite(marginal.variance):
-            raise ValueError("An ancestral variance exceeds floating-point range.")
-        marginals.append(marginal)
-    return marginals
 
 
 def _zero_rate_result(data):
@@ -563,14 +506,17 @@ def _fit_rate(data):
 
 
 def _brownian_marginals(data, rate, inside):
-    smoothed = _smooth(data, rate, inside)
+    parents, lengths, _, _ = data.pruning_arrays
+    means, variances = inside
+    brownian_smooth(
+        parents, lengths, means, variances, rate, _mean_at_tiny_variance_ratio
+    )
     restored = [
         GaussianMarginal(
-            data.trait_center
-            + _ldexp(item.mean, data.trait_exponent, "Ancestral mean"),
-            _ldexp(item.variance, 2 * data.trait_exponent, "Ancestral variance"),
+            data.trait_center + _ldexp(mean, data.trait_exponent, "Ancestral mean"),
+            _ldexp(variance, 2 * data.trait_exponent, "Ancestral variance"),
         )
-        for item in smoothed
+        for mean, variance in zip(memoryview(means), memoryview(variances), strict=True)
     ]
     if any(not math.isfinite(item.mean) for item in restored):
         raise ValueError("An ancestral mean exceeds floating-point range.")

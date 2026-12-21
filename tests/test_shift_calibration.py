@@ -18,6 +18,22 @@ def engine(**kwargs):
     return CalibratedSearch(read_tree(TREE, "auto", True, quiet=True), **kwargs)
 
 
+def test_profile_preserves_first_grid_tie_and_batched_residuals():
+    from scipy.linalg import solve_triangular
+
+    search = engine(alpha_grid=[0.4, 0.4])
+    z = np.random.default_rng(28).normal(size=(7, 15))[:, ::2]
+    _, _, factor, design, solver, _ = search.cache[0]
+    white = solve_triangular(factor, z, lower=True)
+    beta = np.einsum("mid,db->mib", solver, white)
+    residual = white[None, :, :] - np.einsum("mdi,mib->mdb", design, beta)
+    scores, _, rss = search._at(z, search.cache[0])
+    np.testing.assert_array_equal(rss, np.einsum("mdb,mdb->mb", residual, residual))
+    best, at = search.profile(z)
+    np.testing.assert_array_equal(best, scores)
+    np.testing.assert_array_equal(at, np.zeros_like(at))
+
+
 def test_covariance_limits_and_root_invariance():
     s = engine()
     bm, bm_weights = s.geometry(0)

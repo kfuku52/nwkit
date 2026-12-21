@@ -8,6 +8,13 @@ import numpy as np
 from nwkit.model_matrix import ReplicatedObservation, parse_key_values
 
 
+def map_response_auxiliary(column_by_response, values_by_column):
+    return {
+        response: values_by_column[column]
+        for response, column in column_by_response.items()
+    }
+
+
 def expand_observations(values, template, *, default=float("nan")):
     """Expand tip auxiliaries in the same biological-replicate order as y."""
     if values is not None and len(values) != len(template):

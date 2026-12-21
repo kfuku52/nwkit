@@ -5,25 +5,44 @@ import json
 import math
 import os
 import sqlite3
+import sys
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 
+from nwkit.file_paths import sha256_file
 from nwkit.output_transaction import output_lock_path, write_text_output
-from nwkit.shift_native_provenance import native_implementation_sha256
+from nwkit.shift_native_provenance import _digest, native_implementation
 from nwkit.util import acquire_exclusive_lock
 from nwkit.wgd_count_fit import CountFit, CountScan, ScanCandidate
 from nwkit.wgd_count_model import MultiplicationEvent
 
 
-def _digest(path):
-    result = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            result.update(chunk)
-    return result.hexdigest()
+def _progress_path(checkpoint):
+    return Path(str(checkpoint) + ".partial.sqlite3")
+
+
+def _joint_path(checkpoint):
+    return Path(str(checkpoint) + ".joint.sqlite3")
+
+
+def _run_lock(checkpoint, suffix):
+    return output_lock_path(str(checkpoint)) + "." + suffix
+
+
+def checkpoint_companion_paths(fit, bootstrap):
+    """Reserved paths owned by checkpoint writers and SQLite."""
+    for name, path in (("observed", fit), ("bootstrap", bootstrap)):
+        if path in (None, "", "-"):
+            continue
+        target = Path(path).resolve()
+        yield name + " output lock", output_lock_path(str(target))
+        yield name + " run lock", _run_lock(target, name)
+        db = str(_progress_path(target) if name == "bootstrap" else _joint_path(target))
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            yield name + " progress" + suffix, db + suffix
 
 
 def checkpoint_inputs(args):
@@ -33,7 +52,8 @@ def checkpoint_inputs(args):
     if any(getattr(args, key) == "-" for key in inputs):
         raise ValueError("WGD checkpoint requires file inputs, not STDIN.")
     return {
-        key: _digest(path) if (path := getattr(args, key)) else None for key in inputs
+        key: sha256_file(path) if (path := getattr(args, key)) else None
+        for key in inputs
     }
 
 
@@ -55,17 +75,37 @@ _OBSERVED_SETTINGS = (
 )
 
 
-def observed_identity(args, inputs):
-    identity = {
-        "inputs": inputs,
-        "settings": {key: getattr(args, key) for key in _OBSERVED_SETTINGS},
-        "implementation_sha256": native_implementation_sha256(),
-        "numeric_configuration": {
+def _numeric_configuration():
+    if hasattr(np.__config__, "get_info"):
+        return {
             name: np.__config__.get_info(name)
             for name in ("blas_opt_info", "lapack_opt_info")
         }
-        if hasattr(np.__config__, "get_info")
-        else np.show_config(mode="dicts"),
+    return np.show_config(mode="dicts")
+
+
+def _build_configuration(configuration):
+    # NumPy lists detected host features alongside build metadata. CPU dispatch
+    # can differ across nodes that run the same numerical libraries and code.
+    configuration = configuration.copy()
+    if "SIMD Extensions" in configuration:
+        configuration["SIMD Extensions"] = {
+            key: value
+            for key, value in configuration["SIMD Extensions"].items()
+            if key not in {"found", "not found"}
+        }
+    return configuration
+
+
+def _observed_identities(args, inputs, include_legacy=False):
+    implementation = native_implementation()
+    legacy_implementation = implementation if include_legacy else None
+    configuration = _numeric_configuration()
+    identity = {
+        "inputs": inputs,
+        "settings": {key: getattr(args, key) for key in _OBSERVED_SETTINGS},
+        "implementation_sha256": _digest({**implementation, "platform": sys.platform}),
+        "numeric_configuration": _build_configuration(configuration),
         "numeric_environment": {
             name: os.environ.get(name)
             for name in (
@@ -77,9 +117,67 @@ def observed_identity(args, inputs):
         },
     }
 
+    if args.rate_model == "relaxed":
+        # Iteration budgets can be increased when resuming; they are not
+        # part of the likelihood or its acceptance criteria.
+        identity["settings"].pop("max_iterations")
+        identity["relaxed_fit_sha256"] = {
+            name: implementation["sources"][name]
+            for name in (
+                "_kernels",
+                "wgd_count_relaxed.py",
+                "wgd_count_score.py",
+                "wgd_count_model.py",
+                "wgd_count_fit.py",
+            )
+        }
     if cap := getattr(args, "copy_number_cap", 0):
         identity["settings"]["copy_number_cap"] = cap
-    return json.loads(json.dumps(identity, allow_nan=False, sort_keys=True))
+        if getattr(args, "copy_number_cap_mode", "clip") == "censored":
+            identity["settings"]["copy_number_cap_mode"] = "censored"
+    legacy = (
+        _legacy_relaxed_identity(identity, legacy_implementation)
+        if legacy_implementation is not None and args.rate_model == "relaxed"
+        else None
+    )
+    return json.loads(json.dumps((identity, legacy), allow_nan=False, sort_keys=True))
+
+
+# Scientific fits from 0.47.16 already passed the same acceptance and state
+# checks. Reconstruct its complete provenance hash, changing only the two source
+# files updated for checkpoint portability and the confirmation stencil.
+_PREVIOUS_RELAXED_SOURCES = {
+    "wgd_count_checkpoint.py": "1e4086ae7225ab9182c4fa163017444547a19ad2ac82abb0dab5c116d93a49d9",
+    "wgd_count_relaxed.py": "4cc53318ea0182bf3f76e88e896ce2fc2409d67b09ac87b29dfc4299ef7610cc",
+}
+
+
+def _legacy_relaxed_identity(identity, implementation):
+    sources = {**implementation["sources"], **_PREVIOUS_RELAXED_SOURCES}
+    return {
+        **identity,
+        "implementation_sha256": _digest({**implementation, "sources": sources}),
+        "relaxed_fit_sha256": {
+            name: sources[name] for name in identity["relaxed_fit_sha256"]
+        },
+    }
+
+
+def observed_identity(args, inputs):
+    return _observed_identities(args, inputs)[0]
+
+
+def _identity_differences(saved, expected, prefix=""):
+    missing = object()
+    for name in sorted(saved.keys() | expected.keys()):
+        old, new = saved.get(name, missing), expected.get(name, missing)
+        if old == new:
+            continue
+        key = f"{prefix}.{name}" if prefix else name
+        if isinstance(old, dict) and isinstance(new, dict):
+            yield from _identity_differences(old, new, key)
+        else:
+            yield key
 
 
 def checkpoint_identity(args, result, inputs):
@@ -107,7 +205,7 @@ class BootstrapCheckpoint:
     def open_progress(self):
         # The parent process is the only writer. Keep progress in one compact
         # transactional store, independent of the completed-statistics JSON.
-        path = self.path.with_name(self.path.name + ".partial.sqlite3")
+        path = _progress_path(self.path)
         if all(value is not None for value in self.statistics) and not os.path.lexists(
             path
         ):
@@ -241,7 +339,7 @@ def open_checkpoint(path, identity, draws):
         yield None
         return
     path = Path(path).resolve()
-    lock = output_lock_path(str(path)) + ".bootstrap"
+    lock = _run_lock(path, "bootstrap")
     with acquire_exclusive_lock(lock, lock_label="WGD bootstrap checkpoint"):
         statistics: list[float | None] = [None] * draws
         if path.exists():
@@ -285,10 +383,17 @@ def open_checkpoint(path, identity, draws):
 
 
 def _fit_payload(fit):
-    return {**asdict(fit), "rates": fit.rates.tolist()}
+    if fit is None:
+        return None
+    data = {**asdict(fit), "rates": fit.rates.tolist()}
+    if fit.relaxed is None:
+        data.pop("relaxed")
+    return data
 
 
 def _restore_fit(values):
+    if values is None:
+        return None
     fit = CountFit(
         **{
             **values,
@@ -307,13 +412,80 @@ def _encode_fit_record(record):
     return json.dumps(record, allow_nan=False, sort_keys=True, separators=(",", ":"))
 
 
+class JointFitStore:
+    """Store trial fits by their canonical branch/position set."""
+
+    def __init__(self, database):
+        self.database = database
+
+    def get(self, key):
+        row = self.database.execute(
+            "SELECT payload, digest FROM trials WHERE events = ?",
+            (_encode_fit_record(key),),
+        ).fetchone()
+        if row is None:
+            return None
+        payload, digest = row
+        if hashlib.sha256(payload.encode()).hexdigest() != digest:
+            raise ValueError("WGD joint trial checksum does not match.")
+        return _restore_fit(json.loads(payload))
+
+    def has(self, key):
+        return (
+            self.database.execute(
+                "SELECT 1 FROM trials WHERE events = ?", (_encode_fit_record(key),)
+            ).fetchone()
+            is not None
+        )
+
+    def put(self, key, fit):
+        payload = _encode_fit_record(_fit_payload(fit))
+        self.database.execute(
+            "INSERT OR REPLACE INTO trials VALUES (?, ?, ?)",
+            (
+                _encode_fit_record(key),
+                payload,
+                hashlib.sha256(payload.encode()).hexdigest(),
+            ),
+        )
+
+    def flush(self):
+        self.database.commit()
+
+
+@contextmanager
+def open_joint_trials(checkpoint):
+    path = _joint_path(checkpoint.path)
+    if path.is_symlink():
+        raise ValueError("WGD joint progress cannot be a symlink.")
+    identity = _encode_fit_record(checkpoint.identity)
+    with closing(sqlite3.connect(path)) as database:
+        with database:
+            database.execute(
+                "CREATE TABLE IF NOT EXISTS identity (record TEXT PRIMARY KEY)"
+            )
+            previous = database.execute("SELECT record FROM identity").fetchone()
+            if previous is not None and previous != (identity,):
+                raise ValueError(
+                    "WGD joint progress does not match the observed checkpoint."
+                )
+            database.execute("INSERT OR IGNORE INTO identity VALUES (?)", (identity,))
+            database.execute(
+                "CREATE TABLE IF NOT EXISTS trials (events TEXT PRIMARY KEY, payload TEXT, "
+                "digest TEXT) WITHOUT ROWID"
+            )
+        yield JointFitStore(database)
+
+
 class ObservedCheckpoint:
     """One atomic record for the background, candidates and unfinished branches."""
 
-    def __init__(self, path, identity):
+    def __init__(self, path, identity, legacy=None):
         self.path = path
         self.identity = identity
         self.background = None
+        self.relaxed_progress = None
+        self.joint_fits = ()
         self.candidates = None
         self.complete = False
         self.components: dict[int, dict[int, CountFit]] = {}
@@ -321,15 +493,28 @@ class ObservedCheckpoint:
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
                 data = payload["data"]
-                if (
-                    data["schema_version"] != 1
-                    or data["identity"] != identity
-                    or payload["sha256"] != self._checksum(data)
-                ):
-                    raise ValueError(
-                        "WGD fit checkpoint does not match the inputs, search, or runtime."
-                    )
+                if data["schema_version"] != 1:
+                    raise ValueError("WGD fit checkpoint has an unsupported schema.")
+                if payload["sha256"] != self._checksum(data):
+                    raise ValueError("WGD fit checkpoint checksum does not match.")
+                saved = data["identity"]
+                if legacy is not None:
+                    previous = {
+                        **saved,
+                        "numeric_configuration": _build_configuration(
+                            saved["numeric_configuration"]
+                        ),
+                    }
+                    if previous == legacy:
+                        saved = identity
+                if saved != identity:
+                    mismatch = ", ".join(_identity_differences(saved, identity))
+                    raise ValueError(f"WGD fit checkpoint does not match ({mismatch}).")
                 self.background = _restore_fit(data["background"])
+                self.relaxed_progress = data.get("relaxed_progress")
+                self.joint_fits = tuple(
+                    _restore_fit(fit) for fit in data.get("joint_fits", ())
+                )
                 self.complete = data["complete"]
                 if type(self.complete) is not bool or (
                     self.complete and not data["candidates"]
@@ -365,7 +550,18 @@ class ObservedCheckpoint:
     def _checksum(data):
         return hashlib.sha256(_encode_fit_record(data).encode()).hexdigest()
 
-    def save(self, background, candidates=None, *, complete=False, components=None):
+    def save(
+        self,
+        background,
+        candidates=None,
+        *,
+        complete=False,
+        components=None,
+        relaxed_progress=None,
+        joint_fits=None,
+    ):
+        if joint_fits is None:
+            joint_fits = self.joint_fits
         if components is None:
             components = self.components
         rows = (
@@ -389,6 +585,10 @@ class ObservedCheckpoint:
             "candidates": rows,
             "complete": complete,
         }
+        if joint_fits:
+            data["joint_fits"] = [_fit_payload(fit) for fit in joint_fits]
+        if relaxed_progress is not None:
+            data["relaxed_progress"] = relaxed_progress
         if components:
             data["components"] = {
                 str(node): {
@@ -401,6 +601,8 @@ class ObservedCheckpoint:
             self.path, lambda stream: stream.write(_encode_fit_record(payload))
         )
         self.background = background
+        self.relaxed_progress = relaxed_progress
+        self.joint_fits = joint_fits
         self.candidates = candidates
         self.complete = complete
         self.components = components
@@ -440,6 +642,9 @@ class ObservedCheckpoint:
 @contextmanager
 def open_observed_checkpoint(path, args, inputs):
     path = Path(path).resolve()
-    lock = output_lock_path(str(path)) + ".observed"
+    lock = _run_lock(path, "observed")
     with acquire_exclusive_lock(lock, lock_label="WGD fit checkpoint"):
-        yield ObservedCheckpoint(path, observed_identity(args, inputs))
+        identity, legacy = _observed_identities(
+            args, inputs, include_legacy=path.exists()
+        )
+        yield ObservedCheckpoint(path, identity, legacy)

@@ -30,7 +30,9 @@ def function_complexities(results):
 
     for path, blocks in results.items():
         for block in blocks:
-            visit(path.replace("\\", "/"), block)
+            # Radon emits every method twice, once under its class.
+            if block["type"] != "method":
+                visit(path.replace("\\", "/"), block)
     return functions
 
 

@@ -62,6 +62,29 @@ def test_foreground_clades_and_partial_backbone():
     assert unrooted_splits(tree, {"A", "B", "C", "D"}) == {frozenset({"A", "B"})}
 
 
+def test_node_statistics_workflow_table_and_taxonomy_keyword():
+    from nwkit.branch_features import get_misc_node_statistics
+
+    gene = "((Homo_sapiens_g1,Danio_rerio_g1),Homo_sapiens_g2);"
+    table = get_misc_node_statistics(gene, tax_annot=False)
+    assert (
+        table.columns.tolist()
+        == (
+            "branch_id taxon taxid num_sp num_leaf so_event dup_conf_score "
+            "parent sister child1 child2 so_event_parent"
+        ).split()
+    )
+    assert table.to_records(index=False).tolist() == [
+        (4, "", -999, 2, 3, "D", 0.5, -999, -999, 2, 3, "S"),
+        (2, "", -999, 2, 2, "S", 0.0, 4, 3, 1, 0, "D"),
+        (3, "Homo sapiens", -999, 1, 1, "L", 0.0, 4, 2, -999, -999, "D"),
+        (1, "Homo sapiens", -999, 1, 1, "L", 0.0, 2, 0, -999, -999, "S"),
+        (0, "Danio rerio", -999, 1, 1, "L", 0.0, 2, 1, -999, -999, "S"),
+    ]
+    with pytest.raises(NotImplementedError, match="tax_annot=True"):
+        get_misc_node_statistics(gene, tax_annot=True)
+
+
 @pytest.mark.parametrize(
     "newick",
     ["(((B),D),(C,A,E));", "(((B),D),(D,A,B));", "A;"],
@@ -307,3 +330,23 @@ def test_distance_matrix_accumulates_paths_from_each_starting_tip():
 def test_distance_matrix_rejects_labels_that_would_drop_or_alias_rows(text):
     with pytest.raises(ValueError, match="unique nonempty"):
         patristic_distances(Tree(text, parser=1))
+
+
+def test_tool_exports_batch_and_input_protection(tmp_path, capsys):
+    from nwkit.tool_trees import main
+
+    source, q, pp = (tmp_path / x for x in ("source", "q", "pp"))
+    source.write_text("(A,(B,C)'[pp1=0.95;q1=0.7]':1);")
+    cmd = ["astral", "--input", str(source), "--label", "q1", str(q)]
+    main([*cmd, "--label", "pp1", str(pp)])
+    assert q.read_text() == "(A,(B,C)0.7:1);"
+    assert pp.read_text() == "(A,(B,C)0.95:1);"
+    main([*cmd, "--label", "q2", str(pp)])
+    assert "did not contain key 'q2'" in capsys.readouterr().err
+    assert pp.read_text() == source.read_text()
+    for collision in (source, q):
+        with pytest.raises(ValueError):
+            main([*cmd, "--label", "pp1", str(collision)])
+    assert q.read_text() == "(A,(B,C)0.7:1);"
+    main(["topology", "--input", str(q), "--output", str(pp)])
+    assert pp.read_text() == "(A,(B,C));\n"

@@ -102,3 +102,64 @@ def topology_newick(text, parser=0):
     if not text.strip():
         raise ValueError("Input Newick is empty")
     return ete4.Tree(text, parser=parser).write(parser=9) + "\n"
+
+
+def _export_text(args):
+    import sys
+
+    from nwkit.astral import extract_support_labels
+    from nwkit.file_paths import validate_outputs_do_not_replace_inputs
+    from nwkit.output_transaction import output_transaction
+
+    targets = args.label if args.kind == "astral" else [("topology", args.output)]
+    validate_outputs_do_not_replace_inputs([("input", args.input)], targets)
+    text = args.input.read_text(encoding="utf-8")
+    if not text.strip():
+        raise ValueError(f"Input Newick is empty: {args.input}")
+    paths = [path for _, path in targets]
+    with output_transaction(paths, create_parents=True) as staged:
+        for key, path in targets:
+            if args.kind == "topology":
+                converted = topology_newick(text.strip(), args.parser)
+            else:
+                converted, missing = extract_support_labels(text, key)
+                if missing:
+                    print(
+                        f"Warning: {missing} annotation blocks did not contain key '{key}'.",
+                        file=sys.stderr,
+                    )
+            Path(staged[path]).write_text(converted, encoding="utf-8")
+
+
+def main(argv=None):
+    """Export plain tool inputs from a file, preserving per-format checks."""
+    import argparse
+
+    cli = argparse.ArgumentParser(description=__doc__)
+    modes = cli.add_subparsers(dest="kind", required=True)
+    for name in ("generax-species", "ufboot-target", "topology", "astral"):
+        mode = modes.add_parser(name)
+        mode.add_argument("--input", type=Path, required=True)
+        if name == "astral":
+            mode.add_argument(
+                "--label",
+                nargs=2,
+                action="append",
+                required=True,
+                metavar=("KEY", "OUTPUT"),
+            )
+        else:
+            mode.add_argument("--output", type=Path, required=True)
+        if name == "topology":
+            mode.add_argument("--parser", type=int, default=0)
+    args = cli.parse_args(argv)
+    if args.kind == "generax-species":
+        prepare_species_tree(args.input, args.output)
+    elif args.kind == "ufboot-target":
+        prepare_target(args.input, args.output)
+    else:
+        _export_text(args)
+
+
+if __name__ == "__main__":
+    main()

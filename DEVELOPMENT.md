@@ -11,8 +11,19 @@ python -m pip install -U pip
 python -m pip install -c constraints-dev.txt -e '.[dev,image]'
 ```
 
-The image extra needs a native Cairo installation; see the installation notes
-in the [README](README.md). Runtime dependency ranges are intentionally separate
+Install C and C++17 compilers and Python development headers before the editable
+build. Pip installs Cython >=3.1 and SciPy (for the Cython BLAS interface) in
+its isolated build environment. Rerun `python -m pip install --no-deps -e .`
+after editing a `.pyx` file, `nwkit/site_pruning.hpp` or `nwkit/sequence_workers.hpp`, changing compiler
+options or switching Python versions. Both extensions must
+match the interpreter running the checkout. A regular wheel installation can
+be tested from outside the checkout to avoid importing the source directory.
+
+The `test` and `dev` extras include Matplotlib and Pillow. The `image` extra
+adds CairoSVG and needs native Cairo. See the [installation notes](README.md#optional-graphics).
+To check the base install, install the wheel in a fresh environment and run
+the [quick start](docs/guides/QUICK_START.md) outside the checkout before
+installing any extras. Runtime dependency ranges are intentionally separate
 from `constraints-dev.txt`; do not add upper bounds without a demonstrated
 incompatibility.
 
@@ -22,6 +33,7 @@ Before reusing an environment, run its Python and check imports, not just
 ```sh
 python -c 'import sys; assert sys.version_info >= (3, 10); print(sys.version)'
 python -m pip check
+python -c 'import nwkit._kernels, nwkit._sequence; print(nwkit._kernels.__file__, nwkit._sequence.__file__)'
 python -c 'from ete4 import Tree; import numpy, scipy.linalg, scipy.sparse.linalg, pandas, matplotlib, PIL; assert len(list(Tree("(A:1,B:1);", parser=1).leaves())) == 2'
 python -m nwkit --version
 ```
@@ -336,6 +348,88 @@ option meanings when changing these boundaries.
 
 ## Measure actual behavior before and after
 
+For the Cython paths, follow the [kernel and PGLS comparison](docs/validation/CYTHON_KERNELS.md).
+It includes serial and threaded runs and checks the returned arrays byte for
+byte. For any benchmark that imports a checkout at 0.48.0 or later, build its
+extension in place first using the editable installation above.
+
+Use the model suite for patristic distances, Gaussian processes, Mk fitting,
+native SHIFT, WGD count transitions and RADTE. Build both extensions with the
+same Python and compiler, and use one BLAS thread as in the kernel comparison.
+The suite checks output digests after a warmup and each of seven timed runs.
+The optional `--peak` reports the median of three separate `tracemalloc` peaks
+in MiB. These exclude untracked native allocations and thread stacks.
+
+```sh
+work=$(mktemp -d)
+python tools/benchmark_kernels.py --models --peak --checkout /path/to/old/source \
+    --output "$work/before.json"
+python tools/benchmark_kernels.py --models --peak --baseline "$work/before.json" \
+    --output "$work/after.json"
+```
+
+### RADTE sequence likelihood and gradients
+
+Run `tools/benchmark_radte_sites.py` on macOS or Linux with each checkout's
+compiled extensions. The reference is NWKIT `86dcd50`. Its G4 case uses the
+original public implementation. For R4/R8 the benchmark combines the old
+per-category evaluator with explicit mixture weights, since that version
+lacks a native FreeRate fit. These are **fixed** parameters. The benchmark
+excludes input parsing, initialization, model optimization and dating.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
+work=$(mktemp -d)
+old=/path/to/compiled/86dcd50
+for model in gtr lg gy94; do
+  for size in 64:384 256:256 2048:64; do
+    for mix in G4 R4 R8; do
+      python tools/benchmark_radte_sites.py "$model" "$mix" "${size%:*}" "${size#*:}" \
+        --checkout "$old" --write-reference "$work"
+      python tools/benchmark_radte_sites.py "$model" "$mix" "${size%:*}" "${size#*:}" \
+        --compare "$work"
+    done
+  done
+done
+```
+
+Each process builds a balanced tree with a synthetic alignment (seed 347),
+warms up once and reports the median of five evaluations and peak process
+RSS. The comparison checks negative log likelihood and every branch gradient
+(`atol=1e-7`, `rtol=1e-9`), then requires identical repeats. Add `--threads 4`
+to the comparison command to measure category parallelism. Peak RSS includes
+the interpreter, native memory pools and the warmup. Repeat whole processes
+when comparing peak memory.
+
+For the native multicore comparison, use a compiled `c7a1103` checkout as
+the baseline. Both checkouts support FreeRate. In the same single-threaded
+BLAS environment, compare one, four and eight threads in separate processes.
+`G1` is a single homogeneous rate. Replace it with `R4` or `R8` to exercise
+the combined category and subtree scheduler.
+
+```sh
+old=/path/to/compiled/c7a1103
+work=$(mktemp -d)
+python tools/benchmark_radte_sites.py gy94 G1 256 256 --checkout "$old" --write-reference "$work"
+for n in 1 4 8; do
+  python tools/benchmark_radte_sites.py gy94 G1 256 256 --checkout "$old" --threads "$n" --compare "$work"
+  python tools/benchmark_radte_sites.py gy94 G1 256 256 --threads "$n" --compare "$work"
+done
+```
+
+The same script accepts 10,000 tips. To compare large-tree kernels, use
+a compiled `a497539` checkout or later. The original per-category reference
+can require several GiB for the branch-by-pattern gradient array.
+
+```sh
+old=/path/to/compiled/a497539
+work=$(mktemp -d)
+python tools/benchmark_radte_sites.py gtr R4 10000 128 --threads 8 --checkout "$old" --write-reference "$work"
+python tools/benchmark_radte_sites.py gtr R4 10000 128 --threads 8 --compare "$work"
+```
+
+### Command benchmarks
+
 The benchmark runner imports the selected checkout in a fresh process for each
 repetition and uses one BLAS/OpenMP thread. `--baseline` can point at an archived
 source tree; it does not need an installed baseline package or a Git checkout.
@@ -344,11 +438,20 @@ source tree; it does not need an installed baseline package or a Git checkout.
 python tools/benchmark.py --case version --baseline /path/to/old/source
 python tools/benchmark.py --case help --baseline /path/to/old/source
 python tools/benchmark.py --case regress-help --baseline /path/to/old/source
+python tools/benchmark.py --case root-mad --tips 1024 --repeat 6 --baseline /path/to/old/source
+python tools/benchmark.py --case root-mad-short --tips 1024 --repeat 6 --baseline /path/to/old/source
+python tools/benchmark.py --case subtree --tips 128 --repeat 6 --baseline /path/to/old/source
+python tools/benchmark.py --case reconcile --tips 1024 --repeat 6 --baseline /path/to/old/source
 python tools/benchmark.py --case gaussian --tips 512 --repeat 3 --baseline /path/to/old/source
 python tools/benchmark.py --case asr-mixture --tips 128 --repeat 3 --baseline /path/to/old/source
 python tools/benchmark.py --case asr-threshold --tips 64 --repeat 3 --baseline /path/to/old/source
 python tools/benchmark.py --case glmm-poisson --tips 512 --repeat 3 --baseline /path/to/old/source
 ```
+
+The gene-tree cases use a shuffled, balanced family with up to 128 species.
+`root-mad-short` sets one terminal length to 1e-8 to exercise exact arithmetic.
+Compare the median after discarding the first run per checkout. The runner checks
+the full tree or TSV output digest on every run.
 
 JSON output includes wall time, process peak RSS, and comparable outputs. CLI
 time includes command-module imports and parsing; Gaussian time covers fitting

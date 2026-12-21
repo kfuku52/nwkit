@@ -5,12 +5,16 @@ mean/variance. Sequence mode fits a penalized likelihood conditional on the
 tree-only estimate of rate variance (an empirical-Bayes MAP, not MCMC).
 """
 
+from copy import copy
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 from scipy import sparse
 from scipy.optimize import Bounds, LinearConstraint, linprog, minimize
 from scipy.stats import norm
+
+from nwkit.radte_large import AgeCoordinates, use_limited_memory
 
 
 @dataclass
@@ -112,6 +116,7 @@ class DatingProblem:
         self.fixed = chronology.lower.copy()
         self.precision, self.logdet = rate_precision(chronology, rho)
         self.observation_indices = np.arange(len(chronology.edges))
+        self._omit_root = omit_root_observations
         if omit_root_observations:
             missing = np.array(
                 [
@@ -165,19 +170,24 @@ class DatingProblem:
             else self.age_gradient_design
         )
 
-        # Calibration-only gaps can vanish within SLSQP's linear constraint
-        # tolerance without a corresponding short branch in the likelihood.
-        # Encode those constraints as box bounds when one event age is fixed.
+        # The joint sequence likelihood can have its optimum at zero duration.
+        # A fixed endpoint lets us enforce the gap as a box bound, even when
+        # SLSQP's linear constraint tolerance is as large as the gap itself.
         parent, child = chronology.constraint_parent, chronology.constraint_child
         parent_free, child_free = is_free[parent], is_free[child]
-        gene_edges = set(zip(chronology.parent, chronology.child, strict=True))
-        calibration_only = np.array(
-            [pair not in gene_edges for pair in zip(parent, child, strict=True)],
-            dtype=bool,
-        )
+        tighten_lower = parent_free & ~child_free
+        tighten_upper = child_free & ~parent_free
+        if likelihood is None or getattr(self, "marginal", False):
+            # Keep the original gene-edge constraints for log-duration fits.
+            # Only calibration gaps lack a corresponding likelihood term.
+            gene_edges = set(zip(chronology.parent, chronology.child, strict=True))
+            calibration_only = np.array(
+                [pair not in gene_edges for pair in zip(parent, child, strict=True)],
+                dtype=bool,
+            )
+            tighten_lower &= calibration_only
+            tighten_upper &= calibration_only
         lower, upper = chronology.lower.copy(), chronology.upper.copy()
-        tighten_lower = calibration_only & parent_free & ~child_free
-        tighten_upper = calibration_only & child_free & ~parent_free
         np.maximum.at(
             lower,
             parent[tighten_lower],
@@ -190,6 +200,9 @@ class DatingProblem:
         )
         self.age_lower, self.age_upper = lower[self.free], upper[self.free]
         active = (parent_free | child_free) & ~(tighten_lower | tighten_upper)
+        # Redundant rows can stall SLSQP near a calibration boundary. Keep
+        # the full graph in self.constraints for independent final checks.
+        active &= lower[parent] - upper[child] < chronology.min_duration
         fixed_ages = self.fixed.copy()
         fixed_ages[self.free] = 0
         self.free_constraints = self.constraints[active][:, self.free]
@@ -207,10 +220,12 @@ class DatingProblem:
         return (duration, *self._log_rate_statistics(duration))
 
     def _log_rate_statistics(self, duration):
-        log_rates = (self.log_observed - np.log(duration))[self.observation_indices]
+        log_rates = self.log_observed - np.log(duration)
+        if self._omit_root:
+            log_rates = log_rates[self.observation_indices]
         mean = float(self.qones @ log_rates / self.mean_precision)
         residual = log_rates - mean
-        qres = self.precision @ residual
+        qres = self.precision @ residual if self.rho else residual
         sse = float(residual @ qres)
         return mean, residual, qres, max(0.0, sse)
 
@@ -232,9 +247,11 @@ class DatingProblem:
             return float(1e12 * (1 + violation @ violation)), grad
         if self.likelihood is None:
             _, _, qres, sse = self._log_rate_statistics(duration)
-            gradient = self.observation_gradient_design @ (
-                -qres / duration[self.observation_indices]
-            )
+            if not derivatives:
+                return 0.5 * sse, None
+            if self._omit_root:
+                duration = duration[self.observation_indices]
+            gradient = self.observation_gradient_design @ (-qres / duration)
             # Profiling the normal mean and variance makes minimizing SSE
             # equivalent to maximizing the marginal log-rate likelihood.
             return 0.5 * sse, np.asarray(gradient)
@@ -278,12 +295,14 @@ class DatingProblem:
                 lower.extend([-30.0] * len(self.observed))
                 upper.extend([30.0] * len(self.observed))
                 extras += len(self.observed)
-        matrix = sparse.hstack(
-            [
-                self.free_constraints,
-                sparse.csr_matrix((len(self.constraint_lower), extras)),
-            ]
-        ).toarray()
+        matrix = self.free_constraints
+        if extras:
+            matrix = sparse.hstack(
+                [matrix, sparse.csr_matrix((len(self.constraint_lower), extras))],
+                format="csr",
+            )
+        if not use_limited_memory(self, len(lower)):
+            matrix = matrix.toarray()
         constraint = LinearConstraint(matrix, self.constraint_lower, np.inf)
         return Bounds(lower, upper), constraint
 
@@ -321,8 +340,108 @@ class DatingOptimizationError(ValueError):
         self.attempts = attempts
 
 
+@lru_cache(maxsize=32)
+def _single_age_vertex(direction, lower, upper, coefficients, limits):
+    """Reuse scalar LP endpoints for identical chronology constraints across refits.
+
+    A positive rescaling of the objective cannot change which endpoint is
+    selected. Keep HiGHS for the endpoint itself, including its treatment of
+    minimum-duration gaps close to feasibility tolerance.
+    """
+    result = linprog(
+        [direction],
+        A_ub=-np.asarray(coefficients)[:, None],
+        b_ub=-np.asarray(limits),
+        bounds=[(lower, upper)],
+        method="highs",
+    )
+    return float(result.x[0]) if result.success else None
+
+
+def _age_start_vertex(problem, bounds, direction):
+    lower, upper = bounds.lb[: len(direction)], bounds.ub[: len(direction)]
+    if not len(problem.constraint_lower):
+        # Independent box bounds need no LP, including in worker threads.
+        return np.where(direction < 0, upper, lower)
+    if len(direction) == 1 and direction[0] != 0:
+        return _single_age_vertex(
+            float(np.sign(direction[0])),
+            lower[0],
+            upper[0],
+            tuple(problem.free_constraints.toarray().ravel()),
+            tuple(problem.constraint_lower),
+        )
+    result = linprog(
+        direction,
+        A_ub=-problem.free_constraints,
+        b_ub=-problem.constraint_lower,
+        bounds=list(zip(lower, upper, strict=True)),
+        method="highs",
+    )
+    return result.x if result.success else None
+
+
+class SolverGeometry:
+    """Reusable solver inputs while the free variables and constraints stay fixed."""
+
+    def __init__(self, problem, *, reuse=True):
+        self.bounds, self.constraint = problem.bounds_and_constraint()
+        self.coordinates = None
+        self.vertices: dict[bytes, np.ndarray | float | None] | None = (
+            {} if reuse else None
+        )
+
+    def axes(self, problem):
+        if not use_limited_memory(problem, len(self.bounds.lb)):
+            return None
+        if self.coordinates is None:
+            self.coordinates = AgeCoordinates(problem, self.bounds)
+        # The constraint graph and scaling are constant, the objective isn't.
+        result = copy(self.coordinates)
+        result.problem = problem
+        return result
+
+    def vertex(self, problem, direction):
+        if self.vertices is None:
+            return _age_start_vertex(problem, self.bounds, direction)
+        key = direction.tobytes()
+        if key not in self.vertices:
+            self.vertices[key] = _age_start_vertex(problem, self.bounds, direction)
+        return self.vertices[key]
+
+    def start(self, problem, x0, attempt, rng, profile_restart):
+        # Preserve the requested start count and seeded perturbations. In
+        # a sequence profile the second start can follow the fitted lengths.
+        start = (
+            profile_restart if attempt == 1 and profile_restart is not None else x0
+        ).copy()
+        if attempt and len(problem.free):
+            direction = rng.normal(size=len(problem.free))
+            vertex = self.vertex(problem, direction)
+            if vertex is not None:
+                start[: len(problem.free)] = (
+                    0.7 * start[: len(problem.free)] + 0.3 * vertex
+                )
+        if (
+            attempt
+            and problem.likelihood is not None
+            and not getattr(problem, "marginal", False)
+            and problem.rate_sd > 0
+        ):
+            start[len(problem.free) + 1 :] += rng.normal(0, 0.1, len(problem.observed))
+        return start
+
+
 def solve_problem(
-    problem, *, starts=3, maxiter=2000, seed=1, initial=None, initial_parameters=None
+    problem,
+    *,
+    starts=3,
+    maxiter=2000,
+    seed=1,
+    initial=None,
+    initial_parameters=None,
+    profile_geometry=None,
+    profile_restart=None,
 ):
     if starts < 1 or maxiter < 1:
         raise ValueError("Optimizer starts and max iterations must be positive.")
@@ -344,55 +463,48 @@ def solve_problem(
                 [],
             )
         return x0, [dict(success=True, objective=objective, iterations=0)]
-    bounds, constraint = problem.bounds_and_constraint()
+    geometry = (
+        profile_geometry
+        if profile_geometry is not None
+        else SolverGeometry(problem, reuse=False)
+    )
+    bounds, constraint = geometry.bounds, geometry.constraint
     if np.any(bounds.lb > bounds.ub):
         raise DatingOptimizationError(
             "Dating optimization failed; fixed ages leave conflicting bounds.", []
         )
+    coordinates = geometry.axes(problem)
+    if (
+        coordinates is not None
+        and initial_parameters is None
+        and problem.likelihood is not None
+        and len(problem.free)
+    ):
+        x0 = coordinates.interior_start(x0)
     rng = np.random.default_rng(seed)
     attempts, solutions = [], []
     for attempt in range(starts):
-        start = x0.copy()
-        if attempt and len(problem.free):
-            vertex = linprog(
-                rng.normal(size=len(problem.free)),
-                A_ub=-problem.free_constraints,
-                b_ub=-problem.constraint_lower,
-                bounds=list(
-                    zip(
-                        bounds.lb[: len(problem.free)],
-                        bounds.ub[: len(problem.free)],
-                        strict=True,
-                    )
-                ),
-                method="highs",
+        start = geometry.start(problem, x0, attempt, rng, profile_restart)
+        if coordinates is not None:
+            result = coordinates.minimize(start, maxiter)
+        else:
+            # SLSQP requests a score first and derivatives only after accepting
+            # a line-search trial. Do not demand unused IQ2MC derivatives at
+            # rejected trial points, where they may be numerically undefined.
+            separate_score = hasattr(problem.likelihood, "value") and not getattr(
+                problem, "marginal", False
             )
-            if vertex.success:
-                start[: len(problem.free)] = (
-                    0.7 * x0[: len(problem.free)] + 0.3 * vertex.x
-                )
-        if (
-            attempt
-            and problem.likelihood is not None
-            and not getattr(problem, "marginal", False)
-            and problem.rate_sd > 0
-        ):
-            start[len(problem.free) + 1 :] += rng.normal(0, 0.1, len(problem.observed))
-        # SLSQP requests a score first and derivatives only after accepting
-        # a line-search trial. Do not demand unused IQ2MC derivatives at
-        # rejected trial points, where they may be numerically undefined.
-        separate_score = hasattr(problem.likelihood, "value") and not getattr(
-            problem, "marginal", False
-        )
-        result = minimize(
-            problem.value if separate_score else problem.value_gradient,
-            start,
-            jac=(lambda x: problem.value_gradient(x)[1]) if separate_score else True,
-            method="SLSQP",
-            bounds=bounds,
-            constraints=[constraint] if constraint.A.shape[0] else [],
-            options={"maxiter": maxiter, "ftol": 1e-10},
-        )
+            result = minimize(
+                problem.value if separate_score else problem.value_gradient,
+                start,
+                jac=(lambda x: problem.value_gradient(x)[1])
+                if separate_score
+                else True,
+                method="SLSQP",
+                bounds=bounds,
+                constraints=[constraint] if constraint.A.shape[0] else [],
+                options={"maxiter": maxiter, "ftol": 1e-10},
+            )
         message = str(result.message)
         success = bool(result.success)
         if success and not np.isfinite(result.fun):
@@ -409,6 +521,8 @@ def solve_problem(
                 message=message,
             )
         )
+        if coordinates is not None:
+            attempts[-1]["solver"] = "L-BFGS-B"
         if success:
             solutions.append(result)
     if not solutions:

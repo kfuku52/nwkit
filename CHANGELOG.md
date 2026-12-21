@@ -4,6 +4,245 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## 0.50.12 (2026-12-21)
+
+- Dependabot dependency update (automated metadata).
+
+## [0.50.11] - 2026-12-16
+
+- Reduce startup time and memory for [pairwise Ks estimation](docs/guides/KSD.md)
+  by loading SciPy clustering and gamma distributions only when needed.
+
+## [0.50.10] - 2026-12-16
+
+- Add continuous log dosage and joint occupancy and dosage models for
+  [copy-number modules](docs/guides/COPY_MODULES.md), with per-tip
+  detection probabilities and cross-validated BUSCO Missing calibration.
+- Evaluate module support and expansion, and test frozen modules against
+  binary trait changes using shared conditional draws and maxT correction.
+
+## [0.50.9] - 2026-12-16
+
+- Add [`nwkit ksd`](docs/guides/KSD.md) and a Python API for pairwise
+  GY94 estimates, fit diagnostics and average-linkage node weights.
+
+## [0.50.8] - 2026-12-16
+
+- Discover [copy-number modules](docs/guides/COPY_MODULES.md) from posterior
+  changes on a tree, with cross-edge support and adjustable high-copy bins.
+- Add conditional binary trait sampling, covariate-adjusted tests, batched
+  scores and multiplicity comparisons for phylogenetic association studies.
+- Differentiate the dense binomial Laplace fit and withhold unstable Wald
+  results at singular or boundary solutions.
+
+## [0.50.7] - 2026-12-16
+
+- Export GeneRax, UFBoot and topology trees with
+  [tool_trees](docs/guides/TOOL_TREES.md). Extract several ASTRAL support
+  labels from a single input in one call.
+- Preserve branch length precision in pruned trees so that rounding does
+  not break equal root-to-tip distances in dated trees.
+
+## [0.50.6] - 2026-12-15
+
+- Write each `mapdnds` branch on one TSV line on Windows. Leave newline
+  translation to the output stream so file and stdout results agree.
+
+## [0.50.5] - 2026-12-15
+
+- Infer unrooted BioNJ and neighbor-joining trees directly from square distance
+  tables with [`nj`](docs/guides/NJ.md). Choose whether to retain negative
+  branch lengths or clip them to zero.
+- Combine tree preparation steps when pruning, marking and rooting trees.
+  Stream gzip FASTA input and bound storage for nearest-tip searches.
+
+## [0.50.4] - 2026-12-15
+
+- Add [`mapdnds`](docs/guides/MAPDNDS.md) to fit a shared codon model
+  and map synonymous and nonsynonymous substitutions onto a rooted tree.
+  Report expected counts separately from opportunity-normalized dN and dS,
+  and save fitted models for checked replay.
+- Read compressed CDS alignments, annotated trees and species genetic-code
+  overrides directly. Use parallel subtree and site blocks to limit memory
+  on large trees.
+
+## [0.50.3] - 2026-12-15
+
+- Speed up RADTE profile intervals with verified bracket proposals, reusable
+  optimizer state and concurrent searches for independent ages. Reduce native
+  sequence pruning workspace and improve convergence of joint-MAP refits.
+- Add optional `radte --uncertainty rate-slice` sensitivity ranges for
+  independent clocks. The ranges hold other ages and substitution lengths
+  fixed. They can have low coverage and remain opt-in.
+- Index external species intervals by node and clade ID, then attach the
+  validated values in batches. These annotations leave fitted ages unchanged.
+- Reduce drawing work for large trees and RADTE reports, bound memory during
+  native OU screening and parallelize large MAD rooting calculations.
+
+## [0.50.2] - 2026-12-15
+
+- Add `radte --initial-model` to start native GTR and LG fits from
+  matching IQ-TREE estimates for FreeRate or discrete gamma models.
+  Re-estimate the supplied parameters and keep the second FreeRate start.
+- Use `LG+R4` for automatically detected protein alignments in RADTE.
+  Explicit models and legacy gamma settings keep their previous behavior.
+
+## [0.50.1] - 2026-12-15
+
+- Add opt-in WGD joint position refinement and repeated full-search
+  null diagnostics. Expose per-family conditional sensitivity profiles
+  for heterogeneous retention, post-pulse losses and local SSD.
+
+## [0.50.0] - 2026-12-15
+
+- Accept complete RADTE models with `-m` or `--model`, including native
+  `GY+F3X4+R4`, `GTR+R4`, invariant sites and fixed mixtures. Keep legacy
+  model options and their previous defaults with a deprecation warning.
+- Add native RADTE thread budgets, compressed subtree patterns and sparse,
+  limited-memory dating for large trees. Source builds now need C++17 and
+  SciPy in addition to the C and Cython toolchain.
+- Accelerate rooting, species parsing, reconciliation, ASR, regression,
+  native OU shifts and reconciled speciation contrasts.
+
+## 0.49.2 (2026-12-14)
+
+- Dependabot dependency update (automated metadata).
+
+## [0.49.1] - 2026-12-13
+
+- Skip the Bioconda Python 3.10 build on Linux aarch64 where a compatible
+  ETE4 package is unavailable. Other platforms and pip retain Python 3.10 support.
+
+## [0.49.0] - 2026-12-13
+
+- Move Matplotlib and Pillow out of the base pip installation. Install the
+  `plot` extra for figures or `image` for figures and SVG rasterization.
+  The Bioconda recipe adds a lightweight `nwkit-core` package and keeps
+  drawing support in `nwkit`.
+
+## [0.48.1] - 2026-12-13
+
+- Reduce startup time for tree commands, accelerate MAD rooting and clade
+  identification, and stream reconciliation tables to TSV.
+- Speed up tip distances, Gaussian covariance and whitening, sparse draws,
+  Mk likelihoods, native SHIFT screening and simulations, WGD count
+  transitions and RADTE sequence processing. Keep the original installation
+  for replaying earlier SHIFT models and resuming WGD checkpoints.
+- Add model benchmarks with output checks and optional peak allocation
+  measurements. Include the C standard library in generated Bioconda recipes.
+
+## [0.48.0] - 2026-12-12
+
+- Compile shared tree and numerical routines with Cython. These cover clade
+  names, path distances, Gaussian covariance, multivariate ASR geometry,
+  tree whitening, DTT simulations and large WGD count transitions.
+  [Benchmarks](docs/validation/CYTHON_KERNELS.md) include a fitted κ regression.
+- Compute independent rows of large unit-loading covariance matrices with
+  up to four threads by default. Set `NWKIT_COVARIANCE_THREADS=1` for serial use.
+- Require a C compiler for source installs. Pip installs Cython at build time.
+  Build platform wheels and generate a Bioconda recipe for the release sdist.
+- Include the compiled extension in native SHIFT replay and WGD checkpoint
+  fingerprints. Keep the original installation to resume older analyses.
+- Recognize version-only declarations with Windows line endings during replay
+  checks. In RADTE joint sequence fits, enforce the existing minimum duration
+  directly in the optimizer bounds when one endpoint has a fixed age.
+
+## [0.47.24] - 2026-12-12
+
+- Add experimental `wgd-detection` to estimate relative per-copy detection
+  from held-out conserved orthogroups and prepare matched count inputs
+  for sensitivity analyses with `wgd-count`.
+
+## [0.47.23] - 2026-12-12
+
+- Speed up relaxed WGD scores and finite differences by grouping identical
+  family observations on either side of an edge. Defer independent score
+  confirmation until state doubling passes.
+- Keep transition caches and their memory accounting private to each family
+  block. Restore fitted parameters after numerical score checks.
+- Correct optimizer diagnostics for joint candidates and fits that converge
+  at the initial point of a wider state space.
+
+## [0.47.22] - 2026-12-12
+
+- Speed up relaxed WGD fits by reusing branch messages and work buffers
+  for gradients and independent finite differences in joint pulse searches.
+- Reuse the ordinary likelihood during state doubling and cached subtrees for
+  root-mean perturbations when the represented root states stay the same.
+
+## [0.47.21] - 2026-12-08
+
+- Batch relaxed WGD likelihood and score calculations, share large count inputs
+  across workers, and size concurrent fits from a memory target.
+- Add optional screening of joint WGD additions and incremental checkpoints
+  for large searches. Use analytic ascertainment scores for supported roots.
+
+## [0.47.20] - 2026-12-08
+
+- Add optional joint WGD pulse selection with relaxed branch rates. Refit
+  retained pulses together, test removals, and checkpoint completed fits.
+
+## [0.47.19] - 2026-12-08
+
+- Run independent starts of the relaxed WGD shared-rate initialization in
+  parallel when scan workers are available. Log its elapsed wall time.
+- Reduce count pruning allocations and compute only the transition columns
+  required by the observed exact tip counts.
+
+## [0.47.18] - 2026-12-08
+
+- Add right-censored tip copy counts to the WGD count scan, with analytic
+  scores and the same observation rule in bootstrap and adequacy draws.
+- Evaluate the censored tail directly. For wide copy-count ranges, use the
+  geometric recurrence over all ancestral counts in each step.
+
+## [0.47.17] - 2026-12-07
+
+- Resume WGD count scans across nodes using the same numerical build and report
+  the exact fields on incompatible checkpoints. Reuse verified relaxed count
+  fits from 0.47.16 under the matching runtime.
+- Refine disputed relaxed WGD convergence scores with fourth-order finite
+  differences at two step sizes and retain successful positions across failures
+  in serial as well as parallel scans.
+
+## [0.47.16] - 2026-12-07
+
+- Use analytic edge scores, parallel gamma categories and Fisher preconditioning
+  in the relaxed WGD count fit. Verify the final gradient independently and
+  resume unfinished background modes after increasing an iteration budget.
+
+## [0.47.15] - 2026-12-06
+
+- Compare a WGD pulse with a duplication–loss background that partially pools
+  branch rates. The relaxed count scan estimates family-rate heterogeneity and
+  checkpoints background updates and completed candidate positions.
+
+## [0.47.14] - 2026-12-02
+
+- Preserve fourth-order accuracy when WGD count gradient checks approach a
+  parameter bound and report the confirmation gradient for stalled fits.
+
+## [0.47.13] - 2026-12-02
+
+- Protect analysis inputs, outputs and WGD checkpoint files from conflicting
+  audit or output paths, including SQLite bootstrap progress files.
+- Preserve leading zeros in tip labels and reject duplicate TSV headers and
+  rows with extra fields before they can shift values into the wrong columns.
+- Preserve the variance of repeated nodes in Gaussian covariance calculations
+  and retry MCMCtree segments when their saved checksum records are malformed.
+- Reuse native SHIFT models and WGD checkpoints after drawing-only changes.
+  Checkpoints created with the earlier fingerprint require their original
+  installation for replay.
+- Decompress GeneRax alignments once per search and reduce temporary storage
+  when building branch statistics tables.
+- Document the macOS ARM64 IQ-TREE 3.1.4 likelihood discrepancy on extremely
+  short codon branches, with a Linux comparison and an independent reference.
+
+## [0.47.12] - 2026-12-01
+
+- Recover near-stationary WGD fits with a curvature-based correction on free
+  parameters and independent gradient checks at two step sizes.
+
 ## [0.47.11] - 2026-12-01
 
 - Clip observed and simulated WGD tip counts with an optional per-cell cap.

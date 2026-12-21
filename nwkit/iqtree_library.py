@@ -5,7 +5,6 @@ workers; compiling requires the separate ``build`` command below.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -16,20 +15,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+from nwkit.file_paths import sha256_file as file_hash
+
 WORKER = "nwkit-iqtree-worker"
 BUILD_HELP = (
     "Build and install the optional worker with "
     "python -m nwkit.iqtree_library build --build-dir IQTREE_BUILD --prefix PREFIX. "
     "See docs/guides/IQTREE_LIBRARY.md or the IQ-TREE-library wiki page."
 )
-
-
-def file_hash(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def worker_capabilities(executable):

@@ -3,13 +3,15 @@
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
+from functools import partial
 from multiprocessing import get_context
 from multiprocessing.managers import SyncManager
 from queue import Empty
 from typing import Any
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import OptimizeResult, minimize
 
 from nwkit.wgd_count_model import CountLikelihood, MultiplicationEvent
 
@@ -30,6 +32,7 @@ class CountFit:
     boundary: bool
     message: str
     event: MultiplicationEvent | None = None
+    relaxed: dict[str, Any] | None = None
 
     @property
     def aic(self):
@@ -40,9 +43,9 @@ class CountFit:
 class ScanCandidate:
     node: int
     event_fit: CountFit
-    burst_fit: CountFit
+    burst_fit: CountFit | None
     improvement: float
-    burst_aic_difference: float
+    burst_aic_difference: float | None
     p_value: float | None = None
     p_value_mc_se: float | None = None
 
@@ -58,42 +61,40 @@ class CountScan:
 
 
 def _objective_gradient(objective, parameters, bounds, *, step_factor=1.0):
-    """Bound-aware Richardson derivatives of scalar or per-family objectives.
-
-    Subtract per-family values before summing to avoid cancellation. Cancelling
-    the three-point stencil's leading error is important near root mean one,
-    where a fixed log-parameter step can otherwise have substantial h^2 bias.
-    """
+    """Fourth-order derivatives of per-family objectives inside a parameter box."""
     gradient = np.empty_like(parameters)
     value: np.ndarray | None = None
     for column, (low, high) in enumerate(bounds):
-        step = (
-            step_factor
-            * np.cbrt(np.finfo(float).eps)
-            * max(1.0, abs(parameters[column]))
-        )
-        direction = 1 if parameters[column] + 2 * step <= high else -1
-        central = low <= parameters[column] - step and parameters[column] + step <= high
-        estimates = []
-        # Use the same stencil direction at both scales, including near bounds.
-        for increment in (step, step / 2):
-            first, second = parameters.copy(), parameters.copy()
-            if central:
+        x = parameters[column]
+        step = step_factor * np.cbrt(np.finfo(float).eps) * max(1.0, abs(x))
+        if low <= x - step and x + step <= high:
+            estimates = []
+            for increment in (step, step / 2):
+                first, second = parameters.copy(), parameters.copy()
                 first[column] += increment
                 second[column] -= increment
                 difference = np.asarray(objective(first)) - objective(second)
-                estimate = np.sum(difference) / (2 * increment)
-            else:
-                if value is None:
-                    value = np.asarray(objective(parameters))
-                first[column] += direction * increment
-                second[column] += direction * 2 * increment
-                difference = 4 * (np.asarray(objective(first)) - value) - (
-                    np.asarray(objective(second)) - value
-                )
-                estimate = direction * np.sum(difference) / (2 * increment)
-            estimates.append(estimate)
-        gradient[column] = (4 * estimates[1] - estimates[0]) / 3
+                estimates.append(np.sum(difference) / (2 * increment))
+            gradient[column] = (4 * estimates[1] - estimates[0]) / 3
+            continue
+
+        # Retain fourth-order accuracy when the centered stencil crosses a
+        # bound. Use one point behind x whenever the half-step fits. At the
+        # bound itself all four neighbors must lie on the same side.
+        direction = 1 if high - x >= x - low else -1
+        increment = min(step / 2, max(high - x, x - low) / 4)
+        if low <= x - direction * increment <= high:
+            offsets, weights = (-1, 1, 2, 3), (-3, 18, -6, 1)
+        else:
+            offsets, weights = (1, 2, 3, 4), (48, -36, 16, -3)
+        if value is None:
+            value = np.asarray(objective(parameters))
+        derivative = 0.0
+        for offset, weight in zip(offsets, weights, strict=True):
+            point = parameters.copy()
+            point[column] = x + direction * offset * increment
+            derivative += weight * np.sum(np.asarray(objective(point)) - value)
+        gradient[column] = direction * derivative / (12 * increment)
     return gradient
 
 
@@ -101,6 +102,53 @@ def _projected_gradient_norm(parameters, gradient, bounds):
     lower, upper = np.asarray(bounds).T
     return float(
         np.max(np.abs(parameters - np.clip(parameters - gradient, lower, upper)))
+    )
+
+
+def _free_curvature(objective, x, reference, free, steps):
+    """Differentiate family differences before summing, reusing axis evaluations."""
+    offsets = np.zeros((len(free), len(x)))
+    offsets[np.arange(len(free)), free] = steps
+    forward = [objective(x + offset) - reference for offset in offsets]
+    curvature = np.empty((len(free), len(free)))
+    for j, offset in enumerate(offsets):
+        backward = objective(x - offset) - reference
+        curvature[j, j] = np.sum(forward[j] + backward) / steps[j] ** 2
+        for k in range(j):
+            pair = objective(x + offset + offsets[k]) - reference
+            mixed = np.sum(pair - forward[j] - forward[k]) / (steps[j] * steps[k])
+            curvature[j, k] = curvature[k, j] = mixed
+    return curvature
+
+
+def _local_newton(objective, x, gradient, bounds, best_value):
+    """Propose one local correction on the free face of the parameter box."""
+    low, high = np.asarray(bounds).T
+    active = ((x == low) & (gradient > 0)) | ((x == high) & (gradient < 0))
+    free = np.flatnonzero(~active)
+    if not free.size:
+        return None
+    gap = np.minimum(x[free] - low[free], high[free] - x[free])
+    steps = np.minimum(1e-4 * np.maximum(1, np.abs(x[free])), gap / 5)
+    if np.any(steps <= np.spacing(np.maximum(1, np.abs(x[free])))):
+        return None
+    reference = objective(x)
+    curvature = _free_curvature(objective, x, reference, free, steps)
+    try:
+        delta = cho_solve(cho_factor(curvature), -gradient[free])
+    except (ValueError, np.linalg.LinAlgError):
+        return None
+    if not np.all(np.abs(delta) <= steps):
+        return None
+    point = x.copy()
+    point[free] += delta
+    values = objective(point)
+    value = float(np.sum(values))
+    roundoff = 4 * np.spacing(max(abs(best_value), 1.0))
+    if value > best_value + roundoff or np.sum(values - reference) > roundoff:
+        return None
+    return OptimizeResult(
+        x=point, fun=value, success=False, message="Bounded Newton correction", nit=1
     )
 
 
@@ -179,7 +227,7 @@ def revalidate_fit(model, fit, *, max_states, state_tolerance):
     gradient = _objective_gradient(family_objective, parameters, bounds, step_factor=2)
     projected = _projected_gradient_norm(parameters, gradient, bounds)
     error = model.convergence(fit.rates, fit.root_mean, fit.max_count, event)
-    if not np.isfinite(projected) or projected > 1e-5 or error > state_tolerance:
+    if not (projected <= 1e-5 and error <= state_tolerance):
         raise CountConvergenceError(
             f"Stored fit did not revalidate: projected gradient={projected:.6g}; state error={error:.6g}"
         )
@@ -194,13 +242,14 @@ def _fit_at_bound(
     multiplicity=2,
     initial=None,
     max_iterations=200,
+    executor=None,
 ):
     bounds, unpack, pack = _fit_coordinates(model, node, fraction, multiplicity)
     groups = model.num_groups
 
-    def objective(parameters):
+    def objective(parameters, worker=model):
         rates, root_mean, event = unpack(parameters)
-        value = model.log_likelihood(rates, root_mean, max_count, event)
+        value = worker.log_likelihood(rates, root_mean, max_count, event)
         if not np.isfinite(value):
             raise ValueError("Count optimizer encountered a nonfinite likelihood.")
         return -value
@@ -221,19 +270,33 @@ def _fit_at_bound(
         starts.append(parameters)
     if initial is not None:
         starts.insert(0, pack(initial))
-    results = [
-        minimize(
-            objective,
+
+    def search(start):
+        evaluate = (
+            objective
+            if executor is None
+            else partial(objective, worker=model._independent_transition_cache())
+        )
+        return minimize(
+            evaluate,
             start,
             method="L-BFGS-B",
             jac="3-point",
             bounds=bounds,
             options={"maxiter": max_iterations, "ftol": 0.0, "gtol": 1e-5},
         )
-        for start in starts
-    ]
+
+    # Starts are independent. Keep their original order for ties, and
+    # verify stationarity and state truncation on the main model.
+    if executor is not None:
+        model._observation_profiles()
+    mapper = map if executor is None else executor.map
+    results = list(mapper(search, starts))
     valid, messages = [], []
     closest = None
+
+    best_value = min(result.fun for result in results)
+    near_best = best_value + 4 * np.spacing(max(1.0, abs(best_value)))
 
     def verify(result, label="", *, confirm_stagnation=False):
         nonlocal closest
@@ -251,30 +314,53 @@ def _fit_at_bound(
             or not np.isfinite(projected)
             or projected > 1e-5
         ):
-            return
+            return projected, gradient
         stationary = result.success
         if not stationary and confirm_stagnation:
             confirmation = _objective_gradient(
                 family_objective, result.x, bounds, step_factor=8
             )
-            stationary = (
-                _projected_gradient_norm(result.x, confirmation, bounds) <= 1e-5
-            )
+            confirmed_norm = _projected_gradient_norm(result.x, confirmation, bounds)
+            messages[-1] += f"; confirmation projected gradient={confirmed_norm:.6g}"
+            stationary = confirmed_norm <= 1e-5
         if stationary:
             result.message = messages[-1]
             valid.append(result)
+        return projected, gradient
 
+    def correct(result, checked, remaining):
+        projected, gradient = checked
+        # A tiny residual can survive a line search at the floating-point floor.
+        # The wider trigger controls work only. Acceptance still uses 1e-5
+        # independently at both derivative scales.
+        if remaining > 0 and 1e-5 < projected <= 5e-4:
+            correction = _local_newton(
+                family_objective, result.x, gradient, bounds, best_value
+            )
+            if correction is not None:
+                verify(correction, confirm_stagnation=True)
+            return remaining - 1
+        return remaining
+
+    stalled_starts = []
     for result in sorted(results, key=lambda result: result.fun):
-        verify(result)
+        checked = verify(result)
         if valid:
             break
+        stalled_starts.append((result, checked))
+    polish_starts = []
+    if not valid or valid[0].fun > near_best:
+        for result, checked in stalled_starts:
+            remaining = correct(result, checked, max_iterations - int(result.nit))
+            polish_starts.append((result, remaining))
+            if valid and valid[-1].fun <= near_best:
+                break
     if not valid:
         # Function stagnation can precede true stationarity when the initial
         # three-point Jacobian is biased. Retain that failed attempt and use
         # the remaining per-start iteration budget with higher-order gradients.
         stalled = []
-        for result in results:
-            remaining = max_iterations - int(result.nit)
+        for result, remaining in polish_starts:
             if not np.isfinite(result.fun) or remaining <= 0:
                 continue
             # A large absolute log-likelihood can round away genuine
@@ -296,8 +382,10 @@ def _fit_at_bound(
                 options={"maxiter": remaining, "ftol": 0.0, "gtol": 1e-6, "maxls": 40},
             )
             polished.fun = objective(polished.x)
-            verify(polished, "Higher-order polish: ", confirm_stagnation=True)
+            checked = verify(polished, "Higher-order polish: ", confirm_stagnation=True)
             remaining -= int(polished.nit)
+            if not valid:
+                remaining = correct(polished, checked, remaining)
             if remaining > 0:
                 stalled.append((polished, remaining))
         if not valid and stalled:
@@ -376,6 +464,7 @@ def fit_counts(
     max_states: int = 256,
     state_tolerance: float = 1e-7,
     max_iterations: int = 200,
+    _executor=None,
 ) -> CountFit:
     """Fit and independently check per-family truncation error at twice the bound."""
     if not np.isfinite(state_tolerance) or state_tolerance <= 0:
@@ -395,6 +484,7 @@ def fit_counts(
             multiplicity=multiplicity,
             initial=initial,
             max_iterations=max_iterations,
+            executor=_executor,
         )
         error = model.convergence(fit.rates, fit.root_mean, bound, fit.event)
         if error <= state_tolerance:
@@ -421,6 +511,8 @@ def _burst_model(model, node):
         branch_groups=assignments,
         ascertainment=model.ascertainment,
         fixed_events=model.fixed_events,
+        copy_number_cap=model.copy_number_cap,
+        copy_number_cap_mode=model.copy_number_cap_mode,
     )
 
 
@@ -648,26 +740,7 @@ def _parallel_scan(
             future.cancel()
 
 
-def scan_counts(
-    model: CountLikelihood,
-    *,
-    nodes: tuple[int, ...] | None = None,
-    fractions: tuple[float, ...] = (0.25, 0.5, 0.75),
-    multiplicity: int = 2,
-    max_states: int = 256,
-    state_tolerance: float = 1e-7,
-    max_iterations: int = 200,
-    background: CountFit | None = None,
-    compare_bursts: bool = True,
-    workers: int = 1,
-    completed: tuple[ScanCandidate, ...] = (),
-    on_candidate=None,
-    completed_components: dict[int, dict[int, CountFit]] | None = None,
-    on_component=None,
-) -> CountScan:
-    """Scan one event at a time; multiple simultaneous events are not inferred."""
-    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
-        raise ValueError("Count scan workers must be a positive integer.")
+def _scan_nodes(model, nodes, fractions):
     if not fractions or any(not np.isfinite(f) or not 0 <= f <= 1 for f in fractions):
         raise ValueError("Event fractions need a nonempty finite grid in [0, 1].")
     if nodes is None:
@@ -691,6 +764,30 @@ def scan_counts(
         raise ValueError(
             "Candidate nodes must uniquely identify positive-length non-root branches without fixed events."
         )
+    return nodes
+
+
+def scan_counts(
+    model: CountLikelihood,
+    *,
+    nodes: tuple[int, ...] | None = None,
+    fractions: tuple[float, ...] = (0.25, 0.5, 0.75),
+    multiplicity: int = 2,
+    max_states: int = 256,
+    state_tolerance: float = 1e-7,
+    max_iterations: int = 200,
+    background: CountFit | None = None,
+    compare_bursts: bool = True,
+    workers: int = 1,
+    completed: tuple[ScanCandidate, ...] = (),
+    on_candidate=None,
+    completed_components: dict[int, dict[int, CountFit]] | None = None,
+    on_component=None,
+) -> CountScan:
+    """Scan one event at a time; multiple simultaneous events are not inferred."""
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError("Count scan workers must be a positive integer.")
+    nodes = _scan_nodes(model, nodes, fractions)
     options: dict[str, Any] = dict(
         max_states=max_states,
         state_tolerance=state_tolerance,
@@ -754,6 +851,8 @@ def scan_counts(
             model.branch_groups,
             model.ascertainment,
             model.fixed_events,
+            model.copy_number_cap,
+            model.copy_number_cap_mode,
         )
         with ProcessPoolExecutor(
             max_workers=workers,
@@ -799,7 +898,15 @@ def scan_counts(
 
 
 def _model_from_data(
-    tree, counts, detection, rate_scales, groups, ascertainment, fixed_events=()
+    tree,
+    counts,
+    detection,
+    rate_scales,
+    groups,
+    ascertainment,
+    fixed_events=(),
+    copy_number_cap=0,
+    copy_number_cap_mode="clip",
 ):
     return CountLikelihood(
         tree,
@@ -809,6 +916,8 @@ def _model_from_data(
         branch_groups=groups,
         ascertainment=ascertainment,
         fixed_events=fixed_events,
+        copy_number_cap=copy_number_cap,
+        copy_number_cap_mode=copy_number_cap_mode,
     )
 
 
@@ -821,11 +930,21 @@ def _bootstrap_scan_statistic(
     ascertainment,
     options,
     fixed_events=(),
+    copy_number_cap=0,
+    copy_number_cap_mode="clip",
     *,
     saved=None,
 ):
     simulated = _model_from_data(
-        tree, counts, detection, rate_scales, groups, ascertainment, fixed_events
+        tree,
+        counts,
+        detection,
+        rate_scales,
+        groups,
+        ascertainment,
+        fixed_events,
+        copy_number_cap,
+        copy_number_cap_mode,
     )
     if saved is None:
         result = scan_counts(simulated, **options)
@@ -1025,7 +1144,9 @@ def calibrate_scan(
             model.branch_groups,
             model.ascertainment,
             options,
-            *([model.fixed_events] if model.fixed_events else []),
+            model.fixed_events,
+            model.copy_number_cap,
+            model.copy_number_cap_mode,
         )
 
     statistics = [None] * draws if checkpoint is None else checkpoint.statistics

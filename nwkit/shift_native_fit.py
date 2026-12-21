@@ -7,13 +7,18 @@ The returned maximum is numerical, not a certified continuous global optimum.
 
 import math
 from dataclasses import dataclass, replace
+from functools import cached_property
 
 import numpy as np
 from scipy.optimize import minimize
 
 from nwkit.optimization import deterministic_multistart, global_bounded_scalar_minimize
 from nwkit.shift_native_identifiability import covariance_identifiability
-from nwkit.shift_native_model import evaluate_trait, restore_trait_fit
+from nwkit.shift_native_model import (
+    TraitObservations,
+    evaluate_trait,
+    restore_trait_fit,
+)
 
 
 @dataclass(frozen=True)
@@ -95,7 +100,8 @@ class _TraitProblem:
         self.fixed_process = fixed_process
         self.fixed_noise = fixed_noise
         self.known_error = bool(np.any(data.variances[:, trait] > 0))
-        self.num_observations = int(np.sum(np.isfinite(data.values[:, trait])))
+        self.observations = TraitObservations.prepare(data, trait)
+        self.num_observations = len(self.observations.values)
         self.evaluations = 0
         self.failed_evaluations = 0
 
@@ -110,16 +116,20 @@ class _TraitProblem:
             noise,
             root_model=self.options.root_model,
             _node_groups=self.node_groups,
+            _observations=self.observations,
         )
 
-    def analytic_scale(self, alpha):
-        unit = self.evaluate(alpha, 1.0, 0.0)
-        threshold = (
+    @cached_property
+    def quadratic_floor(self):
+        return (
             100
             * np.finfo(float).eps ** 2
             * max(1.0, float(np.nansum(self.data.values[:, self.trait] ** 2)))
         )
-        if unit.quadratic <= threshold:
+
+    def analytic_scale(self, alpha):
+        unit = self.evaluate(alpha, 1.0, 0.0)
+        if unit.quadratic <= self.quadratic_floor:
             raise ValueError(
                 "Zero residual variance: the ordinary Gaussian maximum is undefined."
             )
@@ -271,9 +281,9 @@ def _profile_alpha(problem, fixed_alpha):
 def _require_observed_mean_rank(problem, alpha):
     if alpha is None:
         return
-    design = problem.layout.design(problem.data.tree, alpha)[
-        np.isfinite(problem.data.values[:, problem.trait])
-    ]
+    design = problem.layout.design(
+        problem.data.tree, alpha, node_groups=problem.node_groups
+    )[problem.observations.mask]
     norms = np.linalg.norm(design, axis=0)
     if np.any(norms == 0) or np.linalg.matrix_rank(design / norms) < design.shape[1]:
         raise ValueError("The observed mean design is rank deficient.")

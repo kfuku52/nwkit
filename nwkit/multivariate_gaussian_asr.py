@@ -7,7 +7,8 @@ from functools import cached_property
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve, solve_triangular
 
-from nwkit.clade_index import LcaIndex
+from nwkit._kernels import path_lengths as _path_lengths
+from nwkit.clade_index import LcaIndex, _pair_buffers
 from nwkit.compiled_tree import CompiledTree
 from nwkit.evolution import _finite_rate_bound
 from nwkit.multivariate_asr import MultivariateGaussianMarginal
@@ -405,23 +406,15 @@ def _prepare_indexed_path_lengths(lca, jumps):
     depths = np.asarray(lca.depth, dtype=np.intp)
     ancestors = np.asarray(lca.ancestors, dtype=np.intp)
 
+    lengths = np.asarray(jumps, dtype=float)
+
     def path_lengths(nodes, ancestor):
-        steps = depths[nodes] - depths[ancestor]
-        result = np.zeros(steps.shape, dtype=float)
-        correction = np.zeros_like(result)
-        current = np.broadcast_to(nodes, steps.shape)
-        for level, lengths in enumerate(jumps):
-            lift = steps & (1 << level)
-            length = np.where(lift, lengths[current], 0.0)
-            # Sum the selected jumps directly. Taking a difference of node
-            # depths can erase a short branch near the end of a long path.
-            total = result + length
-            correction += np.where(
-                result >= length, (result - total) + length, (length - total) + result
-            )
-            result = total
-            current = np.where(lift, ancestors[level, current], current)
-        return result + correction
+        # Sum only selected jumps. Subtracting absolute depths loses short edges.
+        current, origins, output = _pair_buffers(nodes, ancestor, float)
+        _path_lengths(
+            depths, ancestors, lengths, current, origins, output.reshape(current.shape)
+        )
+        return output
 
     return path_lengths
 

@@ -570,3 +570,61 @@ def test_reconciliation_orientation_and_coverage_are_validated(tmp_path):
     reconciliation.to_csv(path, sep="\t", index=False)
     with pytest.raises(ValueError, match="must match observed/full counts"):
         _read_reconciliation(str(path), CladeIndex(tree))
+
+
+@pytest.mark.parametrize("sparse_coefficients", [False, True])
+def test_tip_loadings_follow_reversed_children_and_unequal_variances(
+    sparse_coefficients,
+):
+    tree = Tree("(D:4,(C:3,(B:2,A:1):5):2);", parser=1)
+    values = {"A": 1.0, "C": -3.0, "D": 8.0, "B": 9.0}
+    contrasts, rows, names = calculate_contrasts(
+        tree, values, return_coefficients=True, sparse_coefficients=sparse_coefficients
+    )
+    assert names == ["D", "C", "B", "A"]
+    ab = tree.common_ancestor(["A", "B"])
+    abc = ab.up
+    expected = {
+        ab: [0, 0, -1, 1],
+        abc: [0, -1, 1 / 3, 2 / 3],
+        tree: [-1, 17 / 26, 3 / 26, 6 / 26],
+    }
+    for node, reference in expected.items():
+        row = rows[node].toarray()[0] if sparse_coefficients else rows[node]
+        np.testing.assert_allclose(row, reference, rtol=1e-15)
+        assert row @ [values[name] for name in names] == pytest.approx(
+            contrasts[node]["raw_contrast"]
+        )
+
+
+def test_reconciled_factor_rows_skip_duplication_and_keep_output_order(monkeypatch):
+    gene = Tree("((C1:1,(B1:2,A1:1):1):1,((A2:1,B2:1):1,C2:1):1);", parser=1)
+    species = Tree("((A:1,B:1):1,C:2);", parser=1)
+    names = list(gene.leaf_names())
+    records = build_reconciliation_table(
+        gene, species, {name: name[0] for name in names}
+    )
+    monkeypatch.setattr("nwkit.contrast.MAX_FULL_SAMPLING_COVARIANCE_CONTRASTS", 2)
+    table, sidecar = build_contrast_table(
+        gene,
+        {"y": dict(zip(names, range(6), strict=True))},
+        reconciliation_by_id={
+            r["gene_clade_id"]: r for r in records.to_dict("records")
+        },
+        event_type="speciation",
+        sampling_covariance_by_trait={"y": np.ones(6)},
+        replicate_model_by_trait={"y": "known-se"},
+        return_sampling_covariance=True,
+    )
+    assert table["species_event_id"].value_counts().tolist() == [2, 2]
+    assert list(sidecar["contrast_id_1"].unique()) == table["branch_clade_id"].tolist()
+    matrix = sidecar.pivot(
+        index="contrast_id_1", columns="contrast_id_2", values="sampling_covariance"
+    ).fillna(0)
+    matrix = matrix.loc[
+        table["branch_clade_id"], ["latent:" + name for name in names]
+    ].to_numpy()
+    np.testing.assert_allclose(matrix @ np.arange(6), table["raw_contrast"])
+    np.testing.assert_allclose(
+        np.sum(matrix**2, axis=1), table["sampling_variance"].astype(float)
+    )

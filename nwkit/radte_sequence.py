@@ -2,7 +2,7 @@
 
 The rooted pruning representation automatically treats the two root edges as
 one identifiable unrooted length. No independent root-split observation enters
-the sequence likelihood. Site patterns and equal-probability gamma categories
+the sequence likelihood. Site patterns and weighted site-rate categories
 are integrated exactly (conditional on the chosen substitution parameters).
 """
 
@@ -13,11 +13,18 @@ from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
-from scipy.special import logsumexp
-from scipy.stats import gamma
 
-from nwkit.fasta import iter_fasta
-from nwkit.radte_codon import CODON_MODELS, CODONS, codon_matrix, encode_codons
+from nwkit import radte_pruning
+from nwkit._sequence import transition_tables
+from nwkit.fasta import iter_fasta, open_fasta_text
+from nwkit.radte_codon import (
+    CODON_MODELS,
+    CODONS,
+    codon_matrix,
+    encode_codons,
+    state_counts,
+)
+from nwkit.site_rates import effective_mixture, fixed_mixture
 
 DNA_STATES = "ACGT"
 DNA_CODES = dict(zip(DNA_STATES, DNA_STATES, strict=True))
@@ -49,7 +56,7 @@ AA_CODES = {
 
 
 def read_alignment_sequences(path, names):
-    with open(path, encoding="utf-8") as handle:
+    with open_fasta_text(path) as handle:
         seqs = {}
         for record in iter_fasta(handle):
             if record.name in seqs:
@@ -99,6 +106,9 @@ def gamma_rates(shape, categories):
         raise ValueError("Gamma shape and category count must be positive.")
     if categories == 1:
         return np.ones(1)
+    # Other sequence models and single-rate fits do not need scipy.stats.
+    from scipy.stats import gamma
+
     cutpoints = gamma.ppf(
         np.arange(categories + 1) / categories, a=shape, scale=1 / shape
     )
@@ -113,12 +123,11 @@ def substitution_matrix(
     model, patterns, weights, states, kappa=2.0, exchangeabilities=None
 ):
     count = len(states)
-    frequencies = np.full(count, 0.5)
-    for i in range(count):
-        frequencies[i] += np.sum(weights * np.sum(patterns == (1 << i), axis=0))
-    frequencies /= frequencies.sum()
     if model in {"jc69", "poisson"}:
-        frequencies[:] = 1 / count
+        frequencies = np.full(count, 1 / count)
+    elif model != "lg":
+        frequencies = state_counts(patterns, weights, count) + 0.5
+        frequencies /= frequencies.sum()
     exchange = np.ones((count, count))
     if model == "hky":
         if not np.isfinite(kappa) or kappa <= 0:
@@ -207,11 +216,17 @@ class SequenceLikelihood:
         kappa=2.0,
         gamma_shape=1.0,
         gamma_categories=4,
+        rate_mixture="gamma",
+        sequence_threads=1,
+        free_rates=None,
+        free_weights=None,
+        invariant_fraction=None,
         matrix=None,
         exchangeabilities=None,
         omega=0.5,
         codon_frequencies=None,
         genetic_code=1,
+        codon_profile=None,
     ):
         self.chronology = chronology
         self.fit_settings: dict[str, bool] = {}
@@ -226,7 +241,11 @@ class SequenceLikelihood:
         self.codon_frequencies = codon_frequencies or (
             "f3x4" if model == "gy94" else "model"
         )
-        if model in CODON_MODELS and genetic_code != 1:
+        self.codon_profile = codon_profile
+        if codon_profile is not None:
+            if model != "gy94" or matrix is None or genetic_code != codon_profile.code:
+                raise ValueError("A codon profile requires matching encoded GY94 data.")
+        elif model in CODON_MODELS and genetic_code != 1:
             raise ValueError("Codon models currently require standard genetic code 1.")
         self.names = [str(n.name) for n in chronology.gene.leaves()]
         alphabet = "protein" if model in {"poisson", "lg", "lg-f"} else "dna"
@@ -236,13 +255,31 @@ class SequenceLikelihood:
             matrix, self.states = read_alignment(alignment, self.names, alphabet)
         else:
             self.states = (
-                CODONS
+                (codon_profile.codons if codon_profile is not None else CODONS)
                 if alphabet == "codon"
                 else (AA_STATES if alphabet == "protein" else DNA_STATES)
             )
         self.raw_matrix = matrix
         self.patterns, self.counts = _site_patterns(matrix, self.states)
-        self.rates = gamma_rates(gamma_shape, gamma_categories)
+        if rate_mixture not in {"gamma", "free"}:
+            raise ValueError("Choose gamma or free site rates.")
+        if rate_mixture == "free" and gamma_categories < 2:
+            raise ValueError("FreeRate requires at least two categories.")
+        if (free_rates is None) != (free_weights is None):
+            raise ValueError("Supply both FreeRate rates and weights.")
+        self.rate_mixture = rate_mixture
+        self.invariant_fraction = invariant_fraction
+        self._gamma_settings = None
+        self._matrix_settings = None
+        if free_rates is not None:
+            if rate_mixture != "free":
+                raise ValueError("FreeRate vectors require a FreeRate model.")
+            self.variable_rates, self.variable_weights = fixed_mixture(
+                free_rates, free_weights, gamma_categories
+            )
+        elif rate_mixture == "free":
+            self.variable_rates = gamma_rates(1.0, gamma_categories)
+            self.variable_weights = np.full(gamma_categories, 1.0 / gamma_categories)
         self.kappa, self.gamma_shape, self.gamma_categories = (
             kappa,
             gamma_shape,
@@ -256,21 +293,61 @@ class SequenceLikelihood:
         self.update_parameters()
         self.edges = chronology.edges
         self.edge_id = {n: i for i, n in enumerate(self.edges)}
-        self.tip_data = {}
-        for i, node in enumerate(chronology.gene.leaves()):
-            self.tip_data[node] = (
-                (
-                    self.patterns[i, :, None]
-                    >> np.arange(len(self.states), dtype=self.patterns.dtype)
-                )
-                & 1
-            ).astype(float)
         self.postorder = list(chronology.gene.traverse(strategy="postorder"))
         self.preorder = list(chronology.gene.traverse())
+        self.sequence_threads = sequence_threads
+
+    @property
+    def sequence_threads(self):
+        return self._sequence_threads
+
+    @sequence_threads.setter
+    def sequence_threads(self, value):
+        if value != "auto" and (type(value) is not int or value < 1):
+            raise ValueError("--sequence-threads must be a positive integer or auto.")
+        self._sequence_threads = value
+        self.__dict__.pop("workers", None)
+        self.__dict__.pop("blocks", None)
+
+    @cached_property
+    def workers(self):
+        return radte_pruning.Workers(self)
+
+    @cached_property
+    def blocks(self):
+        return radte_pruning.pattern_blocks(self)
+
+    def __getstate__(self):
+        # A bootstrap process builds its own immutable C++ topology.
+        state = self.__dict__.copy()
+        state.pop("blocks", None)
+        state.pop("workers", None)
+        return state
 
     def update_parameters(self):
-        self.rates = gamma_rates(self.gamma_shape, self.gamma_categories)
-        if self.model in CODON_MODELS:
+        settings = (self.gamma_shape, self.gamma_categories)
+        if self.rate_mixture == "gamma" and self._gamma_settings != settings:
+            self.variable_rates = gamma_rates(*settings)
+            self.variable_weights = np.full(
+                self.gamma_categories, 1.0 / self.gamma_categories
+            )
+            self._gamma_settings = settings
+        self.rates, self.weights = effective_mixture(
+            self.variable_rates, self.variable_weights, self.invariant_fraction
+        )
+        matrix_settings = (
+            self.model,
+            self.kappa,
+            self.omega,
+            self.codon_frequencies,
+            tuple(self.exchangeabilities),
+        )
+        if self._matrix_settings == matrix_settings:
+            return
+        if self.codon_profile is not None:
+            self.q = self.codon_profile.generator(self.kappa, self.omega)
+            self.pi = self.codon_profile.pi
+        elif self.model in CODON_MODELS:
             self.q, self.pi = codon_matrix(
                 self.model,
                 self.patterns,
@@ -289,6 +366,9 @@ class SequenceLikelihood:
                 self.exchangeabilities,
             )
         rootpi = np.sqrt(self.pi)
+        # Empirical profiles can have unobserved codons. Their rows and
+        # columns are isolated, with no probability mass at the root.
+        rootpi[rootpi == 0] = 1.0
         symmetric = rootpi[:, None] * self.q / rootpi[None, :]
         self.eigenvalues, eigenvectors = np.linalg.eigh(symmetric)
         self.eigenvalues = np.minimum(self.eigenvalues, 0.0)
@@ -297,79 +377,44 @@ class SequenceLikelihood:
         # mass on long branches, including valid optimizer trial parameters.
         self.eigenvalues[-1] = 0.0
         self.left = eigenvectors / rootpi[:, None]
-        self.right = eigenvectors.T * rootpi[None, :]
+        self.right = np.ascontiguousarray(eigenvectors.T * rootpi[None, :])
+        self._matrix_settings = matrix_settings
 
     def transition(self, length, rate):
-        powers = np.exp(self.eigenvalues * length * rate)
-        # expm1 preserves off-diagonal probabilities on very short branches.
-        p = (
-            np.eye(len(self.pi))
-            + (self.left * np.expm1(self.eigenvalues * length * rate)) @ self.right
+        lengths = np.array([length])
+        return (
+            self._transition_tables(lengths, rate, False)[0].T,
+            self._transition_tables(lengths, rate, True)[0].T,
         )
-        dp = (self.left * (powers * self.eigenvalues * rate)) @ self.right
-        return np.maximum(p, 0), dp
 
-    def _category(self, lengths, rate):
-        partials, messages, transition, derivatives, scales = {}, {}, {}, {}, {}
-        for node in self.postorder:
-            if node.is_leaf:
-                partials[node] = self.tip_data[node]
-                scales[node] = np.zeros(len(self.counts))
-            else:
-                value = np.ones_like(next(iter(self.tip_data.values())))
-                scale = np.zeros(len(self.counts))
-                for child in node.children:
-                    p, dp = self.transition(lengths[self.edge_id[child]], rate)
-                    transition[child], derivatives[child] = p, dp
-                    messages[child] = partials[child] @ p.T
-                    value *= messages[child]
-                    scale += scales.pop(child)
-                norm = value.max(axis=1)
-                if np.any(norm <= 0):
-                    raise ValueError(
-                        "Sequence likelihood underflow: incompatible zero-length branches."
-                    )
-                value /= norm[:, None]
-                partials[node] = value
-                scales[node] = scale + np.log(norm)
-        root = self.chronology.gene
-        log_likelihood = np.log(partials[root] @ self.pi) + scales[root]
-        outside = {root: np.broadcast_to(self.pi, partials[root].shape)}
-        gradient = np.zeros((len(self.edges), len(self.counts)))
-        for node in self.preorder:
-            if node.is_leaf:
-                continue
-            parent_outside = outside.pop(node)
-            first, second = node.children
-            for child, sibling in [(first, second), (second, first)]:
-                context = parent_outside * messages[sibling]
-                denominator = np.sum(context * messages[child], axis=1)
-                numerator = np.sum(
-                    context * (partials[child] @ derivatives[child].T), axis=1
-                )
-                gradient[self.edge_id[child]] = numerator / denominator
-                # The outside message is only read when visiting a parent.
-                if not child.is_leaf:
-                    value = context @ transition[child]
-                    value /= value.max(axis=1)[:, None]
-                    outside[child] = value
-        return log_likelihood, gradient
+    def _transition_tables(self, lengths, rate, derivative, team=None):
+        # Preserve small probabilities on short edges with expm1. On long
+        # edges exp still resolves derivatives after expm1 has rounded to -1.
+        exponent = self.eigenvalues * lengths[:, None] * rate
+        if derivative:
+            factors = np.exp(exponent) * self.eigenvalues * rate
+        else:
+            factors = np.expm1(exponent)
+        return transition_tables(self.left, self.right, factors, derivative, team)
+
+    def _evaluate(self, lengths, derivatives):
+        return radte_pruning.evaluate(self, lengths, derivatives)
+
+    def site_parameters(self):
+        return dict(
+            rate_mixture=self.rate_mixture,
+            sequence_threads=self.sequence_threads,
+            invariant_fraction=self.invariant_fraction,
+            free_rates=self.variable_rates if self.rate_mixture == "free" else None,
+            free_weights=self.variable_weights if self.rate_mixture == "free" else None,
+        )
+
+    def negative_log_likelihood(self, lengths):
+        """Evaluate nuisance-parameter trials without branch derivatives."""
+        return self._evaluate(lengths, False)[0]
 
     def value_gradient(self, lengths):
-        if not np.isfinite(lengths).all() or np.any(lengths <= 0):
-            raise ValueError(
-                "Sequence likelihood requires finite positive branch lengths."
-            )
-        category_values, gradients = zip(
-            *(self._category(lengths, r) for r in self.rates), strict=True
-        )
-        category_values = np.array(category_values)
-        total = logsumexp(category_values, axis=0)
-        posterior = np.exp(category_values - total)
-        gradient = np.einsum(
-            "kp,kep,p->e", posterior, np.asarray(gradients), self.counts
-        )
-        return -float((total - np.log(len(self.rates))) @ self.counts), -gradient
+        return self._evaluate(lengths, True)[:2]
 
     def bootstrap(self, rng):
         count, fit = self.bootstrap_sampler()
@@ -386,10 +431,12 @@ class SequenceLikelihood:
             omega=self.omega,
             codon_frequencies=self.codon_frequencies,
             genetic_code=self.genetic_code,
+            codon_profile=self.codon_profile,
             kappa=self.kappa,
             gamma_shape=self.gamma_shape,
             gamma_categories=self.gamma_categories,
             matrix=self.raw_matrix[:, columns],
+            **self.site_parameters(),
             exchangeabilities=self.exchangeabilities,
         )
         result.fit_settings = getattr(self, "fit_settings", {})

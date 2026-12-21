@@ -612,3 +612,67 @@ def test_crossing_sweep_matches_exhaustive_branch_pairs():
     )
     assert _count_branch_crossings(lines) == (exhaustive, True)
     assert _count_branch_crossings(lines, segment_limit=53) == (0, False)
+
+
+def test_collision_iterations_remeasure_only_moved_annotations(monkeypatch):
+    from nwkit import draw_quality
+
+    fig, ax = plt.subplots()
+    a, b = [
+        ax.annotate("same", (0.5, 0.5), xytext=(0, 0), textcoords="offset points")
+        for _ in range(2)
+    ]
+    artists = [
+        draw_quality.DrawingArtist(a, "node_label"),
+        draw_quality.DrawingArtist(b, "node_label", movable=True),
+    ]
+    original = draw_quality.measure_figure_renderer
+    renders = []
+
+    def measure(figure):
+        renders.append(figure)
+        return original(figure)
+
+    monkeypatch.setattr(draw_quality, "measure_figure_renderer", measure)
+    try:
+        report = draw_quality.evaluate_drawing(fig, artists, [])
+        assert report["initial_collision_count"] == 1
+        assert report["final_collision_count"] == 0
+        assert renders == [fig]
+        check = draw_quality.evaluate_drawing(fig, artists, [], policy="ignore")
+        assert check["annotation_occupied_fraction"] == pytest.approx(
+            report["annotation_occupied_fraction"]
+        )
+        assert check["final_collision_count"] == 0
+    finally:
+        plt.close(fig)
+
+
+def test_fitting_reuses_initialized_renderer_after_axes_resize(monkeypatch):
+    from nwkit import draw_helpers
+
+    figure, axes = plt.subplots(figsize=(3, 2))
+    text = axes.annotate(
+        "wide annotation", xy=(1, 0.5), xytext=(1.0, 0), textcoords="offset points"
+    )
+    calls = []
+    measure = draw_helpers.measure_figure_renderer
+
+    def record(fig):
+        calls.append(fig)
+        return measure(fig)
+
+    monkeypatch.setattr(draw_helpers, "measure_figure_renderer", record)
+    try:
+        width = axes.get_position().width
+        report = draw_helpers._fit_artists_within_figure(figure, axes, [text])
+        assert axes.get_position().width < width
+        if hasattr(figure, "get_layout_engine") and figure.get_layout_engine() is None:
+            assert calls == [figure]
+        renderer = measure(figure)
+        right = text.get_window_extent(renderer).x1
+        assert report["overflow_right_points"] == pytest.approx(
+            max(0, (right - figure.bbox.x1) * 72 / figure.dpi + 2)
+        )
+    finally:
+        plt.close(figure)

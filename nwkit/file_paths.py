@@ -1,9 +1,18 @@
 """Filesystem identity checks shared by all input and output commands."""
 
+import hashlib
 import os
 import unicodedata
 from collections import defaultdict
 from typing import Any
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _filesystem_is_case_insensitive(path):

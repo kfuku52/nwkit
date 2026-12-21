@@ -321,8 +321,7 @@ def mcmctree_posterior_from_table(dataframe, tree, burnin=0, thin=1):
     )
 
 
-def _hpd_interval(values, level, *, presorted=False):
-    ordered = values if presorted else np.sort(np.asarray(values, dtype=float))
+def _hpd_interval(ordered, level):
     count = len(ordered)
     alpha = 1.0 - float(level)
     initial_low = int(count * alpha / 2.0 + 1e-12)
@@ -333,25 +332,6 @@ def _hpd_interval(values, level, *, presorted=False):
     widths = ordered[index_width:] - ordered[: count - index_width]
     start = int(np.argmin(widths))
     return float(ordered[start]), float(ordered[start + index_width])
-
-
-def _equal_tail_indices(count, level):
-    tail = (1.0 - float(level)) / 2.0
-    return (
-        min(count - 1, int(count * tail + 1e-12)),
-        min(count - 1, int(count * (1.0 - tail) + 1e-12)),
-    )
-
-
-def _credible_interval(values, level, kind, *, presorted=False):
-    kind = str(kind).strip().lower()
-    if kind == "hpd":
-        return _hpd_interval(values, level, presorted=presorted)
-    if kind == "equal-tail":
-        ordered = values if presorted else np.sort(np.asarray(values, dtype=float))
-        low_index, high_index = _equal_tail_indices(len(ordered), level)
-        return float(ordered[low_index]), float(ordered[high_index])
-    raise ValueError("'--posterior-ci' must be hpd or equal-tail.")
 
 
 def summarize_mcmctree_posterior(tree, posterior, point="mean", ci="hpd", level=0.95):
@@ -538,7 +518,7 @@ def _age_order_statistics(values, level, kind):
     middle_high = count // 2
     if kind == "hpd":
         ordered = np.sort(values)
-        low, high = _hpd_interval(ordered, level, presorted=True)
+        low, high = _hpd_interval(ordered, level)
     else:
         tail = (1.0 - level) / 2.0
         low_index = min(count - 1, int(count * tail + 1e-12))

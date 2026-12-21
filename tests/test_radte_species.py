@@ -113,6 +113,40 @@ def test_invalid_external_intervals_are_rejected(tmp_path, row):
         attach_species_intervals(small_chronology(), path)
 
 
+def test_external_intervals_match_unique_positions_before_publication(tmp_path):
+    c = small_chronology()
+    table = c.species_table
+    table.index = np.arange(len(table)) + 10
+    root = table.iloc[0]
+    leaf = table.loc[table.age == 0].iloc[0]
+    path = tmp_path / "intervals.tsv"
+    header = "species_event_id\tnode\tlower\tupper\tlevel\tkind\tsource\n"
+    interval = "8\t12\t0.95\thpd\tmcmctree\n"
+    record = f"{root.species_event_id}\t{root.node}\t{interval}"
+    path.write_text(header + f"\t{leaf.node}\t0\t0\t0.9\tpercentile\tx\n" + record)
+    attach_species_intervals(c, path)
+    assert table.loc[root.name, "input_interval_lower"] == 8
+    assert table.loc[leaf.name, "input_interval_level"] == 0.9
+    assert table.input_interval_lower.isna().sum() == len(table) - 2
+    before = table.copy()
+    for row, error in [
+        (f"\t{root.node}\t{interval}", "Duplicate"),
+        (f"{leaf.species_event_id}\twrong\t{interval}", "disagree"),
+        (f"\t{leaf.node}\t{interval}", "zero-age"),
+    ]:
+        path.write_text(header + record + row)
+        with pytest.raises(ValueError, match=error):
+            attach_species_intervals(c, path)
+        pd.testing.assert_frame_equal(table, before)
+    table.loc[leaf.name, "node"] = root.node
+    path.write_text(header + f"\t{root.node}\t{interval}")
+    with pytest.raises(ValueError, match="ambiguous"):
+        attach_species_intervals(c, path)
+    path.write_text(header + record)
+    attach_species_intervals(c, path)
+    assert table.input_interval_lower.notna().sum() == 1
+
+
 def test_species_plot_has_input_bounds_and_estimated_intervals(trio):
     data = load_dating_plot_data(str(trio / "bounded"), str(trio / "species.nwk"))
     fig = build_result_figure(data)
@@ -302,7 +336,7 @@ def test_comparison_render_failure_preserves_all_outputs_and_closes_figures(
         plt.figure()
         raise ValueError("injected renderer failure")
 
-    monkeypatch.setattr(comparison, "_components_figure", failed)
+    monkeypatch.setattr("nwkit.radte_compare_plot.components_figure", failed)
     with pytest.raises(ValueError, match="injected renderer"):
         main(compare_args(trio, prefix))
     assert set(plt.get_fignums()) == existing

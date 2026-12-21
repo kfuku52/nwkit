@@ -343,3 +343,16 @@ def test_parallel_diagnostics_match_serial_and_reject_invalid_draws(
     with pytest.raises(subprocess.CalledProcessError):
         diagnose_chains(paths, parallel, jobs=4)
     assert serial.read_bytes() == parallel.read_bytes()
+
+
+@pytest.mark.parametrize("invalid_hashes", [None, [], ""])
+def test_corrupt_segment_receipt_can_be_retried(tmp_path, invalid_hashes):
+    from nwkit.mcmctree_runner import _cached_segment
+
+    identity = {"draws": 8}
+    (tmp_path / "completed.json").write_text(
+        json.dumps(
+            {"attempt": "attempt-one", "identity": identity, "sha256": invalid_hashes}
+        )
+    )
+    assert _cached_segment(tmp_path, identity, {"mcmc.txt"}) is None

@@ -1,3 +1,5 @@
+from io import StringIO
+
 import pytest
 from ete4 import Tree
 
@@ -201,8 +203,35 @@ class TestLabel2Sciname:
         result = label2sciname(["Homo_sapiens_GENE1", None, "Mus_musculus_GENE2"])
         assert result == ["Homo_sapiens", None, "Mus_musculus"]
 
+    def test_species_map_is_read_once_at_the_first_non_null_label(self, monkeypatch):
+        table = "leaf_name\tspecies_label\nA\tOne_species\nB\tOther_species\n"
+        stream = StringIO(table)
+        monkeypatch.setattr("sys.stdin", stream)
+        assert label2sciname([None], species_map_tsv="-") == [None]
+        assert stream.tell() == 0
+        assert label2sciname(["A", None, "B"], species_map_tsv="-") == [
+            "One_species",
+            None,
+            "Other_species",
+        ]
+
 
 class TestExtractSpeciesLabel:
+    @pytest.mark.parametrize(
+        ("label", "regex", "expected"),
+        [
+            ("_Homo_\u2003_sapiens___ ", r"(.*)", "Homo_sapiens"),
+            ("Homo sapiens", r"()Homo sapiens", "Homo_sapiens"),
+            ("Homo|sapiens", r"(Homo)\|(sapiens)", "Homo_sapiens"),
+            (" __\t", r"(.*)", None),
+        ],
+    )
+    def test_capture_and_whitespace_normalization(self, label, regex, expected):
+        assert extract_species_label(label, species_regex=regex) == expected
+        assert extract_taxonomy_query(label, species_regex=regex) == (
+            expected.replace("_", " ") if expected else None
+        )
+
     def test_default_regex_parses_with_suffix(self):
         assert extract_species_label("Homo_sapiens_GENE1") == "Homo_sapiens"
 
@@ -287,6 +316,13 @@ class TestReadItemPerLineFile:
 
 
 class TestAnnotateScientificNames:
+    def test_one_species_map_stream_for_all_leaves(self, monkeypatch):
+        table = "leaf_name\tspecies_label\nA\tOne_species\nB\tOther_species\n"
+        monkeypatch.setattr("sys.stdin", StringIO(table))
+        tree = annotate_scientific_names(Tree("(A,B);", parser=1), species_map_tsv="-")
+        assert tree["A"].props["sci_name"] == "One_species"
+        assert tree["B"].props["taxonomy_query"] == "Other species"
+
     def test_annotate(self, species_tree):
         tree = annotate_scientific_names(species_tree)
         sci_names = [leaf.props.get("sci_name") for leaf in tree.leaves()]

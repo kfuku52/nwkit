@@ -6,6 +6,7 @@ from functools import partial
 
 import numpy as np
 
+from nwkit._kernels import propagate_affine
 from nwkit.bootstrap_workers import bootstrap_map
 from nwkit.shift_native_model import (
     ShiftData,
@@ -22,19 +23,17 @@ def simulate_native_data(data, result, rng):
         return simulate_joint_data(data, result, rng)
     values = np.empty_like(data.values)
     tree = data.tree
+    parents = np.asarray(tree.compiled.parents, dtype=np.intp)
     for trait, fit in enumerate(result["fits"]):
         slopes, innovations, root_variance = covariance_geometry(
             tree, fit.alpha_height, fit.process_variance, fit.root_model
         )
-        state = np.zeros(len(tree.branch_ids))
-        state[0] = rng.normal() * math.sqrt(root_variance)
-        noise = rng.normal(size=len(state))
-        parents = np.asarray(tree.compiled.parents)
-        for indices in tree.levels:
-            state[indices] = (
-                slopes[indices] * state[parents[indices]]
-                + np.sqrt(innovations[indices]) * noise[indices]
-            )
+        # Preserve the separate root draw and the unused noise draw at index 0.
+        root = rng.normal() * math.sqrt(root_variance)
+        state = rng.normal(size=len(tree.branch_ids))
+        state[0] = root
+        state[1:] *= np.sqrt(innovations[1:])
+        propagate_affine(parents, slopes, state, start=1)
         observed = (
             fit.predicted
             + state[list(tree.compiled.leaf_indices)]

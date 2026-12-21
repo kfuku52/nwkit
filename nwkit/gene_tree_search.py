@@ -9,10 +9,14 @@ from pathlib import Path
 import pandas as pd
 
 from nwkit import __version__
+from nwkit.file_paths import sha256_file
 from nwkit.gene_tree_search_generax import (
-    evaluate_candidates,
+    _evaluate_records,
     read_alignment,
     tree_text,
+)
+from nwkit.gene_tree_search_generax import (
+    evaluate_candidates as evaluate_candidates,
 )
 from nwkit.gene_tree_search_model import (
     DLContext,
@@ -103,7 +107,7 @@ def _input_provenance(args):
             source = Path(path).resolve()
             records[name] = {
                 "path": str(source),
-                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                "sha256": sha256_file(source),
             }
     return records
 
@@ -241,8 +245,11 @@ def gene_tree_search_main(args):
     if any(not value for value in mapping.values()):
         raise ValueError("Every gene tip needs an explicit or parsed species label.")
     context = DLContext(species, mapping)
-    if args.evaluation == "generax":
+    records = (
         read_alignment(args.alignment, mapping, subst_model=args.subst_model)
+        if args.evaluation == "generax"
+        else None
+    )
     proposals, detection_coverage = discover_proposals(
         gene,
         context,
@@ -261,16 +268,16 @@ def gene_tree_search_main(args):
     evaluations = {}
     evaluation_metadata = {}
     best_id = "baseline"
-    if args.evaluation == "generax":
+    if records is not None:
         selected = _evaluation_subset(candidates, args.max_evaluations)
         sys.stderr.write(
             f"GeneRax EVAL: fitting {len(selected)} complete-tip topologies including baseline.\n"
         )
-        evaluations, evaluation_metadata = evaluate_candidates(
+        evaluations, evaluation_metadata = _evaluate_records(
             selected,
             species,
             mapping,
-            args.alignment,
+            records,
             args.workdir,
             command=args.generax_command,
             subst_model=args.subst_model,

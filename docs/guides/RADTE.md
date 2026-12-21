@@ -68,8 +68,9 @@ split, branch lengths, topology, and calibration domain; it does not measure
 sequence sampling uncertainty.
 
 Add `--alignment aligned.fasta` to use sequence information. The alignment
-must contain exactly the gene tips. DNA defaults to GTR and proteins to LG,
-with four gamma categories. Explicit choices include JC69, HKY, F81, Poisson,
+must contain exactly the gene tips. DNA defaults to `GTR+G4` and proteins to
+`LG+R4` with four fitted FreeRate classes. Use `-m LG+G4` to reproduce the
+previous protein default. Explicit choices include JC69, HKY, F81, Poisson,
 and LG-F. HKY kappa, GTR relative exchangeabilities, and gamma shape are fitted
 on the unclocked tree unless fixed with their corresponding options. Frequencies
 and other fitted substitution parameters are conditional in the dating step.
@@ -78,13 +79,159 @@ Use an explicit model when a protein alphabet can also be interpreted as DNA.
 ```sh
 nwkit radte --gene-tree family.nwk --species-tree species.nwk \
   --species-map-tsv species-map.tsv --reconcile lca --max-age 100 \
-  --alignment family.fasta --substitution-model hky \
+  --alignment family.fasta -m HKY+G4 \
   --uncertainty bootstrap --bootstrap-replicates 100 --out-prefix results/family
 ```
 
+### Native site-rate mixtures
+
+Append a site model to any native DNA, protein or codon model in
+`-m` or `--model`. The following arguments extend the alignment example above.
+
+| Model string | Site rates |
+|---|---|
+| `GTR+R4` | Four estimated rates and weights (FreeRate) |
+| `LG+R4` | Four estimated rates and weights with the LG matrix and frequencies |
+| `LG+I+R6` | Invariant sites and six variable classes |
+| `GY+F3X4+R4` | Four classes shared across codon sites |
+| `ECMK07+R4` | Four classes, retaining the native nucleotide-change unit |
+| `HKY+I+G4` | Invariant sites and four equal-probability gamma categories |
+| `JC69+I` | One variable rate and invariant sites |
+
+A bare model such as `-m GTR` uses one homogeneous rate. Use `-m GTR+G4`
+to request four gamma categories. `GY` and `JC` are aliases for native
+`GY94` and `JC69`. `GTR+F`, `HKY+F` and `F81+F` make their existing
+empirical frequency estimates explicit. Omitting the model enables automatic
+alphabet detection. An explicit gamma shape or category count keeps gamma
+rates even when the detected alphabet is protein.
+
+The legacy `--substitution-model`, `--gamma-categories`, `--codon-frequencies`
+and `--iqtree-model` options still work with their previous defaults and
+emit a deprecation warning. For example, replace `--substitution-model gy94`
+with `-m GY+F3X4+G4`, or `--substitution-model gtr --gamma-categories 1`
+with `-m GTR`. Do not mix these options with `-m`.
+
+`+R` and `+G` each default to four categories.
+Specify 2–1024 variable classes explicitly with `+Rk` or `+Gk`. Choose one
+distribution and omit `--gamma-categories` with a rate suffix. `--gamma-shape`
+fixes gamma shape only. Use `LG+F` for empirical protein frequencies, or append
+`+F`, `+FQ`, `+F1X4` or `+F3X4` to a codon model instead of
+`--codon-frequencies`. With `--sequence-engine iqtree`, `-m` passes the complete IQ-TREE model.
+
+For a fixed mixture supply both `--free-rate-rates 0.2,0.8,1.3,2` and
+`--free-rate-weights 0.2,0.3,0.4,0.1`. Rates must be nonnegative with at least
+one positive value and weights must be positive. With `+I` specify
+`--invariant-fraction 0.15` to fix the invariant probability in [0,1).
+The lists describe variable sites only. Weights sum to one after normalization.
+With invariant fraction *p*, variable weights are multiplied by 1−*p* and
+rates divided by 1−*p*, keeping the expected rate across **all** sites at one.
+A site draws its category once for the whole tree.
+
+The unclocked prefit estimates unfixed parameters. FreeRate uses two starting
+mixtures and jointly optimizes log rate and weight ratios relative to the last
+variable class, bounded at ±16. Fitted invariant probability uses a logit from
+−18 to log(99). These are local optima. Dating and conditional intervals hold
+the mixture fixed. Bootstrap fits re-estimate the same free parameters.
+The manifest and quadratic summary metadata include effective `category_rates`
+and `category_weights`, the invariant fraction, ordered variable-only
+`free_rates` and `free_weights` for replay, and prefit boundary diagnostics.
+Inspect `indistinguishable_categories` before interpreting individual classes.
+Tied rates and a zero variable rate alongside invariant sites can leave
+individual weights unidentified.
+
+Native pruning groups sites with identical observations below each node.
+The C++17 kernel releases the Python GIL and calls SciPy BLAS for dense protein
+and codon projections. NWKIT builds this kernel with the package. There is no
+separate aioi installation. See [aioi attribution](../../LICENSE.aioi).
+
+### Starting a native GTR or LG fit from previous estimates
+
+Keep `-m` as the model to fit. Pass IQ-TREE's fitted parameter string from
+the AliSim example in its `.iqtree` report separately, for example
+
+```sh
+nwkit radte --gene-tree family.nwk --species-tree species.nwk \
+  --species-map-tsv species-map.tsv --reconcile lca --max-age 100 \
+  --alignment family.fasta -m GTR+R4 \
+  --initial-model 'GTR{1,2,1,1,3}+F+R4{0.2,0.1,0.3,0.6,0.3,1,0.2,2.5}' \
+  --out-prefix results/family
+```
+
+For proteins, use the same command with a protein alignment and the model
+arguments `-m LG+R4 --initial-model 'LG+R4{0.2,0.1,0.3,0.6,0.3,1,0.2,2.5}'`.
+LG retains its published exchangeabilities and amino acid frequencies.
+
+For discrete gamma rates, the number in braces is the initial shape α.
+For example, `-m GTR+G4 --initial-model 'GTR{1,2,1,1,3}+F+G4{0.6}'` or
+`-m LG+G6 --initial-model 'LG+G6{0.8}'` starts a single fit that re-estimates
+α. The separate `--gamma-shape` option fixes α and cannot be combined with
+these starts.
+
+Use estimates from the same alignment. Each FreeRate pair is a weight
+followed by its rate. All values must be finite and positive. The base model,
+rate distribution (`+R` or `+G`) and category count must match. For GTR, supply AC, AG, AT, CG, CT and
+optionally GT (default 1). RADTE recomputes empirical nucleotide frequencies
+even if the string includes the optional `+F{...}`.
+
+The first start uses the supplied parameters within the existing optimizer
+bounds. FreeRate retains its independent second start and selects the best
+converged fit. Every fit re-estimates branch lengths, site-rate parameters
+and, for GTR, exchangeabilities. Local optima, run time and inferred dates can change. The run
+manifest records the supplied string under `options.initial_model`.
+Bootstrap refits follow the usual procedure. This option requires native
+alignment inference with GTR or LG and `+Rk` or `+Gk`, no `+I` and no fixed GTR
+exchangeabilities or FreeRate vectors. `LG+F` is a different model and
+cannot use an LG start.
+
+### Using multiple CPU cores
+
+Add `--sequence-threads auto` to a native alignment fit, or specify a limit
+such as `--sequence-threads 8`. The default is 1. For example, using the
+alignment inputs above,
+
+```sh
+nwkit radte --gene-tree family.nwk --species-tree species.nwk \
+  --species-map-tsv species-map.tsv --reconcile lca --max-age 100 \
+  --alignment family.fasta -m GTR+R4 \
+  --sequence-threads auto --out-prefix results/family
+```
+
+NWKIT first distributes the positive-rate categories. When additional cores
+are available, workers share the transition tables for each category and
+split the matrix calculations and independent subtrees. Workers take the
+next batch of subtrees as they finish, so a single-rate model can also use
+multiple cores. Threads and work buffers are reused across optimizer
+iterations. For DNA, RADTE can combine more sites in a block when their
+subtree patterns compress well. It uses a dedicated four-state transition
+calculation and reconstructs normalized partials from the child messages
+during differentiation. The block layout and gradient summation order are
+independent of the thread count. Changing the layout between software
+versions can produce small floating-point differences.
+
+- `auto` estimates work from tree size, distinct patterns, states and positive
+  categories. It uses up to eight available CPUs, and one thread inside each
+  bootstrap worker process. Small inputs often run fastest on one core.
+- An explicit count applies **per fit**, including bootstrap refits. For
+  example, `--bootstrap-workers 2 --sequence-threads 4` can use eight CPU
+  threads for the refits. Concurrent profile searches share the fit's
+  thread budget. Limit BLAS threads separately to avoid nested pools.
+- The requested count is an upper limit. The number of categories and tree
+  shape can leave some cores idle. Highly unbalanced trees expose fewer
+  independent subtrees. Extra concurrent categories require additional
+  transition matrices and workspace, especially for codon models. RADTE
+  estimates the space for each category's transition and derivative tables
+  assuming distinct branch lengths. When multiple pairs would exceed 1 GiB,
+  it limits concurrent categories and assigns remaining cores to subtrees.
+  One pair can exceed this target. When the tables fit in cache, RADTE can
+  compute site probabilities and gradients one block at a time. This avoids
+  repeating the forward traversal on long alignments. If the working set
+  still exceeds the cache budget, RADTE recomputes partials as needed.
+
+Use `--iqtree-threads` with the external IQ-TREE engine.
+
 ### Codon alignments
 
-Select `--substitution-model gy94`, `ecmk07`, or `ecmrest` explicitly for CDS.
+Select `-m GY+F3X4+G4`, `-m ECMK07+G4`, or `-m ECMrest+G4` explicitly for CDS.
 DNA/codon content cannot be distinguished reliably by alphabet or sequence length,
 so the standalone command does not infer a coding frame from DNA input.
 
@@ -98,7 +245,7 @@ GY94 estimates one shared κ and ω in the unclocked prefit; `--kappa` and `--om
 fix them. Dating and profile intervals condition on those fitted values. Plain ECM
 has no fitted κ or ω multiplier; specifying these controls for ECM is an error.
 
-`--codon-frequencies f` replaces frequencies with observed unambiguous codon counts
+The `+F` suffix replaces frequencies with observed unambiguous codon counts
 plus a 0.5 pseudocount per sense codon (the analogue of `+F`, with explicit smoothing).
 `f3x4` uses position-specific base counts, `f1x4` pools positions, and `fq` uses equal
 sense-codon frequencies. Base-count modes add 0.5 per base per position, then
@@ -127,10 +274,10 @@ converting its codon-event branch units.
 ```sh
 nwkit radte --gene-tree family.nwk --species-tree species.nwk \
   --species-map-tsv species-map.tsv --reconcile lca --max-age 100 \
-  --alignment family.cds.fasta --substitution-model gy94 \
+  --alignment family.cds.fasta -m GY+F3X4+G4 \
   --uncertainty profile --interval-level 0.95 --out-prefix results/family \
   --figure-out results/family.pdf
-# Use --substitution-model ecmk07 --codon-frequencies f for empirical exchangeabilities
+# Use -m ECMK07+F+G4 for empirical exchangeabilities
 # with frequencies estimated from this alignment.
 ```
 
@@ -165,9 +312,53 @@ In tree-only mode, zero SD requires branch lengths consistent with a strict
 clock under the chronology constraints; inconsistent inputs are rejected.
 Rate-bootstrap intervals are unavailable at the strict-clock limit.
 
+## Large native trees
+
+For point estimates on trees with thousands of leaves, use the usual tree
+inputs. For alignments, add `--sequence-threads auto` and limit BLAS to one
+thread per worker. Memory also depends on the number of distinct patterns,
+the alphabet and the number of concurrent fits. Start with one fit at a time.
+
+- Tree-only and native joint MAP fits with more than 256 free parameters
+  use L-BFGS-B. RADTE represents each free age as a fraction of its feasible
+  interval, respecting all parent ages, shared events, hard calibrations and
+  minimum durations. The optimizer stores a short update history and sparse
+  constraints. The manifest identifies these attempts with `solver` set to
+  `L-BFGS-B`.
+- Above 600 unrooted lengths, the native unclocked sequence fit uses square
+  roots of lengths and rescales shared model parameters. Physical length
+  bounds and the likelihood are unchanged. As with smaller fits, numerical
+  optima and estimated rate variance can depend on the starting point,
+  especially with short alignments. Inspect all optimizer attempts and
+  diagnostics for failed starts and alternative age solutions.
+- The dense quadratic approximation still requires at most 600 rooted
+  edges. Larger trees with `--inference auto` use exact sequence
+  likelihood and conditional joint MAP. Explicit marginal inference still
+  requires a validated approximation. Curvature intervals retain their
+  separate 600-parameter limit. Profile and bootstrap methods require refits
+  and can be much more expensive than a point estimate.
+
 ## Uncertainty and diagnostics
 
-`--uncertainty none` is the default. Optional methods are:
+The native default `--uncertainty none` reports missing values in both interval columns.
+For `profile` and `rate-slice`, the event determines which ages can vary.
+
+| Event in the reconciled gene tree | Age and interval when the method returns intervals |
+|---|---|
+| Duplication | One age per gene clade within the reconciliation and chronology bounds. A duplication above the species root needs `--max-age`. |
+| Speciation | The dated species tree fixes the age. With distinct `age_min` and `age_max` in `--species-node-bounds-tsv`, the copies mapped to that species event share one free age and one interval. |
+| Leaf | Age zero, with both endpoints zero. |
+
+The root follows its event type. Transfer and unresolved events are rejected.
+A loss has no separate dated node in the surviving gene tree. A fixed age
+appears as two equal endpoints. An unavailable interval has missing endpoints.
+The `interval_status` field describes the run, so a domain-limit flag can appear
+on rows whose individual endpoints did not reach a bound. External
+`--species-node-intervals-tsv` annotations leave the fitted ages fixed
+unless separate calibration bounds allow them to vary. See
+[species-age uncertainty](RADTE_SPECIES_UNCERTAINTY.md).
+
+The native methods have different interpretations.
 
 * `laplace`: conditional curvature intervals, refused at active bounds,
   singular information, or the strict-clock limit. This is an unadjusted normal
@@ -187,6 +378,24 @@ Rate-bootstrap intervals are unavailable at the strict-clock limit.
   With sequence input and a supplied `--rate-sd 0`, the likelihood is profiled
   under a known strict clock. An estimated zero rate variance remains an
   unavailable nuisance-boundary case.
+* `rate-slice` offers a fast exploratory sensitivity interval for large trees
+  with independent rates. Use branch-only data or `--inference joint-map`
+  with sequences. For each age, hold the other ages, log-rate mean, SD,
+  and fitted substitution lengths (including the root split) fixed. Affected
+  log rates change by the log ratio of old to new duration. The program
+  brackets the first crossing on each side using the change in summed
+  squared log-rate residuals divided by the fitted variance and a one-degree
+  chi-square threshold. The Cython search releases the GIL and only visits
+  incident edges. It subdivides a bracket if curvature could hide an earlier
+  crossing. It needs no sequence likelihood reevaluation or dense Hessian.
+  `conditional-rate-slice-domain-limited` flags a search reaching a chronology
+  limit. The range ignores uncertainty in all held quantities. In a
+  [paired simulation](../../examples/radte/rate-slice-20261215/README.md),
+  nominal 95% slices included the true duplication age in 78.0% of short
+  and 78.4% of long GTR+R4 families. Use these ranges for sensitivity checks.
+  Choose `profile` to refit nuisance parameters. A strict clock has no rate
+  slice. With sequences, set `--inference joint-map` explicitly because
+  `auto` can select an incompatible marginal fit.
 * `exact-log-duration`: a finite-sample Gaussian contrast interval for branch-only
   input with one free age, where every affected duration is a positive multiple
   of `age - offset`. A root duplication above fixed species ages is a common
@@ -207,13 +416,67 @@ Laplace, studentized, exact-log-duration, profile, and site/rate bootstrap condi
 reconciliation, and species calibration domain. Shared ages reduce parameter
 count but do not ensure identifiability. Inspect nonunique/local-optimum,
 boundary, approximation, and interval diagnostics. Fixed species calibrations
-are assumptions, not independent evidence of estimation accuracy. `--starts`,
-`--maxiter`, and `--seed` control reproducible optimization, including each
-profile fit. Profile searches move outward from the point estimate and reuse
-nearby fitted ages and nuisance parameters. Initial ages are interpolated
-within the feasible chronology domain before optimization; constraints and
-convergence requirements remain unchanged. Numerical solver failures trigger
-intermediate half-steps, with at most 32 failed attempts per requested age.
+are assumptions, not independent evidence of estimation accuracy.
+
+### How the profile search works
+
+Profile intervals refit the other free ages and nuisance parameters. The
+search moves outward from the point estimate on each side. When all ages
+directly constraining a target are fixed, the native independent clock can
+reuse the optimizer constraints and nearby fitted solutions. Coupled ages
+use feasible interpolation toward a chronology extreme.
+
+For branch-only and exact joint-MAP fits with independent rates, the search
+can prove that a trial age lies inside the interval before optimization.
+Holding the fitted substitution lengths constant gives one feasible
+objective value. If it is already below the likelihood-ratio cutoff, the
+constrained minimum cannot exceed that value. This shortcut skips interior grid
+points. The endpoint still requires the profile likelihood. A sequence
+refit with multiple starts seeds the second start from rates adjusted to
+preserve the fitted lengths before the usual seeded perturbation. This
+helps when a branch becomes very short near a calibration.
+
+With the large-tree solver and multiple starts, a single-start search can
+propose a bracket. The manifest labels these attempts
+`profile-proposal`. Both sides of a proposed crossing must pass full
+`--starts` refits within the original normalized age tolerance of `1e-6`.
+If the proposal fails, the search repeats with the full start count.
+Calibration-limited proposals also receive a full check near the bound.
+
+For large trees, budget time by the number of free age groups. For example,
+a 10,000-tip tree with 5,000 independently dated duplications needs 5,000
+profile searches. Each search still fits the rest of the tree. The number
+of distinct site patterns, optimizer starts and iterations all affect the
+cost. With the limited-memory solver, a native sequence fit can search
+several groups at once when all free ages have only fixed neighbors.
+Coupled ages still benefit from parallel likelihood evaluations within
+each search.
+
+For native joint-MAP sequence profiles with independent branch rates,
+positive log-rate SD and only fixed neighbors around each free age, the
+limited-memory solver also adjusts its coordinates. A change in age can
+be offset by a change in branch rate. RADTE estimates this relationship
+at the first refit for each target and uses it to scale and move the
+variables together. Each evaluation still uses the full likelihood,
+rate penalty and analytic gradient. The age and rate bounds, requested
+starts and interval cutoff are unchanged. Iteration counts and the final
+digits of the endpoints can differ.
+
+RADTE allocates threads to keep rate categories and optimizers busy. For
+example, a large `GTR+R4` fit with `--sequence-threads 8` can run four
+searches with two threads each. Each pair processes the four categories in
+two passes. With less memory or fewer free groups, RADTE can instead run
+two searches with four threads each.
+
+Concurrent searches share the tree and site patterns. Each search needs its
+own optimization state and likelihood buffers. RADTE targets 512 MiB for
+the combined transition tables and traversal buffers when splitting the
+work. Total process memory can be higher. The thread count does not change
+the number of starts, the endpoint tolerance or the order of diagnostics.
+
+`--starts`, `--maxiter` and `--seed` control the full fits. Numerical solver
+failures during the regular search trigger intermediate half-steps, with
+at most 32 failed attempts per requested age.
 Approximation-validation failures are propagated immediately. A constrained
 profile objective improving on the reference by more than
 a scale-aware tolerance aborts interval publication and asks for a point-estimate
@@ -223,6 +486,8 @@ of the absolute reference objective and the specified rate variance (zero when
 unspecified). Sequence objectives use `1e-7 * max(1, abs(reference objective))`.
 This prevents a unit-sized tolerance from hiding a materially better fit when
 the log-rate variance is very small.
+
+### Interval diagnostics
 
 For example, add `--uncertainty studentized --interval-level 0.95` to a native
 dating command to request the adjusted intervals. The manifest records
@@ -402,13 +667,13 @@ intervals and report generation. MCMCTree is never executed by this adapter.
 
 ```sh
 nwkit radte --gene-tree gene.nwk --species-tree dated_species.nwk \
-  --alignment cds.fasta --substitution-model gy94 \
+  --alignment cds.fasta -m GY+F3X4+G4 \
   --sequence-engine iqtree --uncertainty profile --out-prefix iqtree_dates
 
 # Complete IQ-TREE model syntax replaces separate frequency/gamma controls.
 nwkit radte --gene-tree gene.nwk --species-tree dated_species.nwk \
   --alignment cds.fasta --sequence-engine iqtree \
-  --iqtree-model 'GY+F3X4+R4' --uncertainty profile --out-prefix freerate_dates
+  -m 'GY+F3X4+R4' --uncertainty profile --out-prefix freerate_dates
 ```
 
 Use the reconciliation/species-mapping arguments appropriate to the input tree,
@@ -432,8 +697,9 @@ standard genetic code 1, and IQ-TREE requires at least three sequences. Unsuppor
 models or failed evaluations raise errors; they do not select the native engine
 implicitly.
 
-Without `--iqtree-model`, the existing substitution/frequency/gamma options build
-the IQ-TREE model; GY94 still defaults to F3x4 and four gamma categories. For that
+Without `--model` or `--iqtree-model`, automatic detection uses `LG+R4` for
+proteins and `GTR+G4` for DNA. Explicit substitution, frequency and gamma
+options keep their legacy behavior. GY94 still defaults to F3x4 and four gamma categories. For that
 interface, fix both GY94 kappa and omega or estimate both. A complete
 `--iqtree-model` cannot be combined with separate frequency/gamma/parameter
 controls. It takes precedence over `--substitution-model`.
@@ -502,11 +768,32 @@ numerical boundary follows from ordinary-input validation.
 
 The unmodified official IQ-TREE 3.1.4 validation also compares sibling codon
 branches near `8e-11` and `6e-11` with independent SciPy matrix-exponential
-pruning. This case passes at the existing IQ2MC text-export tolerances
-(NLL absolute `2e-5`; score relative `1e-5`, absolute `3e-4`). It requires no
-upstream patch and does not establish accuracy at every numerical boundary.
+pruning. The original run passed the IQ2MC text-export tolerances of `2e-5`
+absolute for NLL and `1e-5` relative plus `3e-4` absolute for the score.
+Replaying the same FASTA, Newick, frozen `GY{0.5,2}+FQ` model and seed directly
+with the official ARM64 3.1.4 CLI binaries gave the following negative log
+likelihoods. The CLI columns come directly from `CandidateSet.0` in the IQ-TREE
+checkpoint. Independent SciPy 1.17.1 matrix-exponential pruning agreed on both
+platforms at the precision shown.
+
+| Branch lengths | Linux ARM64 CLI | macOS 27.0.1 ARM64 CLI | SciPy reference |
+| --- | ---: | ---: | ---: |
+| Ordinary | 1320.67130570 | 1320.67130570 | 1320.67130570 |
+| Tiny sibling branches | 1574.15402982 | 1574.15409235 | 1574.15403550 |
+| Ordinary scaled by 1.02 | 1319.10190084 | 1319.10190084 | 1319.10190084 |
+
+The macOS tiny-branch NLL differs from the reference by `5.68e-5`, already in
+the external executable's output. The Linux difference is `5.68e-6`. The
+gradient passed its existing tolerance on both platforms. The regression case
+is `tests/test_radte_iqtree.py::test_official_cli_tiny_codon_branches_match_matrix_exponential`.
 
 ### Sequence initialization at a chronology boundary
+
+In joint sequence fits, when one endpoint of a branch has a fixed age, the
+optimizer applies the minimum duration as a bound on the other age. This
+prevents a short branch from collapsing within the solver's tolerance for
+linear constraints. The optimizer omits a linear constraint if the age
+bounds already guarantee the required gap. The final check uses every edge.
 
 A branch-only warm start can collapse a duration to the minimum allowed value,
 creating an ill-conditioned sequence start even for feasible ages. When this

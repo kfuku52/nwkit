@@ -14,3 +14,6 @@ Laplace and studentized curvature intervals. See
 [Variance-boundary and exact-contrast validation](interval-boundary-validation/README.md)
 records the later changes, frozen protocol, family-level results, and criteria
 that were not met. It is separate from the historical 1,100-family study.
+
+[Conditional rate slices](rate-slice-20261215/README.md) compares interval
+coverage on paired fits and provides a 10,000-tip benchmark.

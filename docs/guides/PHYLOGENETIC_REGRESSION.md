@@ -227,6 +227,16 @@ standard errors, intervals, and p-values are left missing with an explicit
 `inference_status`. Null-bootstrap tests do not require a nonsingular
 Wald covariance, but still require successful full and null fits.
 
+For dense, unpenalized binary logit models with one phylogenetic variance,
+fixed covariance shape and no predictor uncertainty, NWKIT uses whitened
+random effects and differentiates the mode and Laplace determinant analytically.
+The separation flag here tests for complete or quasi-complete separation of
+the fixed design. A large intercept alone does not set it. Wald inference
+is withheld at either log-variance limit, for separation, a nonstationary
+optimum or inadequate joint information. Check the coefficient-level
+`inference_status` and the boundary flag. A finite likelihood-ratio statistic
+at a boundary still requires calibration.
+
 Changing inference method is not a guarantee of calibrated small-sample tests.
 In particular, the current coefficient bootstrap uses centered coefficient
 samples for p-values and percentile intervals, not a null-constrained test or
@@ -1153,3 +1163,204 @@ Use [`nwkit regress-select`](REGRESSION_SELECTION.md) for lasso/elastic-net
 selection with nested phylogenetic-group CV. Gaussian, binary, Poisson and
 negative-binomial responses are supported. Its outputs contain predictions
 and selection frequencies, not post-selection coefficient P-values.
+
+### Shared-cohort binary scans in Python
+
+For dense rooted Brownian trees, `nwkit.binary_scan.BinaryScan(tree, names,
+response, covariates=None)` fits one unpenalized 0/1 logit model per supplied
+predictor. Align all arrays to the same complete tip names. Covariates are
+a two-dimensional matrix without the automatic intercept. Construct a new
+scan for every trait, tip mask, or adjustment set.
+
+- `scan.test(x, method="wald")` fits one slope. The `likelihood-ratio` and
+  `null-bootstrap` methods reuse the intercept/covariate fit. They test the
+  slope only and supply no Wald interval. Both include that constrained
+  optimum among the starts for the free fit.
+- `scan.scores(X)` returns the slope scores and nuisance-adjusted observed
+  information at the null. `scan.test(x, method="score")` reports the
+  asymptotic squared-score test. Unusable curvature yields missing inference.
+- `scan.bootstrap_scores(X, replicates=999, seed=1)` returns signed scores
+  and two-sided Monte Carlo P-values. Each simulated response from the fitted
+  null is shared across columns. It refits the null once per draw and compares
+  absolute scores, without dividing by possibly indefinite information.
+  Score tests do not estimate slopes. Check error rates under realistic
+  trait, variance and missingness settings before selection.
+
+Both bootstrap methods use a minimum P-value of one over the number of draws
+plus one. A constant simulated response has a limiting statistic of zero as
+the unpenalized intercept diverges. It counts in the comparison, including
+ties. Failed fits stop calibration. An observed trait still needs both states.
+
+### Conditional randomization of binary traits
+
+`nwkit.conditional_binary.ConditionalBinaryNull` implements an experimental
+association test for a rooted bifurcating tree with positive branch lengths.
+Supply one complete binary response and a finite tip-by-predictor matrix in
+the same order as the tip names. Use a separate tree and null for each mask.
+Unary paths left by pruning preserve the original height and shared history.
+
+```python
+from nwkit.conditional_binary import ConditionalBinaryNull
+
+null = ConditionalBinaryNull(tree, names)
+n_positive, n_clades = null.summary(y)
+weights = null.model_weights(y)
+result = null.test(y, X, replicates=19999, seed=986)
+```
+
+The simulation preserves both the number of positive tips and the number of
+maximal all-positive subtrees, counting singletons. Losses, reversals and
+ancestral states make the number of independent gains uncertain. Never equate
+the subtree count with an observed number of evolutionary origins.
+
+The reference model is a stationary two-state continuous-time Markov chain.
+The sum of directional rates per mean root-to-tip length takes values
+`(0.25, 1, 4, 16)`, crossed with stationary probabilities `(0.2, 0.5, 0.8)`.
+Specify `rates=` and `frequencies=` to use a different grid before testing.
+Each pair has equal prior probability. A pruning recursion computes the
+probability of the two counts under each pair. Sampling picks one pair for
+the entire tree with probability proportional to this mass, then samples
+states and child counts down the tree conditional on those counts. This is
+conditioning on two summaries, without fitting rates to particular predictors.
+
+For each column, compute the intercept-adjusted GLS correlation with the
+binary response using both `K + 0.1 I` and `K + I`, where K is the Brownian
+shared history divided by mean tree height. For each weighting, use the
+absolute correlation and include ties in the upper tail. The same simulated
+responses serve both weights and all predictors. The Monte Carlo P-value is
+`(1 + exceedances) / (1 + replicates)`. Require agreement in sign and use the
+larger P-value. Discordant or zero signs give P = 1. The reported statistic
+is the smaller absolute correlation with the common sign, or zero on
+disagreement. Constant predictors have missing results. The component arrays
+are ordered by the diagonal increments above.
+
+This conservative rule targets stability across two phylogenetic weightings.
+Validity under the stipulated conditional mixture does not guarantee
+calibration for other trait processes, observation bias, selected predictors
+or an adjusted multiple-testing procedure. Validate each study design.
+The statistic has no regression slope or causal interpretation.
+
+#### Binary strata and continuous covariates
+
+For a complete tip-aligned binary source vector and a numeric quality column:
+
+```python
+adjusted = null.test(
+    y, X, replicates=99999, seed=17,
+    strata=source_indicator,
+    covariates=quality[:, None],
+)
+print(adjusted.effective_replicates)
+```
+
+Both strata must be represented. The binary indicator
+enters both GLS projections automatically. The test keeps only simulated
+responses matching the observed positive count in each stratum, in addition
+to the overall count and clade constraints. The fixed budget counts proposals.
+The returned effective count, after any gain-count restriction too, determines
+the P-value denominator and attainable resolution. Fewer than two matching
+draws raise `ConditionalTestUnavailable`.
+
+Supply continuous covariates as an n-by-k array without an intercept or the
+stratum column. Partial GLS correlations remove their linear effects from
+predictors, the observed response and each simulated response under both
+weightings. Continuous covariate balance is not a simulation constraint.
+A simulated response fully explained by the design contributes a zero
+statistic including ties. An explained observed response or a deficient
+adjustment design makes the test unavailable. Predictors explained by the
+design receive missing values individually. The procedure cannot identify
+unobserved detection probabilities or remove arbitrary trait-dependent bias.
+
+#### Direct stratification and multiple testing
+
+For rare matching counts, pass `conditioning_strata` to the constructor.
+The pruning tables then track positive tips in each group and maximal
+positive clades. Each draw already matches both groups. This also applies
+to `sample`, `sample_histories`, `model_weights` and `test`. The original
+`test(strata=...)` on an unstratified object still uses a proposal budget.
+Do not expect the same random stream between methods. Both use the binary
+indicator automatically in the statistic. Direct stratification requires
+larger tables. The dense root workspace alone scales with the product of
+both group sizes, the tip count and the model count. Construction rejects
+a root workspace estimate above 512 MiB. Total memory can exceed this.
+
+```python
+from nwkit.conditional_binary import ConditionalBinaryNull
+from nwkit.conditional_multiple import test_family
+
+model = ConditionalBinaryNull(tree, names, conditioning_strata=source_indicator)
+family = test_family(
+    model, y, X, covariates=quality[:, None],
+    replicates=19999, seed=17, alpha=0.05, workers=1,
+)
+print(family.raw.p_value, family.discrete_by, family.tarone_reject)
+```
+
+Use one prespecified family, tip set, tree and design per call. Pass
+`planned=` to include additional untestable columns. Constant and skipped
+columns count as point masses at one for adjustment. Reported P-values
+for unavailable predictors remain missing and rejection flags are false.
+Workers share the draws and parallelize ranking across predictors.
+Two float64 matrices of shape tips × N hold transformed responses,
+where N includes the observed row. Predictor batches avoid materializing
+all N × predictors ranks at once.
+
+For every row in this pool, compute both two-sided component ranks with
+inclusive ties and the same numerical tolerance. The raw rank is the
+larger rank, or N for conflicting or zero signs. Keep duplicate patterns.
+Write F_i(t) for the fraction of rows with raw rank/N at most t in column
+i, and S(t) for the sum of those fractions over all m planned columns.
+
+| Field | Interpretation |
+|---|---|
+| `raw_bh`, `raw_by` | Standard BH and BY adjusted values from the original test |
+| `calibrated_p`, `calibrated_bh` | F_i at the observed value and its BH adjustment, exploratory under dependence |
+| `discrete_by` | BY step-up on S(t)/m, using the shared finite pool |
+| `minimum_p` | Minimum raw value in that pool, not the minimum across every possible CTMC pattern |
+| `tarone_k`, `tarone_testable` | Smallest k with at most k minima ≤ alpha/k, and that count |
+| `tarone_reject` | Raw value ≤ alpha/k at the specified alpha |
+| `discrete_bonferroni` | S(t) capped at one |
+| `minp` | Fraction of rows whose across-column minimum is at most the observed raw value |
+
+The following argument is conditional on the unordered pool and fixed design.
+Each true null must have the stated conditional CDF, as when its observed
+row is uniform among the N positions. For discrete BY let H be the harmonic
+sum through m. At step j take the largest grid value t_j with
+S(t_j) ≤ alpha j/H, using zero if needed. A null falling in
+(t_{j−1}, t_j] can contribute at most 1/j to the false discovery proportion.
+Summing gives the bound S(t_m)/m + sum over j < m of
+S(t_j)/(j(j+1)), at most alpha. This uses the
+[BY dependence argument](https://www.math.tau.ac.il/~ybenja/MyPapers/benjamini_yekutieli_ANNSTAT2001.pdf)
+with pooled CDFs. No independence of columns enters that bound.
+
+The [Tarone](https://pubmed.ncbi.nlm.nih.gov/2364136/) and
+[discrete Bonferroni](https://arxiv.org/abs/1711.08147) comparisons target
+familywise error. Shared-row minP is a global-null comparison. Mixed true
+and false hypotheses can change the conditional distributions because all
+columns share one trait. Neither subset pivotality nor conditional
+exchangeability is ensured by residualizing covariates. Evaluate these
+assumptions and simulate false discoveries and power for the application.
+Do not select a correction by its number of rejections.
+
+#### Sensitivity to the number of gains
+
+```python
+histories = null.sample_histories(y, replicates=99999, seed=17)
+sensitivity = null.test(y, X, replicates=99999, seed=17, gain_count=7)
+print(sensitivity.effective_replicates)
+```
+
+Use a nonnegative integer seed. The history sampler returns the same tip
+patterns as `sample` for that seed and budget. A separate random stream
+draws CTMC bridges between successive node states, including changes that
+reverse within a branch. The counter records all 0-to-1 jumps below the
+first branching node. A positive root contributes zero gains. These are
+simulations under the conditional null. The resulting distribution of
+counts cannot estimate the observed trait's actual history.
+
+Specify a gain count independently of the association results. The example
+uses seven only to illustrate the API. The test retains matching histories
+within the fixed simulation budget, counts ties, and uses the retained count
+in the denominator. Fewer than two matching histories raise an error.
+Always check the Monte Carlo resolution of that subset. The ordinary
+conditional test integrates over possible gain counts and uses all draws.

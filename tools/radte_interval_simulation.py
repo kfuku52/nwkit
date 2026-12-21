@@ -90,13 +90,26 @@ def simulate(
     q = np.ones((4, 4))
     if model == "hky":
         q[0, 2] = q[2, 0] = q[1, 3] = q[3, 1] = kappa
+    elif model == "gtr+r4":
+        # Uniform equilibrium frequencies. Exchangeabilities in A,C,G,T order.
+        q[np.triu_indices(4, 1)] = [1, 3, 0.75, 1.25, 2, 1]
+        q[np.tril_indices(4, -1)] = q.T[np.tril_indices(4, -1)]
     np.fill_diagonal(q, 0)
     np.fill_diagonal(q, -q.sum(axis=1))
     q /= -np.trace(q) / 4
     states = {gene: rng.integers(4, size=sites)}
+    # Draw once per site and reuse that category on every edge. The four
+    # equiprobable rates average to one substitution per unit of branch length.
+    if model == "gtr+r4":
+        rates = np.array([0.15, 0.5, 1.05, 2.3])
+        categories = rng.integers(4, size=sites)
     for node in edges:
-        p = expm(q * node.dist)
-        cumulative = np.cumsum(p[states[node.up]], axis=1)
+        if model == "gtr+r4":
+            transitions = np.array([expm(q * node.dist * r) for r in rates])
+            probabilities = transitions[categories, states[node.up]]
+        else:
+            probabilities = expm(q * node.dist)[states[node.up]]
+        cumulative = np.cumsum(probabilities, axis=1)
         states[node] = (rng.random(sites)[:, None] > cumulative).sum(axis=1)
     alphabet = np.array(list("ACGT"))
     (directory / "alignment.fasta").write_text(

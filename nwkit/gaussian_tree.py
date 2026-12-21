@@ -8,6 +8,10 @@ transitions and innovation variances.
 """
 
 import math
+import multiprocessing
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from sys import float_info
@@ -16,7 +20,8 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 from scipy import sparse
 
-from nwkit.clade_index import LcaIndex
+from nwkit._kernels import affine_covariance, shared_variance
+from nwkit.clade_index import LcaIndex, preorder_lca_table
 from nwkit.sparse_laplace import SparseCovarianceModel
 
 _MIN_NORMAL = float(np.finfo(float).tiny)
@@ -41,9 +46,6 @@ def _recover_affine_mean(slope, mean, intercept, result):
         return result
 
 
-_COVARIANCE_WORKSPACE_BYTES = 4 * 1024**2
-
-
 def _propagated_variance(slope, variance, innovation):
     squared = slope * slope
     if squared < float_info.min or not math.isfinite(squared):
@@ -53,84 +55,6 @@ def _propagated_variance(slope, variance, innovation):
             return innovation
         return slope * (slope * variance) + innovation
     return squared * variance + innovation
-
-
-def _fill_covariance_blocks(
-    covariance, lca, requested, variances, loading, factors, stable
-):
-    """Every requested pair is written at its LCA, with bounded product tiles."""
-    local: list[list[int]] = [[] for _ in lca.nodes]
-    for output, index in enumerate(requested):
-        local[index].append(output)
-    descendants: dict[int, np.ndarray] = {}
-    output_loading = loading[np.asarray(requested, dtype=int)]
-    for ancestor in range(len(lca.nodes) - 1, -1, -1):
-        own = np.asarray(local[ancestor], dtype=int)
-        groups = [own] if len(own) else []
-        for child in lca.nodes[ancestor].children:
-            group = descendants.pop(lca.index_by_node[child])
-            if len(group):
-                groups.append(group)
-        merged = np.empty(sum(map(len, groups)), dtype=int)
-        if len(own):
-            own_value = variances[ancestor]
-            if factors is not None:
-                # Repeated requests for one node are off-diagonal pairs in
-                # the original API: retain its loading-product arithmetic.
-                with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-                    own_value = (
-                        loading[ancestor] * loading[ancestor] * factors[ancestor]
-                    )
-                if not np.isfinite(own_value) or (
-                    own_value == 0 and variances[ancestor] > 0
-                ):
-                    own_value = stable(ancestor, ancestor, ancestor)
-            covariance[own[:, None], own] = own_value
-            covariance[own, own] = variances[ancestor]
-        # Unit-loading blocks start in a zero-filled matrix. Still assign
-        # negative zero explicitly so the pairwise and block paths agree.
-        skip_cross_blocks = (
-            factors is None
-            and variances[ancestor] == 0.0
-            and not np.signbit(variances[ancestor])
-        )
-        start = 0
-        for group in groups:
-            if start and not skip_cross_blocks:
-                # Tile both axes, allowing for the product and finite/zero masks.
-                max_entries = max(1, _COVARIANCE_WORKSPACE_BYTES // 24)
-                columns = min(len(group), max_entries)
-                rows = max(1, min(start, max_entries // columns))
-                for second in range(0, len(group), columns):
-                    right = group[second : second + columns]
-                    for first in range(0, start, rows):
-                        left = merged[first : min(start, first + rows)]
-                        if factors is None:
-                            covariance[left[:, None], right] = variances[ancestor]
-                            covariance[right[:, None], left] = variances[ancestor]
-                            continue
-                        with np.errstate(
-                            over="ignore", under="ignore", invalid="ignore"
-                        ):
-                            block = (
-                                output_loading[left, None]
-                                * output_loading[right][None, :]
-                            )
-                            block *= factors[ancestor]
-                        bad = ~np.isfinite(block) | (
-                            (block == 0) & (variances[ancestor] > 0)
-                        )
-                        for row, column in zip(*np.nonzero(bad), strict=True):
-                            one, two = sorted((int(left[row]), int(right[column])))
-                            block[row, column] = stable(
-                                requested[one], requested[two], ancestor
-                            )
-                        covariance[left[:, None], right] = block
-                        covariance[right[:, None], left] = block.T
-                        del block, bad
-            merged[start : start + len(group)] = group
-            start += len(group)
-        descendants[ancestor] = merged
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,30 +376,45 @@ def _sparse_covariance_model(state, leaves, precision, innovations, normalizatio
     )
 
 
-def _fill_direct_covariance(
-    covariance, requested, lca, ancestor_factors, loadings, variances
-):
-    ancestor_at = lca.indexed_ancestors()
+def _covariance_workers(count):
+    # Avoid nested pools in bootstrap workers and small, startup-bound blocks.
+    if (
+        count < 512
+        or multiprocessing.parent_process() is not None
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        return 1
+    available = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    try:
+        limit = int(os.environ.get("NWKIT_COVARIANCE_THREADS", "4"))
+        if limit < 1:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            "NWKIT_COVARIANCE_THREADS must be a positive integer."
+        ) from None
+    return min(available, limit, count // 128)
+
+
+def _fill_shared_covariance(covariance, requested, table, variances):
+    minima, levels = table
     count = len(requested)
-    batch_size = max(1, 16_384 // count)
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        for start in range(0, count, batch_size):
-            stop = min(count, start + batch_size)
-            first = requested[start:stop, None]
-            ancestors = ancestor_at(first, requested[None, :])
-            values = ancestor_factors[ancestors]
-            if loadings is not None:
-                values = loadings[first] * loadings[requested[None, :]] * values
-                same_node = first == requested[None, :]
-                values = np.where(same_node, variances[ancestors], values)
-                if not np.isfinite(values).all():
-                    return False
-                if np.any(
-                    (values == 0.0) & (ancestor_factors[ancestors] > 0.0) & ~same_node
-                ):
-                    return False
-            covariance[start:stop, :] = values
-    return True
+    workers = _covariance_workers(count)
+
+    def fill(rows):
+        shared_variance(
+            minima, levels, requested[rows], requested, variances, covariance[rows]
+        )
+
+    if workers == 1:
+        fill(slice(None))
+    else:
+        blocks = (
+            slice(i * count // workers, (i + 1) * count // workers)
+            for i in range(workers)
+        )
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(fill, blocks))
 
 
 def _finite_loading_factors(squares, factors, variances):
@@ -495,7 +434,7 @@ def _gaussian_covariance_paths(lca, transitions, root_variance):
     unit_loadings = True
     direct_loadings = True
     for index, node in enumerate(lca.nodes[1:], start=1):
-        parent = lca.ancestors[0][index]
+        parent = lca.parent[index]
         transition = transitions[node]
         slope = transition.slope
         variance = _scaled_gaussian_variance(slope, variances[parent])
@@ -515,7 +454,7 @@ def _log_covariance_paths(lca, transitions):
     zero_count = np.zeros(len(lca.nodes), dtype=np.int64)
     negative_parity = np.zeros(len(lca.nodes), dtype=bool)
     for index, node in enumerate(lca.nodes[1:], start=1):
-        parent = lca.ancestors[0][index]
+        parent = lca.parent[index]
         slope = transitions[node].slope
         log_abs[index] = log_abs[parent]
         zero_count[index] = zero_count[parent]
@@ -529,21 +468,14 @@ def _log_covariance_paths(lca, transitions):
 
 
 def _fill_affine_covariance(covariance, requested, lca, factors, loadings, variances):
-    if len(requested) >= 8:
-        return _fill_direct_covariance(
-            covariance, np.asarray(requested), lca, factors, loadings, variances
-        )
-    for row, first in enumerate(requested):
-        covariance[row, row] = variances[first]
-        for column in range(row + 1, len(requested)):
-            second = requested[column]
-            ancestor = lca.common_ancestor_indices(first, second)
-            factor = float(factors[ancestor])
-            value = float(loadings[first]) * float(loadings[second]) * factor
-            if not math.isfinite(value) or (value == 0.0 and factor > 0.0):
-                return False
-            covariance[row, column] = covariance[column, row] = value
-    return True
+    return affine_covariance(
+        *preorder_lca_table(lca.parent),
+        np.asarray(requested, dtype=np.intp),
+        factors,
+        loadings,
+        variances,
+        covariance,
+    )
 
 
 def _fill_log_covariance(
@@ -666,8 +598,11 @@ class GaussianTreeProcess:
         covariance = np.empty((len(nodes), len(nodes)), dtype=float)
         common_ancestor = lca.common_ancestor_indices
         if len(requested) >= 32 and unit_loadings:
-            _fill_direct_covariance(
-                covariance, np.asarray(requested), lca, variances, None, variances
+            _fill_shared_covariance(
+                covariance,
+                np.asarray(requested, dtype=np.intp),
+                preorder_lca_table(lca.parent),
+                variances,
             )
             return covariance
         if unit_loadings:
@@ -808,13 +743,6 @@ def _mean_at_tiny_variance_ratio(mean1, mean2, variance1, variance2):
         mean1, mean2, variance1, variance2 = mean2, mean1, variance2, variance1
     contribution = _product_ratio(abs(mean2), variance1, denominator=variance2)
     return mean1 + math.copysign(contribution, mean2)
-
-
-def _stationary_ou_variance(alpha, variance_rate):
-    divisor = 2.0 * alpha
-    if math.isfinite(divisor):
-        return variance_rate / divisor
-    return (variance_rate / alpha) / 2
 
 
 def ou_stationary_variance(alpha: float, variance_rate: float) -> float:
@@ -1002,22 +930,3 @@ def exponential_rate_edge_variance(start: float, length: float, rate: float) -> 
     if not math.isfinite(variance) or variance <= 0.0:
         raise ValueError("A positive rate-change branch variance is not finite.")
     return variance
-
-
-def _rate_edge_variance_from_logs(start_exponent, edge_exponent, rate):
-    if edge_exponent > 1:
-        log_variance = (start_exponent + edge_exponent) + math.log1p(
-            -math.exp(-edge_exponent)
-        )
-    else:
-        log_variance = start_exponent + math.log(abs(math.expm1(edge_exponent)))
-    return _checked_rate_exp(log_variance - math.log(abs(rate)))
-
-
-def _checked_rate_exp(log_variance):
-    try:
-        return math.exp(log_variance)
-    except OverflowError as exc:
-        raise ValueError(
-            "A rate-change branch variance exceeds floating-point range."
-        ) from exc

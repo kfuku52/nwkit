@@ -148,7 +148,12 @@ Finite iteration limits and cap truncation are recorded in JSON. Pool and beam
 budgets apply only to `lasso`; the memory limit also guards the all-branch path.
 
 The `lasso` strategy whitens under a fitted null covariance and uses a group-lasso
-path to propose locations. Cached covariance profiles rank additions, then
+path to propose locations. On large trees, independent-trait screening scores
+all branches in memory-bounded blocks and rebuilds just the top
+`max(64, 4 × candidate_pool)` columns (or all branches if fewer) for the
+same penalized path. The screening memory budget covers the working matrices,
+not whole-process RSS. Joint covariance and the separate `native-path` search
+retain their own full-design limits. Cached covariance profiles rank additions, then
 unpenalized likelihoods refit retained models. Beam search includes shared and
 distinct regimes and a drop/move/merge/split refinement pass. Defaults are
 `--candidate-pool 128 --refit-budget 256 --screening-budget 100000 --beam-width 2
@@ -194,9 +199,15 @@ and does not transmit alpha limits or selection uncertainty.
 
 `--resume-model previous.json` regenerates requested artifacts only when input,
 complete configuration and implementation fingerprints match. The implementation
-fingerprint includes Python sources and numerical dependency versions. This reuses
-a **completed** analysis; interrupted bootstrap checkpoints are not supported.
-Different input coordinates, errors, layouts, configuration or source code reject
+fingerprint includes Python sources, numerical dependency versions and, from
+0.48.0, the SHA-256 of the compiled `nwkit._kernels` extension. Keep the
+original installation for replay across an upgrade or a different build. Edits
+confined to the standalone tree drawing modules and the version-only package
+declaration permit reuse. Shared utilities, fitting code and new modules remain
+part of the fingerprint. A model saved with
+the earlier whole-package fingerprint needs its original installation for replay.
+This reuses a **completed** analysis; interrupted bootstrap checkpoints are not supported.
+Different input coordinates, errors, layouts, configuration or fingerprinted code reject
 reuse. Publication is transactional and protects input files and old outputs.
 
 `tools/benchmark_native_shift.py` compares equivalent dense and tree fixed-layout

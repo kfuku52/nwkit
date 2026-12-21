@@ -20,7 +20,6 @@ from nwkit.gaussian_tree import (
     GaussianTreeProcess,
     _propagated_variance,
     brownian_transition,
-    ou_transition_from_root_variance,
 )
 from nwkit.ou_asr import (
     _combine,
@@ -551,52 +550,6 @@ def compute_bms_marginals(
         optimizer_failed_starts=failed,
     )
     return posterior, fit
-
-
-def _ou_transitions(data, regimes_by_group, alpha, root_variance, theta_by_regime):
-    transitions = []
-    for group, length in enumerate(data.lengths):
-        theta = theta_by_regime[regimes_by_group[group]]
-        transitions.append(
-            ou_transition_from_root_variance(length, alpha, root_variance, theta)
-        )
-    return tuple(transitions)
-
-
-def _oum_theta_design_rank(tree, data, regime_assignment, alpha):
-    regime_index = {
-        regime: index for index, regime in enumerate(regime_assignment.regimes)
-    }
-    coefficients: dict[Any, np.ndarray] = {}
-    for node in tree.traverse(strategy="preorder"):
-        if node.is_root:
-            value = np.zeros(len(regime_index), dtype=float)
-            value[regime_index[regime_assignment.root_regime]] = 1.0
-        else:
-            exponent = alpha * float(node.dist)
-            decay = math.exp(-exponent)
-            value = decay * coefficients[node.up]
-            value = value.copy()
-            value[regime_index[regime_assignment.by_node[node]]] -= math.expm1(
-                -exponent
-            )
-        coefficients[node] = value
-    by_group: dict[int, np.ndarray] = {}
-    for node, group in data.node_groups.items():
-        by_group.setdefault(group, coefficients[node])
-    matrix = np.vstack(
-        [
-            by_group[group]
-            for group, local in enumerate(data.local)
-            if local.marginal is not None
-        ]
-    )
-    norms = np.linalg.norm(matrix, axis=0)
-    threshold = 1024.0 * np.finfo(float).eps * max(1.0, float(np.max(norms)))
-    if np.any(norms <= threshold):
-        return int(np.sum(norms > threshold))
-    normalized = matrix / norms
-    return int(np.linalg.matrix_rank(normalized))
 
 
 def compute_oum_marginals(

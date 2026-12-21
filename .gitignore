@@ -1,6 +1,10 @@
 .DS_Store
 __pycache__/
 *.py[cod]
+/nwkit/_kernels*.so
+/nwkit/_kernels*.pyd
+/nwkit/_sequence*.so
+/nwkit/_sequence*.pyd
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/

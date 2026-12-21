@@ -7,17 +7,20 @@ Every bootstrap search must regenerate this data-dependent candidate set.
 
 import numpy as np
 
+from nwkit._kernels import shift_tip_times
 from nwkit.gaussian_whitening import TreeWhitening
 from nwkit.shift_native_model import _normalized_ou_duration, covariance_geometry
 
 # Bound temporary whitening storage independently of the number of branches.
 _SCREEN_BLOCK_COLUMNS = 512
+# Keep the vectors used by expm1 small even on a ladder with nested intervals.
+_DURATION_BLOCK_ENTRIES = 65536
 
 
 def _screen_block_width(factor):
-    # Deep trees have many small rotation batches: amortize their traversal over
-    # more columns. Round up to a power of two, with bounded temporary storage.
-    traversal_width = 1 << (2 * len(factor.batches) - 1).bit_length()
+    # Keep the depth-based block boundaries and the resulting reduction order
+    # independent of how the whitening rotations are batched internally.
+    traversal_width = 1 << (2 * factor.num_levels - 1).bit_length()
     return min(4096, max(_SCREEN_BLOCK_COLUMNS, traversal_width))
 
 
@@ -54,20 +57,51 @@ def _effect_design(tree, design, alpha, branches=None):
             [tree.remaining_times[parents[tree.indices_by_branch[b]]] for b in branches]
         )
         return design * _normalized_ou_duration(alpha, ages)
-    leaves = tree.compiled.leaf_indices
     effects = np.zeros_like(design, dtype=float)
-    ages = np.empty(len(tree.times))
-    for column, branch in enumerate(branches):
-        node = tree.indices_by_branch[branch]
-        first, last = tree.tip_intervals[node]
-        ages[node] = tree.times[node]
-        for child in range(node + 1, leaves[last - 1] + 1):
-            ages[child] = ages[parents[child]] + tree.times[child]
-        rows = slice(first, last)
-        effects[rows, column] = design[rows, column] * _normalized_ou_duration(
-            alpha, ages[list(leaves[rows])]
+    nodes = np.asarray([tree.indices_by_branch[b] for b in branches], dtype=np.intp)
+    parents = np.asarray(parents, dtype=np.intp)
+    leaves = np.asarray(tree.compiled.leaf_indices, dtype=np.intp)
+    width = max(1, _DURATION_BLOCK_ENTRIES // len(leaves))
+    for offset in range(0, len(nodes), width):
+        block = nodes[offset : offset + width]
+        spans = [tree.tip_intervals[node] for node in block]
+        durations = np.empty(sum(last - first for first, last in spans))
+        shift_tip_times(
+            parents,
+            leaves,
+            tree.times,
+            block,
+            np.asarray(spans, dtype=np.intp),
+            durations,
         )
+        weights = _normalized_ou_duration(alpha, durations)
+        start = 0
+        for column, (first, last) in enumerate(spans, offset):
+            stop = start + last - first
+            effects[first:last, column] = (
+                design[first:last, column] * weights[start:stop]
+            )
+            start = stop
     return effects
+
+
+def _screen_factor(data, trait, fit):
+    mask = np.isfinite(data.values[:, trait])
+    observed = tuple(
+        i for i, keep in zip(data.tree.compiled.leaf_indices, mask, strict=True) if keep
+    )
+    slopes, innovations, root_variance = covariance_geometry(
+        data.tree, fit.alpha_height, fit.process_variance, fit.root_model
+    )
+    factor = TreeWhitening.build(
+        data.tree.compiled,
+        observed,
+        slopes,
+        innovations,
+        data.variances[mask, trait] + fit.measurement_variance,
+        root_variance=root_variance,
+    )
+    return mask, factor
 
 
 def _whitened_matrices(data, null_fit, memory_limit, *, optimum_increments=False):
@@ -84,23 +118,7 @@ def _whitened_matrices(data, null_fit, memory_limit, *, optimum_increments=False
     branches = tuple(sorted(set(data.tree.branch_ids) - {0}))
     matrices, responses = [], []
     for trait, fit in enumerate(null_fit["fits"]):
-        mask = np.isfinite(data.values[:, trait])
-        observed = tuple(
-            i
-            for i, keep in zip(data.tree.compiled.leaf_indices, mask, strict=True)
-            if keep
-        )
-        slopes, innovations, root_variance = covariance_geometry(
-            data.tree, fit.alpha_height, fit.process_variance, fit.root_model
-        )
-        factor = TreeWhitening.build(
-            data.tree.compiled,
-            observed,
-            slopes,
-            innovations,
-            data.variances[mask, trait] + fit.measurement_variance,
-            root_variance=root_variance,
-        )
+        mask, factor = _screen_factor(data, trait, fit)
         x = np.empty((sum(mask), len(branches)))
         white_squared_norm = 0.0
         block_width = _screen_block_width(factor)
@@ -189,19 +207,101 @@ def _kkt_residual(coefficients, gradient, strength):
     return float(np.max(residual))
 
 
+def _project_block(tree, branches, mask, factor, intercept):
+    white = factor.apply(_interval_design(tree, branches)[mask])
+    squared = float(np.sum(white * white))
+    white -= intercept[:, None] * (intercept @ white)[None, :]
+    return white, squared
+
+
+def _stream_candidates(data, null_fit, branches, count, memory_limit):
+    """Score *every* branch, then rebuild only selected columns for the path."""
+    n, p = data.values.shape
+    # Retained trait matrices, per-branch scores, projected response and
+    # temporary design/rotation buffers (including the internal nodes).
+    reserved = 8 * (n * (p * (count + 1) + 8) + len(branches) * (p + 4))
+    cost = 8 * (4 * n + len(data.tree.branch_ids))
+    width = min(_SCREEN_BLOCK_COLUMNS, (memory_limit - reserved) // cost)
+    if width < 1:
+        raise ValueError(
+            f"Group-lasso screening needs approximately {reserved + cost} bytes; increase --search-memory-mb or reduce the input."
+        )
+    scores = np.empty((len(branches), p))
+    responses, thresholds = [], []
+    for trait, fit in enumerate(null_fit["fits"]):
+        mask, factor = _screen_factor(data, trait, fit)
+        white = factor.apply(
+            np.column_stack((np.ones(mask.sum()), data.values[mask, trait]))
+        )
+        intercept = white[:, 0] / np.linalg.norm(white[:, 0])
+        y = white[:, 1] - intercept * (intercept @ white[:, 1])
+        responses.append(y)
+        norms = np.empty(len(branches))
+        squared = 0.0
+        for first in range(0, len(branches), width):
+            chunk = slice(first, first + width)
+            block, total = _project_block(
+                data.tree, branches[chunk], mask, factor, intercept
+            )
+            squared += total
+            norms[chunk] = np.linalg.norm(block, axis=0)
+            # Normalize before taking the dot product, as in the dense path.
+            np.divide(block, norms[chunk], out=block, where=norms[chunk] > 0)
+            scores[chunk, trait] = block.T @ y
+            del block
+        threshold = np.finfo(float).eps * max(1.0, np.sqrt(squared)) * 100
+        thresholds.append(threshold)
+        scores[norms <= threshold, trait] = 0
+    correlation = np.linalg.norm(scores, axis=1)
+    preliminary = np.argsort(-correlation, kind="stable")[:count]
+    selected = tuple(branches[j] for j in preliminary)
+    matrices = []
+    for trait, fit in enumerate(null_fit["fits"]):
+        mask, factor = _screen_factor(data, trait, fit)
+        intercept = factor.apply(np.ones(mask.sum()))
+        intercept /= np.linalg.norm(intercept)
+        x = np.empty((mask.sum(), count), order="F")
+        for first in range(0, count, width):
+            chunk = slice(first, first + width)
+            block, _ = _project_block(
+                data.tree, selected[chunk], mask, factor, intercept
+            )
+            norms = np.linalg.norm(block, axis=0)
+            keep = norms > thresholds[trait]
+            np.divide(block, norms, out=block, where=keep)
+            block[:, ~keep] = 0
+            x[:, chunk] = block
+            del block
+        matrices.append(x)
+    return matrices, responses, correlation, preliminary
+
+
+def _screen_candidates(data, null_fit, branches, count, memory_limit):
+    n, p = data.values.shape
+    if len(branches) > count and (
+        len(branches) > 2 * _SCREEN_BLOCK_COLUMNS
+        or 8 * n * len(branches) * (p + 4) > memory_limit
+    ):
+        return _stream_candidates(data, null_fit, branches, count, memory_limit)
+    matrices, responses, _ = _whitened_matrices(data, null_fit, memory_limit)
+    gradients = np.column_stack(
+        [x.T @ y for x, y in zip(matrices, responses, strict=True)]
+    )
+    correlation = np.linalg.norm(gradients, axis=1)
+    preliminary = np.argsort(-correlation, kind="stable")[:count]
+    return [x[:, preliminary] for x in matrices], responses, correlation, preliminary
+
+
 def group_lasso_screen(
     data, null_fit, *, pool_size=24, iterations=150, paths=6, memory_limit=512 * 1024**2
 ):
     if pool_size < 1 or iterations < 1 or paths < 1 or memory_limit < 1:
         raise ValueError("Native screening budgets must be positive.")
-    matrices, responses, branches = _whitened_matrices(data, null_fit, memory_limit)
-    gradients = np.column_stack(
-        [x.T @ y for x, y in zip(matrices, responses, strict=True)]
-    )
-    correlation = np.linalg.norm(gradients, axis=1)
+    branches = tuple(sorted(set(data.tree.branch_ids) - {0}))
     preliminary_count = min(len(branches), max(64, 4 * pool_size))
-    preliminary = np.argsort(-correlation, kind="stable")[:preliminary_count]
-    matrices = [x[:, preliminary] for x in matrices]
+    matrices, responses, correlation, preliminary = _screen_candidates(
+        data, null_fit, branches, preliminary_count, memory_limit
+    )
     coefficients = np.zeros((preliminary_count, len(responses)))
     loss, gradient = _loss_gradient(matrices, responses, coefficients)
     maximum = float(np.max(correlation))

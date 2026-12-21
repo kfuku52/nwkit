@@ -1,7 +1,6 @@
 """Independent per-topology GeneRax EVAL fits on one unchanged alignment."""
 
 import gzip
-import hashlib
 import math
 import os
 import shlex
@@ -13,6 +12,7 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
+from nwkit.file_paths import sha256_file
 from nwkit.gene_tree_search_model import topology_key
 from nwkit.reconcile import _validate_rooted_binary_tree
 from nwkit.rooting_state import rooting_output_options
@@ -45,12 +45,16 @@ def read_alignment(path, expected_names, *, subst_model=None):
     opener = gzip.open if str(path).endswith(".gz") else open
     records: dict[str, str] = {}
     current = None
+    pieces: list[str] = []
     with opener(path, "rt", encoding="utf-8-sig") as handle:
         for line in handle:
             line = line.strip()
             if not line:
                 continue
             if line.startswith(">"):
+                if current is not None:
+                    records[current] = "".join(pieces)
+                    pieces.clear()
                 current = line[1:]
                 if (
                     not current
@@ -60,18 +64,20 @@ def read_alignment(path, expected_names, *, subst_model=None):
                     raise ValueError(
                         "Alignment FASTA requires unique, nonempty exact tip IDs without descriptions."
                     )
-                records[current] = ""
             elif current is None:
                 raise ValueError("Alignment must be FASTA.")
             else:
-                if any(c.isspace() for c in line):
+                if len(line.split(maxsplit=1)) > 1:
                     raise ValueError(
                         "Whitespace within alignment sequences is unsupported."
                     )
-                records[current] += line.upper()
-    if set(records) != set(expected_names):
+                pieces.append(line.upper())
+    if current is not None:
+        records[current] = "".join(pieces)
+    expected = set(expected_names)
+    if records.keys() != expected:
         raise ValueError(
-            f"Alignment/tree tip mismatch: missing={sorted(set(expected_names) - records.keys())}, extra={sorted(records.keys() - set(expected_names))}"
+            f"Alignment/tree tip mismatch: missing={sorted(expected - records.keys())}, extra={sorted(records.keys() - expected)}"
         )
     lengths = {len(s) for s in records.values()}
     if len(lengths) != 1 or 0 in lengths:
@@ -245,10 +251,41 @@ def evaluate_candidates(
     timeout=3600,
     rounds=2,
 ):
+    records = read_alignment(alignment, mapping, subst_model=subst_model)
+    return _evaluate_records(
+        candidates,
+        species_tree,
+        mapping,
+        records,
+        workdir,
+        command=command,
+        subst_model=subst_model,
+        rec_model=rec_model,
+        root_policy=root_policy,
+        seed=seed,
+        timeout=timeout,
+        rounds=rounds,
+    )
+
+
+def _evaluate_records(
+    candidates,
+    species_tree,
+    mapping,
+    records,
+    workdir,
+    *,
+    command,
+    subst_model,
+    rec_model,
+    root_policy,
+    seed,
+    timeout,
+    rounds,
+):
     workdir = Path(workdir).resolve()
     # Never reuse a directory containing old scores or overwrite an input there.
     names = tuple(sorted(mapping))
-    records = read_alignment(alignment, names, subst_model=subst_model)
     if len(names) < 3:
         raise ValueError("GeneRax evaluation requires at least three gene tips.")
     if not subst_model or any(c.isspace() for c in subst_model):
@@ -275,7 +312,11 @@ def evaluate_candidates(
         raise ValueError("GeneRax family-file models cannot contain '#'.")
     workdir.mkdir(parents=True, exist_ok=False)
     aligned = workdir / "alignment.fasta"
-    aligned.write_text("".join(f">{n}\n{records[n]}\n" for n in names))
+    with aligned.open("w") as stream:
+        for name in names:
+            stream.write(f">{name}\n")
+            stream.write(records[name])
+            stream.write("\n")
     species = workdir / "species.nwk"
     species.write_text(tree_text(species_tree, declaration=False))
     mapfile = workdir / "mapping.tsv"
@@ -311,7 +352,7 @@ def evaluate_candidates(
     metadata = {
         "rounds": history,
         "best_round_per_topology": best_rounds,
-        "alignment_sha256": hashlib.sha256(aligned.read_bytes()).hexdigest(),
+        "alignment_sha256": sha256_file(aligned),
         "alignment_tips": len(records),
         "alignment_sites": len(next(iter(records.values()))),
         "substitution_model": subst_model,

@@ -10,7 +10,6 @@ from fractions import Fraction
 from typing import Any
 
 from nwkit.clade_mapping import canonical_split, physical_edge_lookup
-from nwkit.draw import _draw_tree
 from nwkit.output_transaction import output_transaction
 from nwkit.root import (
     DEFAULT_TAXONOMY_SOURCE_CHAIN,
@@ -817,6 +816,8 @@ def _resolved_figure_width(tree, requested, font_size, tip_labels):
 
 
 def _draw_root_comparison(tree, evaluations, args):
+    from nwkit.draw import _draw_tree
+
     markers = _rooting_markers(evaluations)
     if not markers:
         raise ValueError("No successful rooting position is available to draw.")

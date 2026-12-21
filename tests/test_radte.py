@@ -228,6 +228,9 @@ def test_parallel_sequence_bootstrap_matches_serial():
         chronology, None, model="hky", matrix=(1 << matrix).astype(np.uint32)
     )
     fit, problem = fit_dates(chronology, likelihood=likelihood, rate_sd=0.4, starts=1)
+    bounds, _ = problem.bounds_and_constraint()
+    assert bounds.lb[0] == chronology.lower[problem.free[0]] + chronology.min_duration
+    assert np.min(chronology.durations(fit.ages)) >= chronology.min_duration
     options = dict(replicates=40, rate_sd=0.4, starts=2, seed=33)
     bootstrap_intervals(fit, problem, **options)
     samples = fit.samples.copy()
@@ -434,7 +437,12 @@ def test_transaction_preserves_previous_generation_on_failure(tmp_path, monkeypa
     inputs = cli_inputs(tmp_path)
     prefix = str(tmp_path / "run")
     argv = ["radte", *inputs, "--reconcile", "lca", "--out-prefix", prefix]
-    main(argv)
+    audit = tmp_path / "audit.jsonl"
+    main([*argv, "--audit", str(audit)])
+    record = json.loads(audit.read_text())
+    expected = set(radte_paths(prefix).values())
+    assert {item["path"] for item in record["planned_outputs"]} == expected
+    assert {item["path"] for item in record["outputs"]} == expected
     old = {key: open(path, "rb").read() for key, path in radte_paths(prefix).items()}
     import nwkit.output_transaction as transactions
 
@@ -508,6 +516,10 @@ def test_duplication_fit_respects_duration_at_fixed_species_boundary():
     fit, problem = fit_dates(chronology, starts=1)
     durations = problem.constraints @ fit.ages
     assert durations.min() >= chronology.min_duration
+    # The bounds already order the two free events on the same lineage.
+    # Final validation still checks every parent-child pair.
+    assert np.all(problem.free_constraints.getnnz(axis=1) <= 1)
+    assert len(durations) == len(chronology.constraint_parent)
     ages = result_tables(chronology, fit)["nodes"].set_index("gene_name").estimated_age
     assert ages["dupB"] == pytest.approx(2 - chronology.scale * chronology.min_duration)
     assert fit.objective == pytest.approx(79.11029667)
@@ -637,3 +649,25 @@ def test_profile_domain_retains_minimum_age_gap_at_calibration():
     profile_intervals(fit, problem)
     assert fit.interval_status == "conditional-profile-calibration-limited"
     assert fit.interval_upper[problem.free[0]] == 0.5 - chronology.min_duration
+
+
+def test_scalar_restart_respects_updated_bounds_and_minimum_duration():
+    from scipy.optimize import linprog
+
+    from nwkit.radte_model import _age_start_vertex
+
+    for max_age, gap in [(30, 1e-10), (35, 1e-10), (35, 0.01)]:
+        chronology = replace(small_chronology(max_age=max_age), min_duration=gap)
+        problem = DatingProblem(chronology)
+        bounds, _ = problem.bounds_and_constraint()
+        for direction in [0.5, -1.2, 2.0]:
+            reference = linprog(
+                [direction],
+                A_ub=-problem.free_constraints,
+                b_ub=-problem.constraint_lower,
+                bounds=list(zip(bounds.lb, bounds.ub, strict=True)),
+                method="highs",
+            )
+            assert reference.success
+            actual = _age_start_vertex(problem, bounds, np.array([direction]))
+            assert actual == reference.x[0]

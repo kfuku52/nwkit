@@ -59,18 +59,32 @@ def test_log_probability_sum_retains_tiny_terms_ties_and_impossible_rows(axis):
     "retention,split_zero,expected_calls",
     [(0.0, False, 0), (0.0, True, 1), (0.4, False, 1), (1.0, False, 1)],
 )
+@pytest.mark.parametrize("full_width", [False, True])
 def test_likelihood_reuses_the_same_event_matrix_across_rate_scales(
-    monkeypatch, retention, split_zero, expected_calls
+    monkeypatch, retention, split_zero, expected_calls, full_width
 ):
     model = CountLikelihood(tree(), [[1, 2], [1, np.nan]], rate_scales=[0.25, 1, 2])
     event = MultiplicationEvent(1, retention, 0.5, 3)
     rates, root, bound = [[0.12, 0.2]], 1.2, 8
     prior = root_probabilities(root, bound)
     emissions = model._emissions(bound)
+    # Test reuse bit-for-bit at each width. Changing the matrix width can
+    # change the summation order of a convolution or matrix multiplication.
+    tip_bounds = {1: 1, 2: 2}
+    if full_width:
+        model._full_tip_maxima = {1: bound, 2: bound}
+        tip_bounds = {}
     observed = [
         model._prune(
             emissions,
-            model.transitions(rates, scale, bound, event, _split_zero_event=split_zero),
+            model.transitions(
+                rates,
+                scale,
+                bound,
+                event,
+                _split_zero_event=split_zero,
+                _tip_bounds=tip_bounds,
+            ),
             prior,
         )
         for scale in model.rate_scales
@@ -173,6 +187,25 @@ def test_log_pure_birth_and_loss_match_exact_combinatorial_weights():
     assert birth[61, 15] == loss[15, 61] == -np.inf
 
 
+def test_family_blocks_own_cache_and_byte_accounting(monkeypatch):
+    model = CountLikelihood(tree(), np.array([[2.0, 3.0], [1.0, np.nan]]))
+    bound = 8
+    limit = (bound + 1) ** 2 * np.dtype(float).itemsize
+    monkeypatch.setattr(wgd_count_model, "_TRANSITION_CACHE_BYTES", limit)
+    model._cached_transition(0.1, 0.2, 0.4, bound)
+    parent_keys = tuple(model._transition_cache)
+    left = model._subset_rows(slice(0, 1))
+    right = model._subset_rows(slice(1, 2))
+    assert not left._transition_cache and left._transition_cache_bytes == 0
+    left._cached_transition(0.1, 0.2, 0.5, bound)
+    left._cached_transition(0.1, 0.2, 0.6, bound)
+    assert not right._transition_cache and right._transition_cache_bytes == 0
+    assert tuple(model._transition_cache) == parent_keys
+    for block in (model, left):
+        assert block._transition_cache_bytes == limit
+        assert sum(x.nbytes for x in block._transition_cache.values()) == limit
+
+
 def test_likelihood_transition_cache_is_bounded_and_preserves_results(monkeypatch):
     model = CountLikelihood(tree(), np.array([[2.0, 3.0], [1.0, np.nan]]))
     rates = np.array([[0.12, 0.17]])
@@ -182,12 +215,16 @@ def test_likelihood_transition_cache_is_bounded_and_preserves_results(monkeypatc
     monkeypatch.setattr(wgd_count_model, "_TRANSITION_CACHE_BYTES", 0)
     expected = model.family_log_likelihoods(rates, 1.4, bound, event)
     assert not model._transition_cache
-    monkeypatch.setattr(wgd_count_model, "_TRANSITION_CACHE_BYTES", 2 * matrix_bytes)
+    monkeypatch.setattr(wgd_count_model, "_TRANSITION_CACHE_BYTES", matrix_bytes)
     np.testing.assert_array_equal(
         model.family_log_likelihoods(rates, 1.4, bound, event), expected
     )
-    assert len(model._transition_cache) == 2
-    assert model._transition_cache_bytes == 2 * matrix_bytes
+    # The square pre-pulse kernel is evicted. The last tip kernel retains
+    # only the columns for counts 0 through 3.
+    cached = tuple(model._transition_cache.values())
+    assert [kernel.shape for kernel in cached] == [(bound + 1, 4)]
+    cached_bytes = sum(kernel.nbytes for kernel in cached)
+    assert model._transition_cache_bytes == cached_bytes < matrix_bytes
     # Public kernels remain independent mutable arrays, even on a cache hit.
     matrix = model.transitions(rates, 1.0, bound)[2]
     matrix[:] = np.nan
@@ -196,7 +233,7 @@ def test_likelihood_transition_cache_is_bounded_and_preserves_results(monkeypatc
     )
     # Oversized entries do not displace the cached working set.
     model._cached_transition(*rates[0], 0.7, 20)
-    assert model._transition_cache_bytes == 2 * matrix_bytes
+    assert model._transition_cache_bytes == cached_bytes
 
 
 def test_transition_cache_separates_log_kernels_and_count_bounds(monkeypatch):
@@ -1007,6 +1044,33 @@ def test_fixed_pulses_match_single_candidate_under_rare_detection(partial):
     )
 
 
+def test_rare_cached_branch_change_recomputes_all_ancestor_messages():
+    design = CountTree(
+        (-1, 0, 1, 1, 0),
+        (0.0, 0.3, 1.0, 0.8, 0.6),
+        (2, 3, 4),
+        ("A", "B", "C"),
+        (0, 1, 2, 3, 4),
+        ("ABC", "AB", "A", "B", "C"),
+    )
+    model = CountLikelihood(
+        design,
+        [[1, 1, 1], [1, np.nan, 2]],
+        detection=[1e-200, 1e-200, 1e-200],
+        branch_groups=(0, 0, 1, 2, 3),
+    )
+    rates = np.tile([0.1, 500.0], (4, 1))
+    cache = []
+    model.family_log_likelihoods(rates, 1.1, 8, _cache=cache)
+    assert len(cache[0][2][0]) == 2
+    rates[1, 1] += 0.01
+    expected = model.family_log_likelihoods(rates, 1.1, 8)
+    actual = model.family_log_likelihoods(
+        rates, 1.1, 8, _cache=cache, _changed_branch=2
+    )
+    np.testing.assert_array_equal(actual, expected)
+
+
 @pytest.mark.parametrize("node", [0, -1, True, 1.5])
 def test_invalid_event_node_is_not_silently_ignored(node):
     with pytest.raises(ValueError, match="positive integer"):
@@ -1029,3 +1093,118 @@ def test_zero_retention_state_check_cannot_hide_split_edge_truncation():
     assert model.log_likelihood(rates, 1.0, 256, zero) == pytest.approx(
         model.log_likelihood(rates, 1.0, 256, tiny), abs=1e-10
     )
+
+
+@pytest.mark.parametrize("detection", [1.0, 0.65])
+@pytest.mark.parametrize("fraction", [None, 0, 0.5, 1])
+@pytest.mark.parametrize("retention", [0.4, 1.0])
+def test_right_censored_likelihood_equals_sum_of_exact_counts(
+    detection, fraction, retention
+):
+    rates = [[0.17, 0.25]]
+    kwargs = dict(detection=[detection, 1], rate_scales=[0.6, 1.4])
+    event = None if fraction is None else MultiplicationEvent(1, retention, fraction)
+    exact = CountLikelihood(tree(), [[i, 1] for i in range(1, 65)], **kwargs)
+    model = CountLikelihood(
+        tree(),
+        [[1, 1], [3, 1], [851, 1], [np.nan, 1]],
+        copy_number_cap=3,
+        copy_number_cap_mode="censored",
+        **kwargs,
+    )
+    ref = exact.family_log_likelihoods(rates, 1.3, 64, event)
+    actual = model.family_log_likelihoods(rates, 1.3, 64, event)
+    np.testing.assert_allclose(
+        actual[:3],
+        [ref[0], logsumexp(ref[2:]), logsumexp(ref[2:])],
+        atol=1e-12,
+        rtol=1e-12,
+    )
+    missing = CountLikelihood(tree(), [[np.nan, 1]], **kwargs)
+    assert actual[3] == pytest.approx(
+        missing.log_likelihood(rates, 1.3, 64, event), abs=1e-12
+    )
+    for scale in model.rate_scales:
+        matrices = model.transitions(rates, scale, 64, event)
+        log_matrices = model._log_transitions(
+            rates, scale, 64, event, factored=True, rows=np.arange(4)
+        )
+        logs = model._prune_log(log_matrices, 1.3, 64, np.arange(4))
+        scaled = model._prune(
+            model._emissions(64), matrices, root_probabilities(1.3, 64)
+        )
+        np.testing.assert_allclose(logs, scaled, atol=1e-12, rtol=1e-12)
+
+
+@pytest.mark.parametrize("cap,rate", [(1, 0.0), (3, 30.0), (86, 1e-6)])
+def test_censored_tip_integrates_unbounded_yule_tail_even_in_log_space(cap, rate):
+    model = CountLikelihood(
+        tree(),
+        [[851, 1]],
+        copy_number_cap=cap,
+        copy_number_cap_mode="censored",
+        branch_groups=(0, 0, 1),
+    )
+    expected = (cap - 1) * np.log(-np.expm1(-rate * 0.4)) if cap > 1 else 0.0
+    assert model.log_likelihood([[rate, 0.0], [0.0, 0.0]], 1, cap + 2) == pytest.approx(
+        expected, abs=1e-11
+    )
+
+
+def test_censoring_requires_explicit_positive_cap():
+    with pytest.raises(ValueError, match="positive"):
+        CountLikelihood(tree(), [[1, 2]], copy_number_cap_mode="censored")
+    with pytest.raises(ValueError, match="cap mode"):
+        CountLikelihood(
+            tree(), [[1, 2]], copy_number_cap=2, copy_number_cap_mode="unknown"
+        )
+
+
+def test_censored_counts_normalize_after_detection_and_ascertainment():
+    data = [row for row in itertools.product(range(4), repeat=2) if all(row)]
+    model = CountLikelihood(
+        tree(),
+        data,
+        copy_number_cap=3,
+        copy_number_cap_mode="censored",
+        detection=[0.3, 0.8],
+        ascertainment="root-clades",
+        rate_scales=[0.4, 1.6],
+        fixed_events=(MultiplicationEvent(1, 0.6, 0.5),),
+    )
+    probabilities = np.exp(model.family_log_likelihoods([[0.4, 0.6]], 1.2, 64))
+    assert probabilities.sum() == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("detection", [1.0, 0.4])
+def test_cap_100_tail_matches_independent_negative_binomial_mixture(detection):
+    from scipy.stats import binom, nbinom
+
+    from nwkit.wgd_count_score import _edge_scores
+
+    # Given k surviving lineages, the detected count is k plus the number
+    # of failures before k successes. Sum over k independently of the
+    # first-crossing recurrence used by pruning.
+    rates = np.array([1.25, 0.2])
+    cap, bound, time = 100, 102, 1.2
+    a, b = birth_death_parameters(*rates, time)
+    denom = 1 - b * (1 - detection)
+    k = np.arange(1, bound + 1)
+    survival = (1 - a) * detection / denom
+    expected = binom.pmf(
+        k[None, :], np.arange(bound + 1)[:, None], survival
+    ) @ nbinom.sf(cap - k - 1, k, (1 - b) / denom)
+
+    def kernel(r):
+        return wgd_count_model._censored_transition(
+            *r, time, bound, cap, detection, log=False
+        )
+
+    matrix = kernel(rates)
+    np.testing.assert_allclose(matrix[:, cap], expected, atol=1e-13, rtol=1e-12)
+    np.testing.assert_allclose(matrix.sum(axis=1), 1, atol=1e-13, rtol=0)
+    score = _edge_scores(rates, time, matrix, detection)
+    for axis in range(2):
+        offset = np.eye(2)[axis] * 1e-5
+        diff = (kernel(rates * np.exp(offset)) - kernel(rates * np.exp(-offset))) / 2e-5
+        np.testing.assert_allclose(score[axis], diff, atol=1e-8, rtol=1e-7)

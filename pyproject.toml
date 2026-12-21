@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77.0.3"]
+requires = ["setuptools>=77.0.3", "Cython>=3.1", "scipy"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,7 +9,7 @@ description = "Phylogenetic tree processing, visualization, and comparative anal
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "LICENSE.aioi"]
 authors = [
   {name = "Kenji Fukushima", email = "kfuku52@gmail.com"},
 ]
@@ -36,12 +36,14 @@ dependencies = [
   "numpy",
   # Finite-input expm nontermination; reproducer and removal condition in DEVELOPMENT.md.
   "scipy!=1.18.0,!=1.18.1",
-  "matplotlib",
-  "Pillow",
 ]
 
 [project.optional-dependencies]
+plot = ["matplotlib", "Pillow"]
+image = ["matplotlib", "Pillow", "CairoSVG"]
 test = [
+  "matplotlib",
+  "Pillow",
   "jsonschema>=4",
   "pypdf>=5",
   "hypothesis>=6.165",
@@ -49,10 +51,11 @@ test = [
   "pytest-xdist>=3.8",
   "pytest-cov>=7",
 ]
-image = ["CairoSVG"]
 # Compatibility alias: XLS parsing is now built in.
 xls = []
 dev = [
+  "matplotlib",
+  "Pillow",
   "jsonschema>=4",
   "pypdf>=5",
   "bandit>=1.9",

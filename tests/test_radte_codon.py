@@ -5,10 +5,28 @@ import pytest
 from scipy.linalg import expm
 from scipy.optimize import approx_fprime
 
-from nwkit.radte_codon import CODONS, DISTANCES, empirical_matrix
+from nwkit.radte_codon import CODONS, DISTANCES, empirical_matrix, state_counts
 from nwkit.radte_sequence import SequenceLikelihood, read_alignment
 from tests.test_radte import small_chronology
 from tests.test_radte_sequence import write_alignment
+
+
+@pytest.mark.parametrize(
+    "dtype,states", [(np.uint32, 4), (np.uint32, 20), (np.uint64, 61)]
+)
+@pytest.mark.parametrize("fractional", [False, True])
+def test_weighted_singletons_include_high_bits_and_exclude_ambiguity(
+    dtype, states, fractional
+):
+    high = 1 << (states - 1)
+    patterns = np.array([[1, high, 3, high], [high | 1, 2, 0, 1]], dtype=dtype)[:, ::-1]
+    weights = np.arange(1, 9, dtype=np.intp)[::2]
+    if fractional:
+        weights = weights / 3.0
+    expected = [
+        np.sum(weights * np.sum(patterns == 1 << i, axis=0)) for i in range(states)
+    ]
+    np.testing.assert_array_equal(state_counts(patterns, weights, states), expected)
 
 
 @pytest.mark.parametrize("model", ["gy94", "ecmk07", "ecmrest"])
@@ -29,6 +47,7 @@ def test_codon_likelihood_gradient_and_normalization(tmp_path, model, frequency)
     )
     lengths = np.array([n.dist for n in c.edges])
     value, gradient = likelihood.value_gradient(lengths)
+    assert likelihood.negative_log_likelihood(lengths) == value
     assert np.isfinite(value)
     np.testing.assert_allclose(
         gradient,

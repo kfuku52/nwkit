@@ -9,6 +9,21 @@ view after changing the tree.
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
+
+
+def pack_children(children):
+    """Contiguous child ranges in the original sibling order for native passes."""
+    offsets = np.empty(len(children) + 1, dtype=np.intp)
+    offsets[0] = 0
+    np.cumsum([len(group) for group in children], out=offsets[1:])
+    indices = np.fromiter(
+        (child for group in children for child in group),
+        dtype=np.intp,
+        count=offsets[-1],
+    )
+    return offsets, indices
+
 
 @dataclass(frozen=True, slots=True)
 class CompiledTree:

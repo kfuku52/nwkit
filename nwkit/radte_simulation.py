@@ -27,7 +27,7 @@ def simulate_rate_lengths(chronology, ages, mean, sd, rho, rng):
 def simulate_sequence_likelihood(exact, lengths, rng, *, chronology=None):
     """Simulate the fitted CTMC and preserve the observed missing-data mask.
 
-    Gamma category is drawn once per site, shared by all branches at that site.
+    A rate category is drawn once per site, shared by all branches at that site.
     The reconstructed likelihood re-estimates empirical frequencies, as the usual
     sequence input route does. Other nuisance refits use the saved fit_settings.
     """
@@ -51,7 +51,11 @@ def simulate_sequence_likelihood(exact, lengths, rng, *, chronology=None):
     ):
         raise ValueError("One finite nonnegative length per rooted edge is required.")
     sites = exact.raw_matrix.shape[1]
-    categories = rng.integers(len(exact.rates), size=sites)
+    categories = (
+        rng.integers(len(exact.rates), size=sites)
+        if exact.rate_mixture == "gamma" and not exact.invariant_fraction
+        else rng.choice(len(exact.rates), sites, p=exact.weights)
+    )
     states = {exact.chronology.gene: rng.choice(len(exact.pi), sites, p=exact.pi)}
     for node in exact.preorder:
         if node is exact.chronology.gene:
@@ -60,6 +64,9 @@ def simulate_sequence_likelihood(exact, lengths, rng, *, chronology=None):
         child = np.empty(sites, dtype=int)
         for category, rate in enumerate(exact.rates):
             selected = np.flatnonzero(categories == category)
+            if rate == 0:
+                child[selected] = parent[selected]
+                continue
             transition, _ = exact.transition(lengths[exact.edge_id[node]], rate)
             transition /= transition.sum(axis=1, keepdims=True)
             cumulative = np.cumsum(transition[parent[selected]], axis=1)
@@ -83,6 +90,7 @@ def simulate_sequence_likelihood(exact, lengths, rng, *, chronology=None):
         gamma_shape=exact.gamma_shape,
         gamma_categories=exact.gamma_categories,
         matrix=matrix,
+        **exact.site_parameters(),
         exchangeabilities=exact.exchangeabilities,
         omega=exact.omega,
         codon_frequencies=exact.codon_frequencies,

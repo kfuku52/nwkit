@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
+from nwkit import _kernels
 from nwkit.clade_index import CladeIndex
 from nwkit.evolution import (
     evolution_model_spec,
@@ -1055,36 +1056,16 @@ def _validated_leaf_values(leaf_names, values_by_leaf):
                 ",".join(missing), ",".join(extra)
             )
         )
-    validated = dict()
-    for name in sorted(expected):
+    validated = np.empty(len(leaf_names))
+    for i, name in enumerate(leaf_names):
         try:
             value = float(values_by_leaf[name])
         except (TypeError, ValueError) as exc:
             raise ValueError("Trait values must be numeric and finite.") from exc
         if not math.isfinite(value):
             raise ValueError("Trait values must be numeric and finite.")
-        validated[name] = value
+        validated[i] = value
     return validated
-
-
-def _require_finite(value, label):
-    if not math.isfinite(value):
-        raise ValueError("A contrast produced a non-finite {}.".format(label))
-    return value
-
-
-def _stable_ancestral_weights(variance1, variance2):
-    scale = max(variance1, variance2)
-    scaled1 = variance1 / scale
-    scaled2 = variance2 / scale
-    denominator = scaled1 + scaled2
-    return scaled2 / denominator, scaled1 / denominator
-
-
-def _stable_adjusted_variance(variance1, variance2):
-    smaller = min(variance1, variance2)
-    larger = max(variance1, variance2)
-    return smaller / (1.0 + smaller / larger)
 
 
 def _weighted_ancestral_value(value, weight, opposite_variance, total_variance):
@@ -1099,108 +1080,69 @@ def _weighted_ancestral_value(value, weight, opposite_variance, total_variance):
 def _prepare_contrast_branches(
     tree, branch_length, evolution_model, evolution_parameter, orientation_by_node
 ):
-    edge_variances = transformed_edge_variances(
-        tree,
-        model=evolution_model,
-        parameter=evolution_parameter,
-        branch_length=branch_length,
+    traversal = _ContrastTraversal(tree, orientation_by_node)
+    parameters = traversal.model_parameters(
+        tree, branch_length, evolution_model, evolution_parameter
     )
-    variance_by_node = {}
-    branches = []
-    for node in tree.traverse(strategy="postorder"):
-        if node.is_leaf:
-            variance_by_node[node] = float(edge_variances[node])
-            continue
-        numerator, denominator = orientation_by_node[node]
-        numerator_variance = variance_by_node[numerator]
-        denominator_variance = variance_by_node[denominator]
-        contrast_variance = numerator_variance + denominator_variance
-        if contrast_variance <= 0.0 or not math.isfinite(contrast_variance):
-            raise ValueError("A contrast has non-positive or non-finite variance.")
-        weight1, weight2 = _stable_ancestral_weights(
-            numerator_variance, denominator_variance
-        )
-        adjusted_variance = _stable_adjusted_variance(
-            numerator_variance, denominator_variance
-        )
-        variance_by_node[node] = _require_finite(
-            adjusted_variance + float(edge_variances[node]),
-            "adjusted variance",
-        )
-        branches.append(
-            (
-                node,
-                numerator,
-                denominator,
-                contrast_variance,
-                weight1,
-                weight2,
-                numerator_variance,
-                denominator_variance,
+    return [
+        (node, *orientation_by_node[node], *row)
+        for node, row in zip(traversal.nodes, parameters.tolist(), strict=True)
+    ]
+
+
+_CONTRAST_VALUES = (
+    "raw_contrast",
+    "contrast_variance",
+    "standardized_contrast",
+    "ancestral_estimate",
+)
+
+
+class _ContrastTraversal:
+    """Postorder arrays shared across traits, indexed by tips then ancestors."""
+
+    def __init__(self, tree, orientation_by_node):
+        leaves = tuple(tree.leaves())
+        self.leaf_names = [str(leaf.name) for leaf in leaves]
+        self.nodes = [
+            node for node in tree.traverse(strategy="postorder") if not node.is_leaf
+        ]
+        self.order = (*leaves, *self.nodes)
+        index = {leaf: i for i, leaf in enumerate(leaves)}
+        children = []
+        for node in self.nodes:
+            a, b = orientation_by_node[node]
+            children.append((index[a], index[b]))
+            index[node] = len(index)
+        self.children = np.asarray(children, dtype=np.intp)
+
+    def model_parameters(self, tree, branch_length, model, parameter):
+        return self.parameters(
+            transformed_edge_variances(
+                tree, model=model, parameter=parameter, branch_length=branch_length
             )
         )
-    return branches
 
-
-def _contrast_coefficients(leaves, branches, sparse_coefficients):
-    coefficient_by_node = {}
-    contrast_coefficient_by_node = {}
-    for index, leaf in enumerate(leaves):
-        if sparse_coefficients:
-            coefficients = sparse.csr_matrix(
-                ([1.0], ([0], [index])), shape=(1, len(leaves))
-            )
-        else:
-            coefficients = np.zeros(len(leaves), dtype=float)
-            coefficients[index] = 1.0
-        coefficient_by_node[leaf] = coefficients
-    for node, numerator, denominator, _, weight1, weight2, _, _ in branches:
-        first = coefficient_by_node.pop(numerator)
-        second = coefficient_by_node.pop(denominator)
-        contrast_coefficient_by_node[node] = first - second
-        coefficient_by_node[node] = weight1 * first + weight2 * second
-    return contrast_coefficient_by_node
-
-
-def _evaluate_contrasts(leaves, values_by_leaf, branches):
-    estimate_by_node = {leaf: values_by_leaf[str(leaf.name)] for leaf in leaves}
-    contrast_by_node = {}
-    for (
-        node,
-        numerator,
-        denominator,
-        contrast_variance,
-        weight1,
-        weight2,
-        numerator_variance,
-        denominator_variance,
-    ) in branches:
-        numerator_estimate = estimate_by_node[numerator]
-        denominator_estimate = estimate_by_node[denominator]
-        raw_contrast = _require_finite(
-            numerator_estimate - denominator_estimate, "raw contrast"
+    def parameters(self, edges):
+        variances = np.fromiter(
+            map(edges.__getitem__, self.order), dtype=float, count=len(self.order)
         )
-        ancestral_estimate = _require_finite(
-            _weighted_ancestral_value(
-                numerator_estimate, weight1, denominator_variance, contrast_variance
-            )
-            + _weighted_ancestral_value(
-                denominator_estimate, weight2, numerator_variance, contrast_variance
-            ),
-            "ancestral estimate",
+        return _kernels.contrast_parameters(self.children, variances)
+
+    def evaluate(self, values, parameters):
+        return _kernels.independent_contrasts(
+            values,
+            self.children,
+            parameters,
+            _weighted_ancestral_value,
         )
-        standardized_contrast = _require_finite(
-            raw_contrast / math.sqrt(contrast_variance),
-            "standardized contrast",
-        )
-        estimate_by_node[node] = ancestral_estimate
-        contrast_by_node[node] = {
-            "raw_contrast": raw_contrast,
-            "contrast_variance": contrast_variance,
-            "standardized_contrast": standardized_contrast,
-            "ancestral_estimate": ancestral_estimate,
-        }
-    return contrast_by_node
+
+    def coefficients(self, selected, parameters, as_sparse):
+        n = len(self.leaf_names)
+        arrays = _kernels.contrast_loadings(n, self.children, parameters, selected)
+        matrix = sparse.csr_matrix(arrays, shape=(len(selected), n))
+        matrix.eliminate_zeros()
+        return matrix if as_sparse else matrix.toarray()
 
 
 def calculate_contrasts(
@@ -1220,22 +1162,30 @@ def calculate_contrasts(
         tree,
         branch_length if evolution_spec.branch_lengths_used else "unit",
     )
-    leaves = tuple(tree.leaves())
-    leaf_names = [str(leaf.name) for leaf in leaves]
-    values = _validated_leaf_values(leaf_names, values_by_leaf)
     if orientation_by_node is None:
         clades = CladeIndex(tree)
         orientation_by_node = _orient_children(tree, clades, reconciliation_by_id=None)
-    branches = _prepare_contrast_branches(
-        tree, branch_length, evolution_model, evolution_parameter, orientation_by_node
+    traversal = _ContrastTraversal(tree, orientation_by_node)
+    tips = _validated_leaf_values(traversal.leaf_names, values_by_leaf)
+    parameters = traversal.model_parameters(
+        tree, branch_length, evolution_model, evolution_parameter
     )
-    contrasts = _evaluate_contrasts(leaves, values, branches)
+    values = traversal.evaluate(tips, parameters)
+    contrasts = {
+        node: dict(zip(_CONTRAST_VALUES, row, strict=True))
+        for node, row in zip(traversal.nodes, values.tolist(), strict=True)
+    }
     if return_coefficients:
-        return (
-            contrasts,
-            _contrast_coefficients(leaves, branches, sparse_coefficients),
-            leaf_names,
+        coefficients = traversal.coefficients(
+            np.arange(len(traversal.nodes), dtype=np.intp),
+            parameters,
+            sparse_coefficients,
         )
+        by_node = {
+            node: coefficients.getrow(i) if sparse_coefficients else coefficients[i]
+            for i, node in enumerate(traversal.nodes)
+        }
+        return contrasts, by_node, traversal.leaf_names
     return contrasts
 
 
@@ -1324,8 +1274,8 @@ def _contrast_sampling_representation(coefficients, leaf_names, value, trait):
 
 def _sampling_covariance_table(
     table,
-    coefficient_by_trait_and_clade,
-    leaf_names_by_trait,
+    coefficients,
+    leaf_names,
     sampling_covariance_by_trait,
     replicate_model_by_trait,
     tip_summary,
@@ -1351,16 +1301,6 @@ def _sampling_covariance_table(
         row_indices = trait_rows.index
         contrast_ids = trait_rows["branch_clade_id"].map(str).to_numpy()
         tree_ids = trait_rows["tree_id"].map(str).to_numpy()
-        leaf_names = leaf_names_by_trait[trait]
-        coefficient_values = [
-            coefficient_by_trait_and_clade[(trait, contrast_id)]
-            for contrast_id in contrast_ids
-        ]
-        coefficients = (
-            sparse.vstack(coefficient_values, format="csr")
-            if any(sparse.issparse(value) for value in coefficient_values)
-            else np.vstack(coefficient_values)
-        )
         (
             diagonal_sampling,
             contrast_factor,
@@ -1467,14 +1407,11 @@ def _contrast_factor_covariance_table(
 def _prune_sparse_factor_loadings(factor):
     """Drop roundoff-scale loadings while retaining row covariance numerically."""
     factor = sparse.csr_matrix(factor, dtype=float).copy()
-    relative_tolerance = np.finfo(float).eps * 16.0
-    for row in range(factor.shape[0]):
-        start, stop = factor.indptr[row : row + 2]
-        if start == stop:
-            continue
-        values = factor.data[start:stop]
-        tolerance = relative_tolerance * float(np.max(np.abs(values)))
-        values[np.abs(values) <= tolerance] = 0.0
+    _kernels.prune_factor_rows(
+        np.asarray(factor.indptr, dtype=np.intp),
+        factor.data,
+        np.finfo(float).eps * 16.0,
+    )
     factor.eliminate_zeros()
     return factor
 
@@ -1523,26 +1460,12 @@ def build_contrast_table(
     branch_ids = assign_branch_ids(tree)
     clades = CladeIndex(tree)
     orientation_by_node = _orient_children(tree, clades, reconciliation_by_id)
-    leaves = tuple(tree.leaves())
-    leaf_names = [str(leaf.name) for leaf in leaves]
-    branches = (
-        _prepare_contrast_branches(
-            tree,
-            branch_length,
-            evolution_model,
-            evolution_parameter,
-            orientation_by_node,
+    traversal = _ContrastTraversal(tree, orientation_by_node)
+    parameters = (
+        traversal.model_parameters(
+            tree, branch_length, evolution_model, evolution_parameter
         )
         if values_by_trait
-        else ()
-    )
-    contrast_coefficients = (
-        _contrast_coefficients(
-            leaves,
-            branches,
-            len(leaves) > MAX_FULL_SAMPLING_COVARIANCE_CONTRASTS,
-        )
-        if sampling_covariance_by_trait is not None and values_by_trait
         else None
     )
     metadata_rows = (
@@ -1570,23 +1493,12 @@ def build_contrast_table(
         if evolution_spec.branch_lengths_used
         else "not-applicable",
     }
-    rows = list()
-    coefficient_by_trait_and_clade = {}
-    leaf_names_by_trait = {}
-    for trait, values_by_leaf in values_by_trait.items():
-        contrasts = _evaluate_contrasts(
-            leaves, _validated_leaf_values(leaf_names, values_by_leaf), branches
-        )
-        if contrast_coefficients is not None:
-            leaf_names_by_trait[trait] = leaf_names
-        for node, metadata in metadata_rows:
-            rows.append(
-                {**metadata, **evolution_columns, "trait": trait, **contrasts[node]}
-            )
-            if contrast_coefficients is not None:
-                coefficient_by_trait_and_clade[(trait, metadata["branch_clade_id"])] = (
-                    contrast_coefficients[node]
-                )
+    index = {node: i for i, node in enumerate(traversal.nodes)}
+    selected = np.asarray([index[node] for node, _ in metadata_rows], dtype=np.intp)
+    values = np.empty((len(values_by_trait), len(selected), len(_CONTRAST_VALUES)))
+    for i, trait_values in enumerate(values_by_trait.values()):
+        tips = _validated_leaf_values(traversal.leaf_names, trait_values)
+        values[i] = traversal.evaluate(tips, parameters)[selected]
     columns = list(BASE_CONTRAST_COLUMNS)
     if reconciliation_by_id is not None:
         columns = (
@@ -1594,7 +1506,25 @@ def build_contrast_table(
             + RECONCILIATION_CONTEXT_COLUMNS
             + BASE_CONTRAST_COLUMNS[4:]
         )
-    table = pd.DataFrame(rows, columns=columns)
+    if metadata_rows:
+        # All traits share clade metadata and output order. Construct columns
+        # directly instead of copying every reconciliation record per trait.
+        data = {
+            key: [row[key] for _, row in metadata_rows] * len(values)
+            for key in metadata_rows[0][1]
+        }
+        data.update(evolution_columns)
+        data["trait"] = [trait for trait in values_by_trait for _ in metadata_rows]
+        data.update(
+            zip(
+                _CONTRAST_VALUES,
+                values.reshape(-1, len(_CONTRAST_VALUES)).T,
+                strict=True,
+            )
+        )
+        table = pd.DataFrame(data, columns=columns)
+    else:
+        table = pd.DataFrame(columns=columns)
     covariance_table = pd.DataFrame(columns=SAMPLING_COVARIANCE_COLUMNS)
     if sampling_covariance_by_trait is not None:
         if replicate_model_by_trait is None:
@@ -1603,8 +1533,14 @@ def build_contrast_table(
             )
         table, covariance_table = _sampling_covariance_table(
             table,
-            coefficient_by_trait_and_clade,
-            leaf_names_by_trait,
+            traversal.coefficients(
+                selected,
+                parameters,
+                len(traversal.leaf_names) > MAX_FULL_SAMPLING_COVARIANCE_CONTRASTS,
+            )
+            if metadata_rows
+            else None,
+            traversal.leaf_names,
             sampling_covariance_by_trait,
             replicate_model_by_trait,
             tip_summary,

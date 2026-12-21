@@ -52,6 +52,22 @@ their parser defaults unless supplied explicitly; model/configuration input
 files are read only by the options that name them. The optional IQ-TREE worker
 has its own [CLI/environment/PATH precedence](IQTREE_LIBRARY.md#runtime-selection).
 
+`NWKIT_COVARIANCE_THREADS` sets a positive integer thread limit for Gaussian
+covariance matrices with unit branch loadings, including Brownian motion.
+The default limit is four. Set it to one for serial calculation. Parallel
+execution requires at least 512 requested nodes on the main thread outside
+a Python multiprocessing worker. The pool is also limited by the available
+CPU count and one thread per 128 rows. This setting leaves BLAS and command
+worker options unchanged.
+
+`NWKIT_MAD_THREADS` sets a positive integer thread limit for
+`root --method mad` (default four). Set it to one for serial calculation.
+Parallel pair calculations require at least 2,048 effective tips, on the
+main thread outside a multiprocessing worker. The limit is also bounded by
+available CPUs and one thread per 1,024 tips. Floating-point terms are
+summed in serial tip order. The fixed-point path uses independent integer
+accumulators. Extreme distances that need Python integers remain serial.
+
 `image` also reads `NWKIT_IMAGE_LOOKUP_WORKERS` and
 `NWKIT_IMAGE_DOWNLOAD_WORKERS` as positive integer worker counts, capped at the
 number of species. Download workers default to four; lookup workers default to
@@ -529,9 +545,8 @@ The nearest annotated ancestor supplies the colour until a nested annotation
 overrides it. A root annotation can colour all descendants. The default scope
 `branch` applies a colour only to an annotated incoming branch. Branch widths
 are controlled separately by `--branch-width` and `--branch-width-property`.
-SVG uses the
-standard installation. Panel PDF and 300-dpi PNG export use the existing
-`nwkit[image]` extra and native Cairo.
+Panel SVG output requires [`nwkit[plot]`](../../README.md#optional-graphics).
+Panel PDF and 300-dpi PNG export require the `nwkit[image]` extra and native Cairo.
 
 `draw --node-label-property branch_id --node-label-target all` computes the same
 input-tree IDs as `nwk2table` and `asr`. Labels are integers and are assigned before
@@ -830,3 +845,21 @@ refitted `null_grid`; JSON records per-point results, total work and the
 finite-grid restriction. Neither method calibrates an omitted inference-error
 process or arbitrary off-grid nuisance parameters.
 See [locus DL + ILS](MUL_LOCUS_MC.md) for the complete observation contract.
+
+## Chaining tree operations
+
+- `root --label-internal yes` assigns unique internal labels on the selected
+  tree. Reconciliation candidates keep the original unlabeled-output contract.
+- `subtree --smallest yes` reads a Newick collection. It emits the subtree
+  with the fewest leaves and reports the range and one-based winner on stderr.
+  The first minimum wins. Each tree must contain all seed leaves.
+- `prune --keep-file FILE` accepts literal leaf names, one per line. Blank
+  lines and duplicate names are ignored. An empty set is an error. Use
+  `--clean-root yes` to remove the root length and collapse singletons even
+  if no tips were removed. Pruning writes branch lengths with round-trip
+  precision so dated trees retain equal root-to-tip distances. Use `--preserve-properties yes` for NHX trees.
+- `intersection` accepts gzip FASTA files with the `.gz` suffix for input
+  and output. `--drop-internal-support yes` leaves internal names intact.
+  `mark` and `sanitize` accept `--clear-internal yes` to clear internal names
+  and supports before processing. `mark --remove-singleton yes` collapses
+  single-child nodes after marking. RADTE can also read gzip FASTA alignments.

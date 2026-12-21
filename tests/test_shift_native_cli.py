@@ -229,6 +229,11 @@ def test_native_alpha_limit_is_not_serialized_as_infinity(native_inputs, tmp_pat
 def test_native_search_cli_and_resume_reject_changed_input(
     native_inputs, tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(
+        "nwkit.shift_native_provenance.__file__", str(tmp_path / "source.py")
+    )
+    drawing = tmp_path / "draw.py"
+    drawing.write_text("line_width = 1\n")
     index = native_inputs.index("--regime-map")
     del native_inputs[index : index + 2]
     native_inputs.extend(["--max-shifts", "1", "--calibration-replicates", "19"])
@@ -249,6 +254,7 @@ def test_native_search_cli_and_resume_reject_changed_input(
         raise AssertionError("Resume unexpectedly reran inference")
 
     monkeypatch.setattr("nwkit.shift_native_selection.select_native", forbidden)
+    drawing.write_text("line_width = 2\n")
     main(native_inputs)
     assert json.loads((tmp_path / "resumed.json").read_text()) == model
     table = pd.read_csv(tmp_path / "traits.tsv", sep="\t")

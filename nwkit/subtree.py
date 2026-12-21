@@ -4,18 +4,40 @@ from nwkit.util import (
     annotate_duplication_confidence_and_count_species,
     annotate_scientific_names,
     read_tree,
+    read_tree_strings,
     validate_unique_named_leaves,
     write_tree,
 )
 
 
 def subtree_main(args):
-    tree = read_tree(
-        args.infile,
-        args.format,
-        args.quoted_node_names,
-        rooted=getattr(args, "input_rooted", "auto"),
-    )
+    multiple = getattr(args, "smallest", False)
+    inputs = read_tree_strings(args.infile) if multiple else (args.infile,)
+    if not inputs:
+        raise ValueError("Expected at least one candidate tree.")
+    best = None
+    minimum = maximum = winner = 0
+    for i, source in enumerate(inputs, 1):
+        tree = read_tree(
+            source,
+            args.format,
+            args.quoted_node_names,
+            quiet=multiple,
+            rooted=getattr(args, "input_rooted", "auto"),
+        )
+        subtree = _select_subtree(tree, args)
+        count = sum(1 for _ in subtree.leaves())
+        if best is None or count < minimum:
+            best, minimum, winner = subtree, count, i
+        maximum = max(maximum, count)
+    if multiple:
+        sys.stderr.write(
+            f"Candidate trees: {len(inputs)}, smallest: {minimum}, largest: {maximum}, selected: {winner}\n"
+        )
+    write_tree(best, args, format=args.outformat)
+
+
+def _select_subtree(tree, args):
     validate_unique_named_leaves(
         tree,
         option_name="--infile",
@@ -86,4 +108,4 @@ def subtree_main(args):
         )
     else:
         subtree = mrca
-    write_tree(subtree, args, format=args.outformat)
+    return subtree

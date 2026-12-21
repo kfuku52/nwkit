@@ -1,7 +1,6 @@
 import math
 import sys
 from itertools import repeat
-from typing import Any
 
 import pandas as pd
 from ete4 import Tree
@@ -77,47 +76,30 @@ def _validate_parent_map(parent_by_id, root_id):
     for branch_id in parent_by_id:
         if branch_id in resolved:
             continue
-        path: list[Any] = []
-        path_indexes = {}
+        path = set()
         current = branch_id
         while current not in resolved:
-            if current in path_indexes:
+            if current in path:
                 raise ValueError(
                     "The parent-child table contains a cycle involving branch_id {}.".format(
                         branch_id
                     )
                 )
-            path_indexes[current] = len(path)
-            path.append(current)
-            parent_id = parent_by_id.get(current)
-            if parent_id is None:
+            path.add(current)
+            if current not in parent_by_id:
                 raise ValueError(
-                    "Parent branch_id not found for branch_id {}.".format(branch_id)
+                    f"Parent branch_id {current} was not found in the table."
                 )
-            if parent_id == -1:
-                raise ValueError(
-                    "branch_id {} is disconnected from the root.".format(branch_id)
-                )
-            if parent_id not in parent_by_id:
-                raise ValueError(
-                    "Parent branch_id {} was not found in the table.".format(parent_id)
-                )
-            current = parent_id
+            current = parent_by_id[current]
         resolved.update(path)
 
 
-def _resolve_output_format(args, child_ids, records_by_id):
-    internal_ids = {
-        branch_id for branch_id, children in child_ids.items() if len(children) > 0
-    }
-    has_internal_names = any(
-        records_by_id[branch_id]["name"] != "" for branch_id in internal_ids
-    )
-    has_internal_support = any(
-        records_by_id[branch_id]["support"] is not None for branch_id in internal_ids
-    )
+def _resolve_output_format(args, nodes, parents):
     if args.outformat != "auto":
         return args.outformat
+    internal_ids = set(parents.values()) - {-1}
+    has_internal_names = any(nodes[i].name for i in internal_ids)
+    has_internal_support = any(nodes[i].support is not None for i in internal_ids)
     if has_internal_support and has_internal_names:
         sys.stderr.write(
             "Warning: Auto output format resolved to 0 because the table contains support values; "
@@ -127,13 +109,6 @@ def _resolve_output_format(args, child_ids, records_by_id):
     if has_internal_support:
         return 0
     return 1
-
-
-def _restore_table_rooting(nodes, records, root_id):
-    for record in records:
-        if record["rooted"]:
-            nodes[record["branch_id"]].props[ROOTED_PROP] = record["rooted"]
-    apply_input_rooting(nodes[root_id])
 
 
 def table2nwk_main(args):
@@ -146,9 +121,9 @@ def table2nwk_main(args):
         raise ValueError(
             "Missing required column(s): {}".format(", ".join(missing_columns))
         )
-    records = list()
-    seen_branch_ids = set()
-    root_ids = list()
+    nodes = {}
+    parents = {}
+    root_ids = []
     row_columns = [
         table.get(column, repeat("", len(table)))
         for column in ("branch_id", "parent", "name", "dist", "support", "rooted")
@@ -159,66 +134,34 @@ def table2nwk_main(args):
         if _is_empty(branch_value):
             raise ValueError("Column 'branch_id' must not contain missing values.")
         branch_id = _parse_int(branch_value, "branch_id")
-        if branch_id in seen_branch_ids:
+        if branch_id in nodes:
             raise ValueError("Duplicated 'branch_id' values are not supported.")
-        seen_branch_ids.add(branch_id)
         parent_id = (
             -1 if _is_empty(parent_value) else _parse_int(parent_value, "parent")
         )
         if parent_id == -1:
             root_ids.append(branch_id)
-        record = {
-            "branch_id": branch_id,
-            "parent": parent_id,
-            "name": _normalize_name(name),
-            "dist": _parse_optional_float(dist, "dist"),
-            "support": _parse_optional_float(support, "support"),
-            "rooted": str(rooted).strip(),
-        }
-        records.append(record)
+        node = Tree()
+        node.name = _normalize_name(name)
+        node.dist = _parse_optional_float(dist, "dist")
+        node.support = _parse_optional_float(support, "support")
+        if str(rooted).strip():
+            node.props[ROOTED_PROP] = str(rooted).strip()
+        nodes[branch_id] = node
+        parents[branch_id] = parent_id
     if len(root_ids) != 1:
         raise ValueError(
             "The table must contain exactly one root row with parent = -1."
         )
     root_id = root_ids[0]
-    records_by_id = {record["branch_id"]: record for record in records}
-    parent_by_id = {record["branch_id"]: record["parent"] for record in records}
-    for record in records:
-        parent_id = record["parent"]
-        if (parent_id != -1) and (parent_id not in records_by_id):
-            raise ValueError(
-                "Parent branch_id {} was not found in the table.".format(parent_id)
-            )
-    _validate_parent_map(parent_by_id, root_id)
-    child_ids: dict[Any, list[Any]] = {}
-    for record in records:
-        child_ids.setdefault(record["branch_id"], list())
-    for record in records:
-        parent_id = record["parent"]
-        if parent_id == -1:
-            continue
-        child_ids[parent_id].append(record["branch_id"])
-    nodes = dict()
-    for record in records:
-        node = Tree()
-        node.name = record["name"]
-        node.dist = record["dist"]
-        if record["support"] is None:
-            node.support = (
-                None if record["branch_id"] == root_id else MISSING_SUPPORT_VALUE
-            )
-        else:
-            node.support = record["support"]
-        nodes[record["branch_id"]] = node
-    for record in records:
-        parent_id = record["parent"]
-        if parent_id == -1:
-            continue
-        nodes[parent_id].add_child(child=nodes[record["branch_id"]])
-    output_tree = nodes[root_id]
-    _restore_table_rooting(nodes, records, root_id)
-    output_format = _resolve_output_format(args, child_ids, records_by_id)
-    output_tree.props[TREE_FORMAT_PROP] = int(output_format)
-    for node in output_tree.traverse():
+    _validate_parent_map(parents, root_id)
+    output_format = _resolve_output_format(args, nodes, parents)
+    for branch_id, node in nodes.items():
         node.props[TREE_FORMAT_PROP] = int(output_format)
-    write_tree(output_tree, args, format=output_format)
+        if branch_id != root_id:
+            if node.support is None:
+                node.support = MISSING_SUPPORT_VALUE
+            nodes[parents[branch_id]].add_child(child=node)
+    tree = nodes[root_id]
+    apply_input_rooting(tree)
+    write_tree(tree, args, format=output_format)
