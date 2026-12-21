@@ -4,6 +4,10 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## 0.50.12 (2026-12-21)
+
+- Dependabot dependency update (automated metadata).
+
 ## [0.50.11] - 2026-12-16
 
 - Reduce startup time and memory for [pairwise Ks estimation](docs/guides/KSD.md)
