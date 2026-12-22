@@ -4,6 +4,13 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.14] - 2026-12-22
+
+- Label a tree scale with `nwkit draw --scale-bar-unit` without changing
+  branch lengths. The layout report records the displayed unit.
+- Add square tip markers, adjustable marker sizes and an optional symbol
+  legend to [circular annotations](docs/guides/CIRCULAR_ANNOTATIONS.md).
+
 ## [0.50.13] - 2026-12-21
 
 - Add [sparse labels and clade arcs](docs/guides/CIRCULAR_ANNOTATIONS.md)

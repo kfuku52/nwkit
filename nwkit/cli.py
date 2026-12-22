@@ -2589,7 +2589,17 @@ pdraw.add_argument(
     metavar="none|auto|FLOAT",
     default="none",
     type=str,
-    help="default=%(default)s: Add an exact scale to a layout with directly measurable branch-length segments.",
+    help="default=%(default)s: Add an exact scale to a layout with directly measurable branch-length segments. Use --scale-bar-unit to label it.",
+)
+pdraw.add_argument(
+    "--scale-bar-unit",
+    "--scale_bar_unit",
+    dest="scale_bar_unit",
+    metavar="TEXT",
+    default=None,
+    type=str,
+    help="Append TEXT to the --scale-bar value, e.g. substitutions/site or Ma. "
+    "Overrides --branch-length-unit for the bar only. An empty string hides the unit.",
 )
 pdraw.add_argument(
     "--depth-guide",
@@ -2779,7 +2789,7 @@ pdraw.add_argument(
     "--circular-annotations",
     "--circular_annotations",
     metavar="TSV",
-    help="Select tip labels and clade arcs for --layout circular. Columns: node, label, radius, weight, color, marker, placement. Replaces ordinary tip labels.",
+    help="Select tip labels and clade arcs for --layout circular. Columns: node, label, radius, weight, color, marker, marker_size, placement, legend. Replaces ordinary tip labels. Nonempty legend entries replace the automatic key with a marker key.",
 )
 pdraw.add_argument(
     "--tip-spacing",

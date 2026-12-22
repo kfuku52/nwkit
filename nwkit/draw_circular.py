@@ -10,9 +10,12 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from matplotlib.colors import is_color_like
+from matplotlib.colors import is_color_like, to_rgba
+from matplotlib.lines import Line2D
 
 from nwkit.draw_quality import DrawingArtist
+
+_MARKERS = {"circle": ("o", 0.44), "diamond": ("D", 0.70), "square": ("s", 0.48)}
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,8 @@ class CircularAnnotation:
     weight: float | None
     marker: str
     placement: str
+    legend: str = ""
+    marker_size: float | None = None
 
 
 def _positive(value, column):
@@ -44,8 +49,14 @@ def _entry(node, row):
     if not is_color_like(color):
         raise ValueError(f"Invalid circular annotation color for {node.name}: {color}")
     marker = row.get("marker", "")
-    if marker not in {"", "circle", "diamond"}:
-        raise ValueError("Circular marker must be circle, diamond or empty.")
+    if marker and marker not in _MARKERS:
+        raise ValueError("Circular marker must be circle, diamond, square or empty.")
+    legend = row.get("legend", "")
+    marker_size = _positive(row.get("marker_size"), "marker_size")
+    if (legend or marker_size) and not marker:
+        raise ValueError(
+            f"Circular legend or marker_size needs a marker for {node.name}."
+        )
     radius = _positive(row.get("radius"), "radius")
     weight = _positive(row.get("weight"), "weight")
     label = row.get("label", "")
@@ -53,7 +64,9 @@ def _entry(node, row):
         raise ValueError("Clade arcs need a radius and cannot have tip weights.")
     if node.is_leaf and not (label or marker or weight):
         raise ValueError("Circular tips need a label, marker or weight.")
-    return CircularAnnotation(label, color, radius, weight, marker, placement)
+    return CircularAnnotation(
+        label, color, radius, weight, marker, placement, legend, marker_size
+    )
 
 
 def _annotation_rows(stream):
@@ -63,7 +76,17 @@ def _annotation_rows(stream):
         header = next((r for r in reader if r), [])
         if header:
             header[0] = header[0].removeprefix("\ufeff")
-        columns = {"node", "label", "color", "radius", "weight", "marker", "placement"}
+        columns = {
+            "node",
+            "label",
+            "color",
+            "radius",
+            "weight",
+            "marker",
+            "marker_size",
+            "placement",
+            "legend",
+        }
         if (
             "node" not in header
             or set(header) - columns
@@ -108,6 +131,7 @@ def read_circular_annotations(path, tree, *, layout, packing, densitree, tip_spa
         if path == "-"
         else Path(path).open(encoding="utf-8-sig", newline="")
     )
+    legend_styles: dict[str, tuple[str, float | None, tuple[float, ...]]] = {}
     with source as stream:
         for row in _annotation_rows(stream):
             name = row.get("node", "")
@@ -118,7 +142,14 @@ def read_circular_annotations(path, tree, *, layout, packing, densitree, tip_spa
             node = nodes[name][0]
             if node in entries:
                 raise ValueError(f"Duplicate circular annotation node: {name}")
-            entries[node] = _entry(node, row)
+            entry = _entry(node, row)
+            if entry.legend:
+                style = (entry.marker, entry.marker_size, to_rgba(entry.color))
+                if legend_styles.setdefault(entry.legend, style) != style:
+                    raise ValueError(
+                        f"Conflicting circular legend styles for {entry.legend}."
+                    )
+            entries[node] = entry
     if not entries:
         raise ValueError("--circular-annotations requires a nonempty node table.")
     return entries
@@ -200,7 +231,31 @@ def _draw_arc(frame, layout, node, entry, size, unit):
         )
 
 
-def draw_circular_annotations(frame, layout, entries, font_size, italic):
+def _draw_marker_legend(frame, handles, size):
+    artist = frame.ax.legend(
+        handles=list(handles.values()),
+        labels=list(handles),
+        loc="upper left",
+        bbox_to_anchor=(0.022, 0.978),
+        bbox_transform=frame.fig.transFigure,
+        fontsize=size * 1.13,
+        markerscale=1.45,
+        frameon=False,
+        borderaxespad=0,
+        borderpad=0,
+        labelspacing=0.5,
+        handlelength=1,
+        handletextpad=0.45,
+    )
+    for text in artist.get_texts():
+        text.set_parse_math(False)
+    # This legend sits inside the canvas, so check it against branches as well.
+    frame.drawing_artists.append(
+        DrawingArtist(artist, kind="circular_legend", priority=100)
+    )
+
+
+def draw_circular_annotations(frame, layout, entries, font_size, italic, legend=True):
     """Center the annotated tree, retaining its branch-length transform."""
     limit = max(
         [math.hypot(layout.xcoord[n], layout.ycoord[n]) for n in layout.xcoord]
@@ -218,19 +273,26 @@ def draw_circular_annotations(frame, layout, entries, font_size, italic):
     frame.ax.set_position([0, 0, 1, 1])
     frame.ax.set_xlim(-extent, extent)
     frame.ax.set_ylim(-extent, extent)
+    handles: dict[str, Line2D] = {}
     for node, entry in entries.items():
         if entry.marker:
-            frame.ax.plot(
+            symbol, scale = _MARKERS[entry.marker]
+            (handle,) = frame.ax.plot(
                 layout.xcoord[node],
                 layout.ycoord[node],
-                marker="o" if entry.marker == "circle" else "D",
+                marker=symbol,
+                linestyle="none",
                 color=entry.color,
-                markersize=size * (0.44 if entry.marker == "circle" else 0.70),
+                markersize=entry.marker_size or size * scale,
                 markeredgewidth=0.3,
                 markeredgecolor="white",
                 zorder=6,
             )
+            if entry.legend:
+                handles.setdefault(entry.legend, handle)
         if not node.is_leaf:
             _draw_arc(frame, layout, node, entry, size, unit)
         elif entry.label:
             _draw_tip(frame, layout, node, entry, size, unit, italic)
+    if legend and handles:
+        _draw_marker_legend(frame, handles, size)

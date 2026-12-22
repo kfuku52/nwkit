@@ -415,6 +415,7 @@ def _draw_tree(
     transactional_output=True,
     branch_color_scope="branch",
     circular_annotations=None,
+    scale_bar_unit=None,
 ):
     _apply_font_style(font_size=font_size, font_family=font_family)
     circular_entries = read_circular_annotations(
@@ -506,6 +507,10 @@ def _draw_tree(
         scale_bar=scale_bar,
         tree=tree,
     )
+    # Scale bars and depth guides use disjoint layouts. Resolve the displayed
+    # unit once so the renderer and the layout report always agree.
+    if depths.requested_scale_bar is not None and scale_bar_unit is not None:
+        branch_length_unit = scale_bar_unit.strip()
 
     panels = _prepare_drawing_panels(
         depths=depths,
@@ -529,6 +534,7 @@ def _draw_tree(
         tree=tree,
     )
 
+    automatic_legend = legend and not any(e.legend for e in circular_entries.values())
     spacing = _prepare_drawing_spacing(
         annotations=annotations,
         depths=depths,
@@ -541,7 +547,7 @@ def _draw_tree(
         branch_width_property=branch_width_property,
         figure_height=figure_height,
         group_color_by_name=group_color_by_name,
-        legend=legend,
+        legend=automatic_legend,
         node_type_by_node=node_type_by_node,
         tip_badge_property=tip_badge_property,
         tip_image_by_leaf=tip_image_by_leaf,
@@ -659,7 +665,7 @@ def _draw_tree(
     _draw_tree_legend(
         font_style=font_style,
         frame=frame,
-        legend=legend,
+        legend=automatic_legend,
         legend_columns=legend_columns,
         legend_handles=legend_handles,
         legend_position=legend_position,
@@ -737,6 +743,7 @@ def _draw_tree(
             circular_entries,
             font_size,
             tip_label_font_style == "italic",
+            legend,
         )
 
     _draw_distance_guides(
@@ -1133,6 +1140,7 @@ def draw_main(args):
         unrooted_method=getattr(args, "unrooted_method", "equal-angle"),
         daylight_iterations=getattr(args, "daylight_iterations", 5),
         scale_bar=getattr(args, "scale_bar", "none"),
+        scale_bar_unit=getattr(args, "scale_bar_unit", None),
         depth_guide=getattr(args, "depth_guide", "none"),
         branch_length_unit=getattr(args, "branch_length_unit", ""),
         branch_width=getattr(args, "branch_width", 0.8),

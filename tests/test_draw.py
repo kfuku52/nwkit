@@ -1722,6 +1722,7 @@ class TestDrawMain:
                 species_overlap_node_plot="no",
                 depth_guide="1",
                 branch_length_unit="substitutions/site",
+                scale_bar_unit="subs/site",
                 layout_report=str(report_path),
                 figure_width=5.0,
                 figure_height=4.0,
@@ -1731,6 +1732,10 @@ class TestDrawMain:
         svg = outfile.read_text(encoding="utf-8")
         report = json.loads(report_path.read_text(encoding="utf-8"))
         assert "root-to-node distance" in svg.lower()
+        assert "substitutions/site" in svg
+        assert "subs/site" not in svg
+        assert report["branch_length_unit"] == "substitutions/site"
+        assert report["scale_bar"] is None
         assert report["depth_guide_interval"] == pytest.approx(1.0)
         assert report["depth_guide_type"] == guide_type
         assert report["branch_length_encoding"] == encoding
