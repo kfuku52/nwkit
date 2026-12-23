@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    import numpy as np
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
     from matplotlib.lines import Line2D
     from matplotlib.text import Text
+    from matplotlib.transforms import TransformedPath
 
     from nwkit.draw_layouts import TreeDrawingLayout
     from nwkit.draw_quality import DrawingArtist
@@ -35,6 +37,14 @@ class AnnotationOptions:
     node_label_filters: list[str]
     node_label_decimals: int
     node_label_prefix: str
+
+
+@dataclass(frozen=True)
+class NodeMarkers:
+    """Internal vertices and their RGBA colors in drawing order."""
+
+    colors_by_node: dict[Any, np.ndarray]
+    diameter_pt: float
 
 
 @dataclass(frozen=True)
@@ -166,7 +176,14 @@ class RenderFrame:
     fig: Figure
     ax: Axes
     drawing_artists: list[DrawingArtist]
-    branch_lines: list[tuple[Any, Line2D]]
+    branch_lines: list[tuple[Any, Line2D | TransformedPath]]
+    node_markers: NodeMarkers | None = None
+
+    def node_symbol_zorder(self, node, default: float) -> float:
+        """Keep other symbols below the numeric fill only at shared vertices."""
+        if self.node_markers and node in self.node_markers.colors_by_node:
+            return 2.4
+        return default
 
 
 @dataclass(frozen=True)

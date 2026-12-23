@@ -2896,6 +2896,43 @@ pdraw.add_argument(
     help="default=None: Badge text used when --tip-badge-property is absent or empty; missing badges are otherwise omitted.",
 )
 pdraw.add_argument(
+    "--node-marker-property",
+    "--node_marker_property",
+    metavar="PROPERTY",
+    help='Color circles at non-root internal nodes by a finite numeric NHX property or "support" for Newick support. Off by default.',
+)
+pdraw.add_argument(
+    "--node-marker-palette",
+    "--node_marker_palette",
+    metavar="STR",
+    default="viridis",
+    help="default=%(default)s: Matplotlib colormap for --node-marker-property.",
+)
+pdraw.add_argument(
+    "--node-marker-min",
+    "--node_marker_min",
+    metavar="FLOAT",
+    default=0.0,
+    type=finite_float,
+    help="default=%(default)s: Values at or below this bound use the first marker color.",
+)
+pdraw.add_argument(
+    "--node-marker-max",
+    "--node_marker_max",
+    metavar="FLOAT",
+    default=100.0,
+    type=finite_float,
+    help="default=%(default)s: Values at or above this bound use the last marker color.",
+)
+pdraw.add_argument(
+    "--node-marker-size",
+    "--node_marker_size",
+    metavar="FLOAT",
+    default=2.5,
+    type=finite_float,
+    help="default=%(default)s: Circle diameter in points for --node-marker-property.",
+)
+pdraw.add_argument(
     "--node-pie-properties",
     "--node_pie_properties",
     dest="node_pie_properties",

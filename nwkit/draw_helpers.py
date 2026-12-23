@@ -763,17 +763,15 @@ def _measure_texts_in_inches(texts, font_size, font_family):
     figure = Figure(figsize=(1.0, 1.0), dpi=72.0)
     canvas = FigureCanvasAgg(figure)
     renderer = canvas.get_renderer()
+    artist = Text(
+        fontsize=float(font_size),
+        fontfamily=font_family,
+        linespacing=1.15,
+    )
+    artist.set_figure(figure)
     measured = {}
     for text in dict.fromkeys(texts):
-        artist = Text(
-            x=0.0,
-            y=0.0,
-            text=text,
-            fontsize=float(font_size),
-            fontfamily=font_family,
-            linespacing=1.15,
-        )
-        artist.set_figure(figure)
+        artist.set_text(text)
         bounds = artist.get_window_extent(renderer=renderer)
         measured[text] = (
             max(float(bounds.width) / 72.0, 0.0),
@@ -830,6 +828,7 @@ def _prepare_tip_label_text(
 
     wrap = _parse_tip_label_wrap(wrap)
     raw_text_by_leaf = {leaf: str(leaf.name or "") for leaf in leaf_order}
+    sizes = None
     if wrap == "none":
         text_by_leaf = dict(raw_text_by_leaf)
     elif isinstance(wrap, int):
@@ -910,11 +909,14 @@ def _prepare_tip_label_text(
                 text_by_leaf[leaf] = best
             else:
                 text_by_leaf[leaf] = unwrapped
-    sizes = _measure_texts_in_inches(
-        text_by_leaf.values(),
-        font_size=font_size,
-        font_family=font_family,
-    )
+        # Every chosen label was already measured while scoring candidates.
+        sizes = candidate_sizes
+    if sizes is None:
+        sizes = _measure_texts_in_inches(
+            text_by_leaf.values(),
+            font_size=font_size,
+            font_family=font_family,
+        )
     return (
         text_by_leaf,
         {leaf: sizes[text] for leaf, text in text_by_leaf.items()},
@@ -922,7 +924,7 @@ def _prepare_tip_label_text(
 
 
 def _fit_artists_within_figure(
-    figure, axes, artists, padding_points=2.0, *, extents=None
+    figure, axes, artists, padding_points=2.0, *, extents=None, only_tip_labels=False
 ):
     """Shrink an axes until rendered artists fit the fixed-size figure."""
 
@@ -942,14 +944,14 @@ def _fit_artists_within_figure(
             bounds = [extents[id(artist)] for artist in artists]
         else:
             if (
-                attempt
+                (attempt or only_tip_labels)
                 and axes.get_axes_locator() is None
                 and hasattr(figure, "get_layout_engine")
                 and figure.get_layout_engine() is None
             ):
-                # Only the axes rectangle changed. Apply its aspect constraint
-                # before querying each artist in the new transform. Font and
-                # offset-box geometry were initialized by the first render.
+                # Tip labels compute their own bounds given the renderer and
+                # final axes transform. Arrows, legends and offset boxes still
+                # need their first layout pass before measuring or resizing.
                 axes.apply_aspect()
                 renderer = figure.canvas.get_renderer()
             else:

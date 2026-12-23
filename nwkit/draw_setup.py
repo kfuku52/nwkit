@@ -3,11 +3,15 @@
 import math
 import sys
 
+from matplotlib import colormaps
+from matplotlib.colors import Normalize
+
 from nwkit.draw_helpers import (
     TIP_LABEL_GAP_PT,
     _angular_sector_bounds,
     _depth_guide_ticks,
     _get_tree_plot_coordinates,
+    _has_meaningful_support,
     _has_positive_branch_length,
     _legend_is_needed,
     _make_posterior_drawing_layouts,
@@ -30,6 +34,7 @@ from nwkit.draw_types import (
     DrawingPlacement,
     DrawingSpacing,
     FontStyle,
+    NodeMarkers,
     PropertyStyle,
     SpatialOptions,
     TimeDisplay,
@@ -115,6 +120,46 @@ def _validate_node_annotation_options(
             annotations.node_pie_leaf_filters,
             option_name="--node-pie-leaf-filter",
         )
+
+
+def _prepare_node_markers(
+    tree, *, property_name, palette, minimum, maximum, size
+) -> NodeMarkers | None:
+    if not (math.isfinite(minimum) and math.isfinite(maximum) and minimum < maximum):
+        raise ValueError(
+            "--node-marker-min and --node-marker-max must be finite and strictly increasing."
+        )
+    if not math.isfinite(size) or size <= 0:
+        raise ValueError("--node-marker-size must be positive and finite.")
+    if palette not in colormaps:
+        raise ValueError(
+            f"Unknown Matplotlib colormap for --node-marker-palette: {palette!r}."
+        )
+    if property_name is None:
+        return None
+    property_name = property_name.strip()
+    if not property_name:
+        raise ValueError("--node-marker-property requires a nonempty property name.")
+
+    nodes = []
+    values = []
+    for node in tree.traverse():
+        if node.is_root or node.is_leaf:
+            continue
+        if property_name == "support" and not _has_meaningful_support(node):
+            continue
+        try:
+            value = float(node.props.get(property_name))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(value):
+            nodes.append(node)
+            values.append(value)
+    if not nodes:
+        return None
+    norm = Normalize(vmin=minimum, vmax=maximum, clip=True)
+    colors = colormaps[palette](norm(values))
+    return NodeMarkers(dict(zip(nodes, colors, strict=True)), size)
 
 
 def _validate_time_layout(

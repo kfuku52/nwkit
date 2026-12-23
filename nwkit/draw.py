@@ -304,6 +304,7 @@ from nwkit.draw_setup import (
     _place_drawing,
     _prepare_drawing_panels,
     _prepare_drawing_spacing,
+    _prepare_node_markers,
     _prepare_tree_depths,
     _resolve_spatial_options,
     _resolve_time_display,
@@ -416,6 +417,11 @@ def _draw_tree(
     branch_color_scope="branch",
     circular_annotations=None,
     scale_bar_unit=None,
+    node_marker_property=None,
+    node_marker_palette="viridis",
+    node_marker_min=0.0,
+    node_marker_max=100.0,
+    node_marker_size=2.5,
 ):
     _apply_font_style(font_size=font_size, font_family=font_family)
     circular_entries = read_circular_annotations(
@@ -478,6 +484,14 @@ def _draw_tree(
     _validate_node_annotation_options(
         annotations=annotations,
         tree=tree,
+    )
+    node_markers = _prepare_node_markers(
+        tree,
+        property_name=node_marker_property,
+        palette=node_marker_palette,
+        minimum=node_marker_min,
+        maximum=node_marker_max,
+        size=node_marker_size,
     )
 
     time_layout = _validate_time_layout(
@@ -587,7 +601,9 @@ def _draw_tree(
         palette=property_style.trait_palette,
     )
     fig, ax = plt.subplots(figsize=(panels.fig_width, geometry.fig_height))
-    frame = RenderFrame(fig=fig, ax=ax, drawing_artists=[], branch_lines=[])
+    frame = RenderFrame(
+        fig=fig, ax=ax, drawing_artists=[], branch_lines=[], node_markers=node_markers
+    )
     depth_guide_color, radial_depth_labels_drawn = _draw_initial_depth_guides(
         depths=depths,
         font_style=font_style,
@@ -1116,6 +1132,11 @@ def draw_main(args):
         root_marker=getattr(args, "root_marker", "none"),
         root_marker_color=getattr(args, "root_marker_color", "#0072B2"),
         root_marker_size=getattr(args, "root_marker_size", None),
+        node_marker_property=getattr(args, "node_marker_property", None),
+        node_marker_palette=getattr(args, "node_marker_palette", "viridis"),
+        node_marker_min=getattr(args, "node_marker_min", 0.0),
+        node_marker_max=getattr(args, "node_marker_max", 100.0),
+        node_marker_size=getattr(args, "node_marker_size", 2.5),
         tip_badge_property=getattr(args, "tip_badge_property", None),
         tip_badge_missing_label=getattr(args, "tip_badge_missing_label", None),
         node_pie_properties=node_pie_properties,

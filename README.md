@@ -123,7 +123,7 @@ minimal worked example, in
 - [`convert`](https://github.com/kfuku52/nwkit/wiki/nwkit-convert): Converting Newick, NHX, FigTree and MCMCtree output with explicit time scaling and interval retention
 - [`diff`](https://github.com/kfuku52/nwkit/wiki/nwkit-diff): Reporting interpretable clade, root, value, and annotation differences between trees
 - [`dist`](https://github.com/kfuku52/nwkit/wiki/nwkit-dist): Comparing tree topology and branch lengths with multiple distance metrics
-- [`draw`](https://github.com/kfuku52/nwkit/wiki/nwkit-draw): Drawing phylogenetic trees with Cartesian, polar, unrooted, spiral, or fractal geometry, [selective tip labels and clade arcs](docs/guides/CIRCULAR_ANNOTATIONS.md), annotation-aware spacing, and auditable layout reports
+- [`draw`](https://github.com/kfuku52/nwkit/wiki/nwkit-draw): Drawing phylogenetic trees with Cartesian, polar, unrooted, spiral, or fractal geometry, [numeric node markers](docs/guides/CLI_TSV_CONVENTIONS.md#numeric-node-markers), [selective tip labels and clade arcs](docs/guides/CIRCULAR_ANNOTATIONS.md), annotation-aware spacing, and auditable layout reports
 - [`drop`](https://github.com/kfuku52/nwkit/wiki/nwkit-drop): Removing node and branch information
 - [`dtt`](docs/guides/DTT.md): Continuous-trait disparity through time with a Brownian null envelope, MDI and figures
 - [`gene-tree-search`](https://github.com/kfuku52/nwkit/wiki/nwkit-gene-tree-search): Automatically proposing coupled gene-tip moves and comparing complete-tip topologies with independent GeneRax joint fits; see the [guide](docs/guides/GENE_TREE_SEARCH.md) and [BMI1 validation](docs/validation/GENE_TREE_SEARCH_BMI1.md)

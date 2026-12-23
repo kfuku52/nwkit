@@ -554,6 +554,25 @@ display ladderization or collapse; a collapsed clade retains its original root
 ID. This computed property replaces any input NHX `branch_id` for the drawing.
 See [preparing ASR regimes](ASR.md#find-branch-ids-before-assigning-regimes).
 
+### Numeric node markers
+
+Use `--node-marker-property` to center filled circles on non-root internal
+vertices. This example colors nodes with annotations such as `[&&NHX:ufboot=95]`.
+
+```sh
+nwkit draw -i tree.nwk -o tree.svg --layout circular \
+  --node-marker-property ufboot --node-marker-palette viridis \
+  --node-marker-min 0 --node-marker-max 100 --node-marker-size 2.5 \
+  --support-labels no --legend no --species-overlap-node-plot no
+```
+
+Use `--layout rectangular` for the same scale in a rectangular phylogram.
+For ordinary Newick support use `-f 0 --node-marker-property support`.
+Missing, nonnumeric and nonfinite property values are skipped. The example
+shows the defaults for the Matplotlib colormap, fixed range and circle
+diameter in points. Values at or beyond either bound use that endpoint color.
+Overlapping circles are allowed. Supply a color bar separately if needed.
+
 ## Compatibility names
 
 The following older names remain accepted, but canonical output and new

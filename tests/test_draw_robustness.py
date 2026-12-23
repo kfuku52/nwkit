@@ -543,6 +543,26 @@ def test_collision_audit_remains_complete_above_500_artists():
     assert report["branch_collision_check_complete"] is True
 
 
+@pytest.mark.parametrize("transpose", [False, True])
+def test_collision_sweep_preserves_pair_order_and_tolerance(transpose):
+    from nwkit.draw_quality import _artist_collisions
+
+    # Equal starts retain input order. The fourth box overlaps the first
+    # by exactly the tolerance, so only its two other overlaps count.
+    spans = [(0, 2), (1, 4), (1, 5), (1.25, 6), (7, 9)]
+    items = [DrawingArtist(object(), "tip_label") for _ in spans]
+    bounds = {
+        id(item): Bbox.from_extents(0, lo, 3, hi)
+        if transpose
+        else Bbox.from_extents(lo, 0, hi, 3)
+        for item, (lo, hi) in zip(items, spans, strict=True)
+    }
+    assert _artist_collisions(items, bounds, {}) == [
+        ("artist", items[i], items[j])
+        for i, j in [(1, 0), (2, 0), (2, 1), (3, 1), (3, 2)]
+    ]
+
+
 def test_collision_audit_reports_crossing_branch_pairs():
     figure, axes = plt.subplots(figsize=(3.0, 3.0))
     first = axes.plot([0.0, 1.0], [0.0, 1.0])[0]

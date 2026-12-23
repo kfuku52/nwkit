@@ -88,7 +88,12 @@ def _segment_intersects_bbox(start, end, bbox, padding=0.75):
 
 
 def _line_segments(line):
-    transformed = line.get_path().transformed(line.get_transform())
+    from matplotlib.transforms import TransformedPath
+
+    if isinstance(line, TransformedPath):
+        transformed = line.get_fully_transformed_path()
+    else:
+        transformed = line.get_path().transformed(line.get_transform())
     vertices = transformed.vertices
     return list(zip(vertices, vertices[1:], strict=False))
 
@@ -245,6 +250,13 @@ def _oriented_overlap(first, second, tolerance=0.75):
     return True
 
 
+class _ArtistBounds(NamedTuple):
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
 def _artist_collisions(visible, bounds, rotated):
     collisions: list[tuple] = []
     if bounds:
@@ -261,16 +273,15 @@ def _artist_collisions(visible, bounds, rotated):
     sweep_x = x_density <= y_density
     lower = (lambda bound: bound.x0) if sweep_x else (lambda bound: bound.y0)
     upper = (lambda bound: bound.x1) if sweep_x else (lambda bound: bound.y1)
-    ordered = sorted(visible, key=lambda item: lower(bounds[id(item)]))
-    active: list[DrawingArtist] = []
-    for first in ordered:
-        first_bounds = bounds[id(first)]
-        active = [
-            second
-            for second in active
-            if upper(bounds[id(second)]) >= lower(first_bounds)
-        ]
-        for second in active:
+    # Read the Matplotlib bounding boxes once per sweep. A crowded label may
+    # participate in hundreds of comparisons before leaving the active set.
+    boxes = [(item, _ArtistBounds(*bounds[id(item)].extents)) for item in visible]
+    boxes.sort(key=lambda pair: lower(pair[1]))
+    active: list[tuple[DrawingArtist, _ArtistBounds]] = []
+    for first, first_bounds in boxes:
+        start = lower(first_bounds)
+        active = [pair for pair in active if upper(pair[1]) >= start]
+        for second, second_bounds in active:
             if (
                 first.owner is not None
                 and first.owner is second.owner
@@ -279,7 +290,7 @@ def _artist_collisions(visible, bounds, rotated):
                 )
             ):
                 continue
-            if _bbox_overlap(first_bounds, bounds[id(second)]):
+            if _bbox_overlap(first_bounds, second_bounds):
                 if (
                     id(first) in rotated
                     and id(second) in rotated
@@ -287,7 +298,7 @@ def _artist_collisions(visible, bounds, rotated):
                 ):
                     continue
                 collisions.append(("artist", first, second))
-        active.append(first)
+        active.append((first, first_bounds))
     return collisions
 
 
@@ -460,7 +471,7 @@ def evaluate_drawing(
     )
     final = initial
     iterations = 0
-    if policy == "resolve" and initial:
+    if policy == "resolve" and initial and any(item.movable for item in artists):
         movable = [
             item
             for item in artists

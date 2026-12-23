@@ -4,6 +4,14 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.15] - 2026-12-23
+
+- Color [numeric node markers](docs/guides/CLI_TSV_CONVENTIONS.md#numeric-node-markers)
+  by support or an NHX property with `nwkit draw --node-marker-property`.
+  Choose the palette, value range and circle diameter in points.
+- Speed up large tree drawings by rendering branches together, reusing
+  label measurements and reducing repeated work in collision checks.
+
 ## [0.50.14] - 2026-12-22
 
 - Label a tree scale with `nwkit draw --scale-bar-unit` without changing

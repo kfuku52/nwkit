@@ -6,9 +6,14 @@ import sys
 from typing import Any
 
 import numpy as np
+from matplotlib import rcParams
+from matplotlib.artist import Artist
 from matplotlib.collections import LineCollection
+from matplotlib.colors import to_rgba
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, PathPatch
+from matplotlib.path import Path
+from matplotlib.transforms import TransformedPath
 
 from nwkit import __version__
 from nwkit.draw_helpers import (
@@ -208,6 +213,50 @@ def _draw_densitree_layers(
     return densitree_ci_group_report
 
 
+_BRANCH_BATCH_THRESHOLD = 128
+
+
+class _BranchLayer(Artist):
+    """Draw solid branches in order, sharing the axes transform and graphics state."""
+
+    zorder = 2
+
+    def __init__(self):
+        super().__init__()
+        self.strokes: list[tuple[Path, tuple, float]] = []
+
+    def add_branch(self, points, color, width):
+        path = Path(points)
+        self.strokes.append((path, to_rgba(color), width))
+        # Fitting can still change the axes. Keep the transform live for the
+        # collision audit, using the same vertices as the renderer.
+        return TransformedPath(path, self.get_transform())
+
+    def draw(self, renderer):
+        if not self.get_visible():
+            return
+        transform = self.get_transform().frozen()
+        clip = self.get_clip_box()
+        gc = renderer.new_gc()
+        try:
+            gc.set_capstyle(TREE_LINE_CAPSTYLE)
+            gc.set_joinstyle("round")
+            gc.set_antialiased(rcParams["lines.antialiased"])
+            gc.set_snap(self.get_snap())
+            for path, color, width in self.strokes:
+                # Retain individual SVG groups and independent PDF clipping
+                # scopes, including when coincident branches differ in style.
+                renderer.open_group("line2d")
+                gc.set_clip_rectangle(clip.frozen())
+                gc.set_foreground(color, isRGBA=True)
+                gc.set_linewidth(width)
+                renderer.draw_path(gc, path, transform)
+                renderer.close_group("line2d")
+        finally:
+            gc.restore()
+        self.stale = False
+
+
 def _draw_tree_branches(
     *,
     frame: RenderFrame,
@@ -220,10 +269,26 @@ def _draw_tree_branches(
     tree,
     width_by_node,
 ):
-    for node, path in geometry.drawing_layout.edge_paths.items():
+    paths = geometry.drawing_layout.edge_paths
+    layer = None
+    # Keep individual lines for small drawings and nonstandard line styles.
+    if (
+        len(paths) >= _BRANCH_BATCH_THRESHOLD
+        and rcParams["lines.linestyle"] == "-"
+        and rcParams["lines.marker"] == "None"
+        and not rcParams["path.effects"]
+        and rcParams["path.sketch"] is None
+    ):
+        layer = _BranchLayer()
+        frame.ax.add_artist(layer)
+    for node, path in paths.items():
         edge_color = color_by_node[node]
         if node.is_leaf and terminal_branch_color and node not in color_values:
             edge_color = terminal_branch_color
+        if layer is not None:
+            stroke = layer.add_branch(path, edge_color, width_by_node[node])
+            frame.branch_lines.append((node, stroke))
+            continue
         path_x, path_y = zip(*path, strict=True)
         # Layout already determines the limits. Register the artists without
         # repeating plot argument parsing, unit handling and autoscaling per edge.
@@ -328,7 +393,7 @@ def _draw_time_intervals(
                 color="#D55E00",
                 linewidth=max(float(branch_width) * 1.5, 1.0),
                 alpha=0.9,
-                zorder=4,
+                zorder=frame.node_symbol_zorder(node, 4),
                 solid_capstyle="round",
             )
             interval_vector = interval_path[1] - interval_path[0]
@@ -376,7 +441,7 @@ def _draw_time_intervals(
                         cap[:, 1],
                         color="#D55E00",
                         linewidth=0.75,
-                        zorder=4.1,
+                        zorder=frame.node_symbol_zorder(node, 4.1),
                     )
     return credible_interval_count
 
@@ -443,7 +508,7 @@ def _draw_time_constraints(
                 facecolor="#ffffff",
                 edgecolor=color,
                 linewidth=0.75,
-                zorder=9.5,
+                zorder=frame.node_symbol_zorder(node, 9.5),
             )
             artist = frame.ax.annotate(
                 label,
@@ -520,7 +585,7 @@ def _draw_node_type_markers(
                 facecolor=marker_color,
                 edgecolor=LEGEND_EDGE_COLOR,
                 linewidth=0.4,
-                zorder=5,
+                zorder=frame.node_symbol_zorder(node, 5),
             )
         legend_handles.extend(
             [
@@ -547,6 +612,20 @@ def _draw_node_type_markers(
                     label="Duplication node",
                 ),
             ]
+        )
+    if frame.node_markers:
+        # Fixed vertex symbols may overlap each other and the incident edges.
+        # Keep them out of the annotation collision set, below text (zorder 3).
+        colors = frame.node_markers.colors_by_node
+        frame.ax.scatter(
+            [geometry.xcoord[node] for node in colors],
+            [geometry.ycoord[node] for node in colors],
+            s=frame.node_markers.diameter_pt**2,
+            marker="o",
+            facecolors=list(colors.values()),
+            edgecolors="#777777",
+            linewidths=0.2,
+            zorder=2.5,
         )
     if len(group_color_by_name) > 0:
         legend_handles.extend(
@@ -1156,6 +1235,9 @@ def _draw_node_annotations(
                     marker_size_pt=max(font_style.font_size, 4.5),
                 )
                 if node_pie_artist is not None:
+                    node_pie_artist.set_zorder(
+                        frame.node_symbol_zorder(node, node_pie_artist.get_zorder())
+                    )
                     frame.drawing_artists.append(
                         DrawingArtist(
                             node_pie_artist,
@@ -1529,6 +1611,8 @@ def _finalize_drawing_quality(
         extents=extents,
         axes=frame.ax,
         artists=[item.artist for item in frame.drawing_artists],
+        only_tip_labels=len(frame.fig.axes) == 1
+        and all(item.kind == "tip_label" for item in frame.drawing_artists),
     )
     requested_collision_policy = str(collision_policy).strip().lower()
     if requested_collision_policy not in {"resolve", "warn", "error", "ignore"}:
