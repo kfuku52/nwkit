@@ -31,7 +31,7 @@ for analysis without graphics. Both packages provide the same `nwkit` command.
 nwkit -h
 ```
 
-Help output checks the entry point, but does not load every numerical backend.
+<img src="img/commands/small/help.png" width="28" height="28" alt="" align="absmiddle"> Help output checks the entry point, but does not load every numerical backend.
 Run [the first analysis](docs/guides/QUICK_START.md) to check actual tree and
 trait processing in your environment.
 
@@ -110,64 +110,63 @@ The reconciled speciation-contrast calculation is derived step by step, with a
 minimal worked example, in
 [the mathematical guide](docs/guides/RECONCILED_SPECIATION_CONTRAST_MATH.md).
 
-- [`annotate`](https://github.com/kfuku52/nwkit/wiki/nwkit-annotate): Attaching tip-table values and aggregating them as Newick properties
-- [`asr`](docs/guides/ASR.md): Inferring Mk/covarion/mixture/threshold or scalar/multivariate Gaussian ancestral traits, with regimes, joint evolutionary/individual covariance, model comparison, simulation diagnostics, and automatic trait-type detection; supports [branch-specific BM/OU and fixed Gaussian jumps](docs/guides/BRANCH_GAUSSIAN.md)
-- [`asrcompare`](docs/guides/ASR.md#model-comparison-and-simulation-diagnostics): Batch-fitting applicable ASR models and comparing compatible likelihood/root groups with AIC, AICc, BIC, and an optional PDF
-- [`check-constraint`](docs/guides/PARTIAL_CONSTRAINTS.md): Verifying alignment tips and required splits in an inferred tree
-- [`cladefreq`](https://github.com/kfuku52/nwkit/wiki/nwkit-cladefreq): Summarizing clade frequencies across a tree collection
-- [`collapse`](https://github.com/kfuku52/nwkit/wiki/nwkit-collapse): Collapsing internal branches by support and/or branch length
-- [`compose`](https://github.com/kfuku52/nwkit/wiki/nwkit-compose): Assembling compatible roots, values, and annotations from multiple trees
-- [`consensus`](https://github.com/kfuku52/nwkit/wiki/nwkit-consensus): Generating a consensus tree or transferring consensus support to a reference tree
-- [`constrain`](https://github.com/kfuku52/nwkit/wiki/nwkit-constrain): Generating a species-tree-like Newick file for topological constraint
-- [`contrast`](https://github.com/kfuku52/nwkit/wiki/nwkit-contrast): Calculating continuous-trait phylogenetic independent contrasts, with biological/technical replicates, batch adjustment, propagated sampling covariance, and reconciled gene-tree event mappings
-- [`convert`](https://github.com/kfuku52/nwkit/wiki/nwkit-convert): Converting Newick, NHX, FigTree and MCMCtree output with explicit time scaling and interval retention
-- [`diff`](https://github.com/kfuku52/nwkit/wiki/nwkit-diff): Reporting interpretable clade, root, value, and annotation differences between trees
-- [`dist`](https://github.com/kfuku52/nwkit/wiki/nwkit-dist): Comparing tree topology and branch lengths with multiple distance metrics
-- [`draw`](https://github.com/kfuku52/nwkit/wiki/nwkit-draw): Drawing phylogenetic trees with Cartesian, polar, unrooted, spiral, or fractal geometry, [numeric node markers](docs/guides/CLI_TSV_CONVENTIONS.md#numeric-node-markers), [selective tip labels and clade arcs](docs/guides/CIRCULAR_ANNOTATIONS.md), annotation-aware spacing, and auditable layout reports
-- [`drop`](https://github.com/kfuku52/nwkit/wiki/nwkit-drop): Removing node and branch information
-- [`dtt`](docs/guides/DTT.md): Continuous-trait disparity through time with a Brownian null envelope, MDI and figures
-- [`gene-tree-search`](https://github.com/kfuku52/nwkit/wiki/nwkit-gene-tree-search): Automatically proposing coupled gene-tip moves and comparing complete-tip topologies with independent GeneRax joint fits; see the [guide](docs/guides/GENE_TREE_SEARCH.md) and [BMI1 validation](docs/validation/GENE_TREE_SEARCH_BMI1.md)
-- [`image`](https://github.com/kfuku52/nwkit/wiki/nwkit-image): Retrieving representative species images with license-aware filtering
-- [`info`](https://github.com/kfuku52/nwkit/wiki/nwkit-info): Printing tree information
-- [`intersection`](https://github.com/kfuku52/nwkit/wiki/nwkit-intersection): Dropping non-overlapping leaves/sequences between two trees or between a tree and an alignment
+- <img src="img/commands/small/annotate.png" width="28" height="28" alt="" align="absmiddle"> [`annotate`](https://github.com/kfuku52/nwkit/wiki/nwkit-annotate): Attaching tip-table values and aggregating them as Newick properties
+- <img src="img/commands/small/asr.png" width="28" height="28" alt="" align="absmiddle"> [`asr`](docs/guides/ASR.md): Inferring Mk/covarion/mixture/threshold or scalar/multivariate Gaussian ancestral traits, with regimes, joint evolutionary/individual covariance, model comparison, simulation diagnostics, and automatic trait-type detection; supports [branch-specific BM/OU and fixed Gaussian jumps](docs/guides/BRANCH_GAUSSIAN.md)
+- <img src="img/commands/small/asrcompare.png" width="28" height="28" alt="" align="absmiddle"> [`asrcompare`](docs/guides/ASR.md#model-comparison-and-simulation-diagnostics): Batch-fitting applicable ASR models and comparing compatible likelihood/root groups with AIC, AICc, BIC, and an optional PDF
+- <img src="img/commands/small/check-constraint.png" width="28" height="28" alt="" align="absmiddle"> [`check-constraint`](docs/guides/PARTIAL_CONSTRAINTS.md): Verifying alignment tips and required splits in an inferred tree
+- <img src="img/commands/small/cladefreq.png" width="28" height="28" alt="" align="absmiddle"> [`cladefreq`](https://github.com/kfuku52/nwkit/wiki/nwkit-cladefreq): Summarizing clade frequencies across a tree collection
+- <img src="img/commands/small/collapse.png" width="28" height="28" alt="" align="absmiddle"> [`collapse`](https://github.com/kfuku52/nwkit/wiki/nwkit-collapse): Collapsing internal branches by support and/or branch length
+- <img src="img/commands/small/compose.png" width="28" height="28" alt="" align="absmiddle"> [`compose`](https://github.com/kfuku52/nwkit/wiki/nwkit-compose): Assembling compatible roots, values, and annotations from multiple trees
+- <img src="img/commands/small/consensus.png" width="28" height="28" alt="" align="absmiddle"> [`consensus`](https://github.com/kfuku52/nwkit/wiki/nwkit-consensus): Generating a consensus tree or transferring consensus support to a reference tree
+- <img src="img/commands/small/constrain.png" width="28" height="28" alt="" align="absmiddle"> [`constrain`](https://github.com/kfuku52/nwkit/wiki/nwkit-constrain): Generating a species-tree-like Newick file for topological constraint
+- <img src="img/commands/small/contrast.png" width="28" height="28" alt="" align="absmiddle"> [`contrast`](https://github.com/kfuku52/nwkit/wiki/nwkit-contrast): Calculating continuous-trait phylogenetic independent contrasts, with biological/technical replicates, batch adjustment, propagated sampling covariance, and reconciled gene-tree event mappings
+- <img src="img/commands/small/convert.png" width="28" height="28" alt="" align="absmiddle"> [`convert`](https://github.com/kfuku52/nwkit/wiki/nwkit-convert): Converting Newick, NHX, FigTree and MCMCtree output with explicit time scaling and interval retention
+- <img src="img/commands/small/diff.png" width="28" height="28" alt="" align="absmiddle"> [`diff`](https://github.com/kfuku52/nwkit/wiki/nwkit-diff): Reporting interpretable clade, root, value, and annotation differences between trees
+- <img src="img/commands/small/dist.png" width="28" height="28" alt="" align="absmiddle"> [`dist`](https://github.com/kfuku52/nwkit/wiki/nwkit-dist): Comparing tree topology and branch lengths with multiple distance metrics
+- <img src="img/commands/small/draw.png" width="28" height="28" alt="" align="absmiddle"> [`draw`](https://github.com/kfuku52/nwkit/wiki/nwkit-draw): Drawing phylogenetic trees with Cartesian, polar, unrooted, spiral, or fractal geometry, [numeric node markers](docs/guides/CLI_TSV_CONVENTIONS.md#numeric-node-markers), [selective tip labels and clade arcs](docs/guides/CIRCULAR_ANNOTATIONS.md), annotation-aware spacing, and auditable layout reports
+- <img src="img/commands/small/drop.png" width="28" height="28" alt="" align="absmiddle"> [`drop`](https://github.com/kfuku52/nwkit/wiki/nwkit-drop): Removing node and branch information
+- <img src="img/commands/small/dtt.png" width="28" height="28" alt="" align="absmiddle"> [`dtt`](docs/guides/DTT.md): Continuous-trait disparity through time with a Brownian null envelope, MDI and figures
+- <img src="img/commands/small/gene-tree-search.png" width="28" height="28" alt="" align="absmiddle"> [`gene-tree-search`](https://github.com/kfuku52/nwkit/wiki/nwkit-gene-tree-search): Automatically proposing coupled gene-tip moves and comparing complete-tip topologies with independent GeneRax joint fits; see the [guide](docs/guides/GENE_TREE_SEARCH.md) and [BMI1 validation](docs/validation/GENE_TREE_SEARCH_BMI1.md)
+- <img src="img/commands/small/image.png" width="28" height="28" alt="" align="absmiddle"> [`image`](https://github.com/kfuku52/nwkit/wiki/nwkit-image): Retrieving representative species images with license-aware filtering
+- <img src="img/commands/small/info.png" width="28" height="28" alt="" align="absmiddle"> [`info`](https://github.com/kfuku52/nwkit/wiki/nwkit-info): Printing tree information
+- <img src="img/commands/small/intersection.png" width="28" height="28" alt="" align="absmiddle"> [`intersection`](https://github.com/kfuku52/nwkit/wiki/nwkit-intersection): Dropping non-overlapping leaves/sequences between two trees or between a tree and an alignment
 - [`ksd`](docs/guides/KSD.md) estimates pairwise Ks and Ka from codon alignments and weights duplication nodes.
-- [`ksrate`](https://github.com/kfuku52/nwkit/wiki/nwkit-ksrate): Focal-lineage Ks correction with multiple outgroups, shared-family bootstrap and inconsistency diagnostics
-- [`label`](https://github.com/kfuku52/nwkit/wiki/nwkit-label): Adding unique node labels
+- <img src="img/commands/small/ksrate.png" width="28" height="28" alt="" align="absmiddle"> [`ksrate`](https://github.com/kfuku52/nwkit/wiki/nwkit-ksrate): Focal-lineage Ks correction with multiple outgroups, shared-family bootstrap and inconsistency diagnostics
+- <img src="img/commands/small/label.png" width="28" height="28" alt="" align="absmiddle"> [`label`](https://github.com/kfuku52/nwkit/wiki/nwkit-label): Adding unique node labels
 - [`mapdnds`](docs/guides/MAPDNDS.md) maps synonymous and nonsynonymous substitutions and estimates branch dN/dS from a codon alignment
-- [`mark`](https://github.com/kfuku52/nwkit/wiki/nwkit-mark): Adding texts to node labels by identifying the targets with a leaf name regex
-- [`mcmctree-tree`](https://github.com/kfuku52/nwkit/wiki/nwkit-mcmctree-tree): Preparing PAML calibrations, importing [AngioCal fossil minima](docs/guides/ANGIOCAL.md), and converting posterior node ages into pipeable dated NHX trees
-- [`mcmctree-run`](docs/guides/MCMCTREE_RUN.md): Four-chain MCMCtree dating with diagnostic-guided sampling and restartable checkpoints
-- [`monophyly`](https://github.com/kfuku52/nwkit/wiki/nwkit-monophyly): Assessing whether species or trait-defined groups are monophyletic
-- [`mul-reconcile`](https://github.com/kfuku52/nwkit/wiki/nwkit-mul-reconcile): Exact GRAMPA-style MUL-tree D+L parsimony with repeated-subtree reuse and auditable node mappings, [conditional MSC fitting](docs/guides/MUL_MSC.md) and [experimental locus DL + ILS comparison](docs/guides/MUL_LOCUS_MC.md)
+- <img src="img/commands/small/mark.png" width="28" height="28" alt="" align="absmiddle"> [`mark`](https://github.com/kfuku52/nwkit/wiki/nwkit-mark): Adding texts to node labels by identifying the targets with a leaf name regex
+- <img src="img/commands/small/mcmctree-tree.png" width="28" height="28" alt="" align="absmiddle"> [`mcmctree-tree`](https://github.com/kfuku52/nwkit/wiki/nwkit-mcmctree-tree): Preparing PAML calibrations, importing [AngioCal fossil minima](docs/guides/ANGIOCAL.md), and converting posterior node ages into pipeable dated NHX trees
+- <img src="img/commands/small/mcmctree-run.png" width="28" height="28" alt="" align="absmiddle"> [`mcmctree-run`](docs/guides/MCMCTREE_RUN.md): Four-chain MCMCtree dating with diagnostic-guided sampling and restartable checkpoints
+- <img src="img/commands/small/monophyly.png" width="28" height="28" alt="" align="absmiddle"> [`monophyly`](https://github.com/kfuku52/nwkit/wiki/nwkit-monophyly): Assessing whether species or trait-defined groups are monophyletic
+- <img src="img/commands/small/mul-reconcile.png" width="28" height="28" alt="" align="absmiddle"> [`mul-reconcile`](https://github.com/kfuku52/nwkit/wiki/nwkit-mul-reconcile): Exact GRAMPA-style MUL-tree D+L parsimony with repeated-subtree reuse and auditable node mappings, [conditional MSC fitting](docs/guides/MUL_MSC.md) and [experimental locus DL + ILS comparison](docs/guides/MUL_LOCUS_MC.md)
 - [`nj`](docs/guides/NJ.md): Inferring unrooted BioNJ and neighbor-joining trees from pairwise distances
-- [`nhx2nwk`](https://github.com/kfuku52/nwkit/wiki/nwkit-nhx2nwk): Writing plain Newick from an NHX tree
-- [`nwk2table`](https://github.com/kfuku52/nwkit/wiki/nwkit-nwk2table): Converting a Newick tree into a parent-child table
-- [`pca`](docs/guides/PCA.md): Phylogenetic PCA with BM or shared lambda, evolutionary loadings, ancestral PC intervals and phylomorphospace figures
-- [`printlabel`](https://github.com/kfuku52/nwkit/wiki/nwkit-printlabel): Searching and printing node labels
-- [`prune`](https://github.com/kfuku52/nwkit/wiki/nwkit-prune): Pruning leaves
-- [`radte`](https://github.com/kfuku52/nwkit/wiki/nwkit-radte): Experimental reconciled gene-tree dating with shared speciation ages, native relaxed clocks, and an optional MCMCTree reference backend
-- [`radte-compare`](docs/guides/RADTE_SPECIES_UNCERTAINTY.md): Comparing fixed, bounded, and sampled species-age analyses for one gene family
-- [`reconcile`](https://github.com/kfuku52/nwkit/wiki/nwkit-reconcile): Mapping rooted gene-tree nodes and events onto a rooted species tree, with [LCA loss counts](docs/guides/RECONCILIATION_EXPORTS.md)
-- [`regress`](https://github.com/kfuku52/nwkit/wiki/nwkit-regress): Fitting conventional or reconciled Gaussian/multivariate PGLS and categorical, count, zero-inflated, positive, proportion, or censored phylogenetic GLMMs, with partial responses, biological replicates, gene-tree ensembles, latent-predictor measurement error, and automatic shape-parameter estimation
-- [`regress-select`](docs/guides/REGRESSION_SELECTION.md): Exploratory phylogenetic lasso/elastic net with nested group cross-validation and selection frequencies, without post-selection P-values
-- [`rename`](https://github.com/kfuku52/nwkit/wiki/nwkit-rename): Renaming nodes using a TSV mapping or regular expression
-- [`rescale`](https://github.com/kfuku52/nwkit/wiki/nwkit-rescale): Rescale branch length with a given factor
-- [`root`](https://github.com/kfuku52/nwkit/wiki/nwkit-root): Placing, transferring, or reconciliation-rooting the tree root, with [all optimal roots export](docs/guides/RECONCILIATION_EXPORTS.md)
-- [`rootcompare`](https://github.com/kfuku52/nwkit/wiki/nwkit-rootcompare): Comparing rooting methods in a TSV summary and a branch-marked PDF
-- [`sample`](https://github.com/kfuku52/nwkit/wiki/nwkit-sample): Selecting a representative leaf subset by filters, ranks, and sampling method
-- [`sanitize`](https://github.com/kfuku52/nwkit/wiki/nwkit-sanitize): Eliminating non-standard Newick flavors
-- [`shift`](docs/guides/SHIFT.md): Experimental OU shift selection, [native multivariate inference](docs/guides/NATIVE_SHIFT.md), [evolutionary covariance and simulation](docs/guides/SHIFT_COVARIANCE.md), and an optional legacy kfl1ou backend
-- [`shift-simulate`](docs/guides/SHIFT_COVARIANCE.md#simulation): Generating correlated OU shift datasets and known truth from explicit parameters or native model fits
-- [`shuffle`](https://github.com/kfuku52/nwkit/wiki/nwkit-shuffle): Shuffling branches and/or labels
-- [`signal`](docs/guides/SIGNAL.md): Estimating and testing continuous-trait phylogenetic signal with K, lambda, known sampling errors, profile intervals, and per-method BH correction
-- [`skim`](https://github.com/kfuku52/nwkit/wiki/nwkit-skim): Sampling leaves from clades with shared traits
-- [`subtree`](https://github.com/kfuku52/nwkit/wiki/nwkit-subtree): Generating a subtree Newick file
-- [`table2nwk`](https://github.com/kfuku52/nwkit/wiki/nwkit-table2nwk): Converting a parent-child table into a Newick tree
-- [`transfer`](https://github.com/kfuku52/nwkit/wiki/nwkit-transfer): Transferring information between trees
-- [`validate`](https://github.com/kfuku52/nwkit/wiki/nwkit-validate): Validating one or more Newick trees and reporting structural issues
-- [`wgd-detection`](docs/guides/WGD_COUNT.md#relative-detection-from-conserved-orthogroups) estimates relative per-copy detection from held-out orthogroups.
-- [`wgd-count`](https://github.com/kfuku52/nwkit/wiki/nwkit-wgd-count): Experimental native DL/WGM gene-count candidates, model adequacy and branch-burst diagnostics, fixed-event sensitivity, and resumable search-wide bootstrap
-- [`wgd-tree`](https://github.com/kfuku52/nwkit/wiki/nwkit-wgd-tree): Fixed-topology DL/WGD likelihood and conditional node assignments, with optional fixed background doublings
+- <img src="img/commands/small/nwk2table.png" width="28" height="28" alt="" align="absmiddle"> [`nwk2table`](https://github.com/kfuku52/nwkit/wiki/nwkit-nwk2table): Converting a Newick tree into a parent-child table
+- <img src="img/commands/small/pca.png" width="28" height="28" alt="" align="absmiddle"> [`pca`](docs/guides/PCA.md): Phylogenetic PCA with BM or shared lambda, evolutionary loadings, ancestral PC intervals and phylomorphospace figures
+- <img src="img/commands/small/printlabel.png" width="28" height="28" alt="" align="absmiddle"> [`printlabel`](https://github.com/kfuku52/nwkit/wiki/nwkit-printlabel): Searching and printing node labels
+- <img src="img/commands/small/prune.png" width="28" height="28" alt="" align="absmiddle"> [`prune`](https://github.com/kfuku52/nwkit/wiki/nwkit-prune): Pruning leaves
+- <img src="img/commands/small/radte.png" width="28" height="28" alt="" align="absmiddle"> [`radte`](https://github.com/kfuku52/nwkit/wiki/nwkit-radte): Experimental reconciled gene-tree dating with shared speciation ages, native relaxed clocks, and an optional MCMCTree reference backend
+- <img src="img/commands/small/radte-compare.png" width="28" height="28" alt="" align="absmiddle"> [`radte-compare`](docs/guides/RADTE_SPECIES_UNCERTAINTY.md): Comparing fixed, bounded, and sampled species-age analyses for one gene family
+- <img src="img/commands/small/reconcile.png" width="28" height="28" alt="" align="absmiddle"> [`reconcile`](https://github.com/kfuku52/nwkit/wiki/nwkit-reconcile): Mapping rooted gene-tree nodes and events onto a rooted species tree, with [LCA loss counts](docs/guides/RECONCILIATION_EXPORTS.md)
+- <img src="img/commands/small/regress.png" width="28" height="28" alt="" align="absmiddle"> [`regress`](https://github.com/kfuku52/nwkit/wiki/nwkit-regress): Fitting conventional or reconciled Gaussian/multivariate PGLS and categorical, count, zero-inflated, positive, proportion, or censored phylogenetic GLMMs, with partial responses, biological replicates, gene-tree ensembles, latent-predictor measurement error, and automatic shape-parameter estimation
+- <img src="img/commands/small/regress-select.png" width="28" height="28" alt="" align="absmiddle"> [`regress-select`](docs/guides/REGRESSION_SELECTION.md): Exploratory phylogenetic lasso/elastic net with nested group cross-validation and selection frequencies, without post-selection P-values
+- <img src="img/commands/small/rename.png" width="28" height="28" alt="" align="absmiddle"> [`rename`](https://github.com/kfuku52/nwkit/wiki/nwkit-rename): Renaming nodes using a TSV mapping or regular expression
+- <img src="img/commands/small/rescale.png" width="28" height="28" alt="" align="absmiddle"> [`rescale`](https://github.com/kfuku52/nwkit/wiki/nwkit-rescale): Rescale branch length with a given factor
+- <img src="img/commands/small/root.png" width="28" height="28" alt="" align="absmiddle"> [`root`](https://github.com/kfuku52/nwkit/wiki/nwkit-root): Placing, transferring, or reconciliation-rooting the tree root, with [all optimal roots export](docs/guides/RECONCILIATION_EXPORTS.md)
+- <img src="img/commands/small/rootcompare.png" width="28" height="28" alt="" align="absmiddle"> [`rootcompare`](https://github.com/kfuku52/nwkit/wiki/nwkit-rootcompare): Comparing rooting methods in a TSV summary and a branch-marked PDF
+- <img src="img/commands/small/sample.png" width="28" height="28" alt="" align="absmiddle"> [`sample`](https://github.com/kfuku52/nwkit/wiki/nwkit-sample): Selecting a representative leaf subset by filters, ranks, and sampling method
+- <img src="img/commands/small/sanitize.png" width="28" height="28" alt="" align="absmiddle"> [`sanitize`](https://github.com/kfuku52/nwkit/wiki/nwkit-sanitize): Eliminating non-standard Newick flavors
+- <img src="img/commands/small/shift.png" width="28" height="28" alt="" align="absmiddle"> [`shift`](docs/guides/SHIFT.md): Experimental OU shift selection, [native multivariate inference](docs/guides/NATIVE_SHIFT.md), [evolutionary covariance and simulation](docs/guides/SHIFT_COVARIANCE.md), and an optional legacy kfl1ou backend
+- <img src="img/commands/small/shift-simulate.png" width="28" height="28" alt="" align="absmiddle"> [`shift-simulate`](docs/guides/SHIFT_COVARIANCE.md#simulation): Generating correlated OU shift datasets and known truth from explicit parameters or native model fits
+- <img src="img/commands/small/shuffle.png" width="28" height="28" alt="" align="absmiddle"> [`shuffle`](https://github.com/kfuku52/nwkit/wiki/nwkit-shuffle): Shuffling branches and/or labels
+- <img src="img/commands/small/signal.png" width="28" height="28" alt="" align="absmiddle"> [`signal`](docs/guides/SIGNAL.md): Estimating and testing continuous-trait phylogenetic signal with K, lambda, known sampling errors, profile intervals, and per-method BH correction
+- <img src="img/commands/small/skim.png" width="28" height="28" alt="" align="absmiddle"> [`skim`](https://github.com/kfuku52/nwkit/wiki/nwkit-skim): Sampling leaves from clades with shared traits
+- <img src="img/commands/small/subtree.png" width="28" height="28" alt="" align="absmiddle"> [`subtree`](https://github.com/kfuku52/nwkit/wiki/nwkit-subtree): Generating a subtree Newick file
+- <img src="img/commands/small/table2nwk.png" width="28" height="28" alt="" align="absmiddle"> [`table2nwk`](https://github.com/kfuku52/nwkit/wiki/nwkit-table2nwk): Converting a parent-child table into a Newick tree
+- <img src="img/commands/small/transfer.png" width="28" height="28" alt="" align="absmiddle"> [`transfer`](https://github.com/kfuku52/nwkit/wiki/nwkit-transfer): Transferring information between trees
+- <img src="img/commands/small/validate.png" width="28" height="28" alt="" align="absmiddle"> [`validate`](https://github.com/kfuku52/nwkit/wiki/nwkit-validate): Validating one or more Newick trees and reporting structural issues
+- <img src="img/commands/small/wgd-detection.png" width="28" height="28" alt="" align="absmiddle"> [`wgd-detection`](docs/guides/WGD_COUNT.md#relative-detection-from-conserved-orthogroups) estimates relative per-copy detection from held-out orthogroups.
+- <img src="img/commands/small/wgd-count.png" width="28" height="28" alt="" align="absmiddle"> [`wgd-count`](https://github.com/kfuku52/nwkit/wiki/nwkit-wgd-count): Experimental native DL/WGM gene-count candidates, model adequacy and branch-burst diagnostics, fixed-event sensitivity, and resumable search-wide bootstrap
+- <img src="img/commands/small/wgd-tree.png" width="28" height="28" alt="" align="absmiddle"> [`wgd-tree`](https://github.com/kfuku52/nwkit/wiki/nwkit-wgd-tree): Fixed-topology DL/WGD likelihood and conditional node assignments, with optional fixed background doublings
 
 See [reconciliation and dating figures](docs/guides/RECONCILIATION_PLOTS.md) for result reports and redrawing saved outputs.
 

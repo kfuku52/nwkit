@@ -4,6 +4,10 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.16] - 2026-12-26
+
+- Add icons to the README command index and remove the legacy `nhx2nwk` entry.
+
 ## [0.50.15] - 2026-12-23
 
 - Color [numeric node markers](docs/guides/CLI_TSV_CONVENTIONS.md#numeric-node-markers)
