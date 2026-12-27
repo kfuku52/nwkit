@@ -133,7 +133,7 @@ def test_mapping_bom_preserves_quoted_fields_and_literal_quotes(
         path = "-"
     else:
         path = tmp_path / "mapping.tsv"
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="")
     assert reader(path) == {' A\tB\n\nC"D ': expected, 'A"B': expected}
     if source == "stdin":
         assert not stream.closed

@@ -148,9 +148,18 @@ def test_independent_tables_follow_link_before_parent(tmp_path, linked_parent, m
     args += ["-o", str(linked_parent / traits.name), "--audit", str(audit)]
     if mode != "table":
         args += ["--tree-out", str(tmp_path / "tree.nwk")]
+    if os.name == "nt":
+        # Windows collapses link/.. before following the link, reaching the input.
+        message = "Output '--outfile' must not overwrite input --trait"
+        with pytest.raises(ValueError, match=message):
+            main(args)
+        assert traits.read_bytes() == original
+        table = tmp_path / "nodes.tsv"
+        args[args.index("-o") + 1] = str(linked_parent / table.name)
+    else:
+        table = tmp_path / "other" / traits.name
     main(args)
     assert traits.read_bytes() == original
-    table = tmp_path / "other" / traits.name
     record = json.loads(audit.read_text())
     output = next(item for item in record["outputs"] if item["argument"] == "outfile")
     assert output["path"] == str(table.resolve())
@@ -190,10 +199,20 @@ def test_independent_tree_audit_uses_staged_path(tmp_path, linked_parent, mode, 
     original = traits.read_bytes()
     audit = other / "audit.jsonl"
     tree = tmp_path / name
-    table = other / "nodes.tsv"
-    # Even identical spellings can refer to different files for these writers.
+    # Only POSIX follows the link before .. for the independently written table.
+    table = (tmp_path if os.name == "nt" else other) / "nodes.tsv"
     args += ["-o", str(linked_parent / table.name), "--audit", str(audit)]
     args += ["--tree-out", str(linked_parent / name)]
+    if table == tree:
+        previous = b"previous\n"
+        tree.write_bytes(previous)
+        message = "Output paths must be distinct: --outfile, --tree-out"
+        with pytest.raises(ValueError, match=message):
+            main(args)
+        assert tree.read_bytes() == previous
+        assert traits.read_bytes() == original
+        table = tmp_path / "estimates.tsv"
+        args[args.index("-o") + 1] = str(linked_parent / table.name)
     main(args)
 
     assert traits.read_bytes() == original

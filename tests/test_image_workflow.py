@@ -270,6 +270,7 @@ def test_verified_quoted_fields_and_relative_path(tmp_path, encoding):
         ' A \t"figure.txt"\thttps://example.org/p\tcc-by\t'
         '" Author\t""A""\ncredit "\tliteral"quote',
         encoding=encoding,
+        newline="",
     )
     record = image.read_verified_images(
         table, {"A": "Mapped species"}, make_image_args()

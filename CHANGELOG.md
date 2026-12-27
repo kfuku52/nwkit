@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.19] - 2026-12-27
+
+- Fix test fixtures for ASR output paths and quoted TSV newlines on Windows
+  and for tree weight headers containing NUL on Python 3.10.
+
 ## [0.50.18] - 2026-12-27
 
 - Protect input files and audit logs when output paths contain symlinks and

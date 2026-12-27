@@ -159,7 +159,10 @@ class TestCladefreqMain:
         if lookalikes:
             weights.insert(0, "weight\x00old", [8, 9])
             weights.insert(1, "tree_id\x00old", [1, 2])
-        weights.to_csv(weight_tsv, sep="\t", index=False, encoding="utf-8-sig")
+        # Python 3.10's CSV writer treats NUL as the unset escape character.
+        weights.to_csv(
+            weight_tsv, sep="\t", index=False, encoding="utf-8-sig", escapechar="\\"
+        )
         outfile = tmp_path / "cladefreq.tsv"
         args = make_args(
             infile=infile,
