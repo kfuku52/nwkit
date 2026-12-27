@@ -10,6 +10,21 @@ from nwkit.output_transaction import output_transaction, validate_output_targets
 from nwkit.util import write_tree
 
 
+def rename_report_inputs(trait_df, generated_columns):
+    """Alias input traits that would shadow generated report columns."""
+    aliases = {}
+    for name in generated_columns:
+        if name not in trait_df.columns:
+            continue
+        alias = f"{name}_input"
+        suffix = 2
+        while alias in trait_df.columns:
+            alias = f"{name}_input_{suffix}"
+            suffix += 1
+        aliases[name] = alias
+    return trait_df.rename(columns=aliases) if aliases else trait_df
+
+
 def write_table_report(table, path):
     """Write an intentional standalone diagnostic report atomically."""
     if path in (None, ""):

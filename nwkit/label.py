@@ -1,6 +1,12 @@
 import sys
+from copy import copy
 
-from nwkit.util import get_target_nodes, read_tree, write_tree
+from nwkit.util import (
+    get_target_nodes,
+    get_tree_property_names,
+    read_tree,
+    write_tree_with_roundtrip_lengths,
+)
 
 
 def _assign_unique_labels(tree, nodes, prefix, force, start=0):
@@ -33,7 +39,10 @@ def label_main(args):
         tree, nodes, args.prefix, args.force, getattr(args, "start", 0)
     )
     sys.stderr.write(f"Number of labeled target nodes: {counter}/{len(nodes)}\n")
-    outformat = args.outformat
-    if outformat == "auto":
-        outformat = 1
-    write_tree(tree, args, format=outformat)
+    output_args = copy(args)
+    if output_args.outformat == "auto":
+        output_args.outformat = 1
+    props = None
+    if getattr(args, "preserve_properties", False):
+        props = get_tree_property_names(tree)
+    write_tree_with_roundtrip_lengths(tree, output_args, props=props)

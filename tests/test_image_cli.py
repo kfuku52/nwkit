@@ -1,3 +1,4 @@
+import codecs
 import io
 import os
 
@@ -21,6 +22,61 @@ from tests.image_test_support import (
 
 
 class TestImageMain:
+    def test_utf8_metadata_roundtrip_under_legacy_locale(self, monkeypatch, tmp_path):
+        from ete4 import Tree
+
+        from nwkit import util
+        from nwkit.draw_helpers import _read_tip_image_manifest
+
+        def legacy_open(path, mode="r", **kwargs):
+            if "b" not in mode and kwargs.get("encoding") is None:
+                kwargs["encoding"] = "cp1252"
+            return open(path, mode, **kwargs)
+
+        monkeypatch.setattr(image_module, "open", legacy_open, raising=False)
+        monkeypatch.setattr(util, "open", legacy_open, raising=False)
+        leaf = "Ficta_alba_鳥"
+        newick = f"({leaf},未同定);"
+        row = {
+            "leaf_name": leaf,
+            "species_name": "Ficta alba",
+            "matched_name": "Ficta álba",
+            "matched_rank": "species",
+            "selection_reason": "exact",
+            "provider": "mock",
+            "license_code": "cc0",
+            "license_url": "",
+            "source_page_url": "",
+            "attribution": 'Zoë\t"山"',
+            "local_path": "images/tip.png",
+        }
+        monkeypatch.setattr(
+            image_module, "acquire_ranked_images", lambda *args: [([row], [row], [])]
+        )
+        image_main(make_image_args(infile=newick, out_dir=str(tmp_path)))
+
+        manifest = tmp_path / "manifest.tsv"
+        data = manifest.read_bytes()
+        assert data.startswith(b"leaf_name\tspecies_name\t")
+        assert data.endswith(b"\r\n")
+        assert '"Zoë\t""山"""' in data.decode("utf-8")
+        unmatched = (tmp_path / "unmatched.tsv").read_bytes().decode("utf-8")
+        assert unmatched.startswith(
+            "leaf_name\tspecies_name\treason\tdetails\r\n未同定\t"
+        )
+        credits = (tmp_path / "ATTRIBUTION.md").read_bytes().decode("utf-8")
+        assert credits.startswith("# Attribution" + os.linesep)
+        assert "Matched taxon: Ficta álba (species)" in credits
+        assert "Creator / attribution: Zoë &quot;山&quot;" in credits
+
+        asset = tmp_path / row["local_path"]
+        asset.touch()
+        tree = Tree(newick)
+        expected = {leaf: str(asset.resolve())}
+        assert _read_tip_image_manifest(manifest, tree, unmatched="ignore") == expected
+        manifest.write_bytes(codecs.BOM_UTF8 + data)
+        assert _read_tip_image_manifest(manifest, tree, unmatched="ignore") == expected
+
     def test_metadata_write_failure_restores_all_previous_outputs(
         self, monkeypatch, tmp_path
     ):

@@ -211,6 +211,35 @@ def paml_node_mapping(tree):
     return mapping
 
 
+# Only a quote at the start of a field opens a quoted value. As in read_csv,
+# any text immediately attached to the closing quote belongs to that field
+# (even a # in the first position).
+_MCMCTREE_FIELD = re.compile(r'#|"|[^ \t\r\n#]+')
+_MCMCTREE_QUOTED_TAIL = re.compile(r'[^"]*(?:""[^"]*)*"(?!")#?[^ \t\r\n#]*')
+
+
+def _mcmctree_record_width(line, lines):
+    if '"' not in line:
+        return len(_MCMCTREE_FIELD.findall(line.partition("#")[0]))
+
+    width = 0
+    pos = 0
+    while field := _MCMCTREE_FIELD.search(line, pos):
+        if field[0] == "#":
+            break
+        width += 1
+        pos = field.end()
+        if field[0] == '"':
+            # A quoted field may span lines and contain doubled quotes.
+            while not (end := _MCMCTREE_QUOTED_TAIL.match(line, pos)):
+                _, line = next(lines, (0, None))
+                if line is None:
+                    raise ValueError("Unclosed quote in MCMCtree posterior table.")
+                pos = 0
+            pos = end.end()
+    return width
+
+
 def _validate_mcmctree_header(table_source):
     import pandas as pd
 
@@ -237,6 +266,28 @@ def _validate_mcmctree_header(table_source):
         )
     if isinstance(table_source, StringIO):
         table_source.seek(0)
+    return len(header)
+
+
+def _validate_mcmctree_widths(table_source, expected):
+    from pandas.io.common import get_handle
+
+    # Check raw records before pandas can infer an index or pad short rows.
+    # Keep only the current line in memory, including for compressed files.
+    with get_handle(table_source, "r", compression="infer") as handles:
+        lines = enumerate(handles.handle, 1)
+        for number, line in lines:
+            if number == 1:
+                line = line.removeprefix("\ufeff")
+            width = _mcmctree_record_width(line, lines)
+            if width and width != expected:
+                fields = "field" if width == 1 else "fields"
+                raise ValueError(
+                    f"MCMCtree posterior table line {number} has {width} {fields}, "
+                    f"expected {expected}."
+                )
+    if isinstance(table_source, StringIO):
+        table_source.seek(0)
 
 
 def read_mcmctree_table(source):
@@ -251,8 +302,9 @@ def read_mcmctree_table(source):
         text = read_input_text(source)
         if text.strip() == "":
             raise ValueError("MCMCtree posterior file is empty.")
-        table_source = StringIO(text)
-    _validate_mcmctree_header(table_source)
+        table_source = StringIO(text, newline="")
+    expected = _validate_mcmctree_header(table_source)
+    _validate_mcmctree_widths(table_source, expected)
     try:
         dataframe = pd.read_csv(table_source, sep=r"\s+", comment="#")
     except Exception as exc:

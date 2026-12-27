@@ -1,7 +1,9 @@
-import csv
 import re
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
+
+from nwkit.tsv_records import _strict_tsv_reader
 
 DEFAULT_SPECIES_REGEX = r"^([^_]+_[^_]+)(?:_|$)"
 DEFAULT_SPECIES_PARSER = "legacy"
@@ -124,13 +126,15 @@ def _extract_species_label_with_regex(label, species_pattern):
 def read_species_map_tsv(species_map_tsv):
     if species_map_tsv in ["", None]:
         return dict()
-    handle = (
-        sys.stdin
+    context = (
+        nullcontext(sys.stdin)
         if species_map_tsv == "-"
-        else open(species_map_tsv, encoding="utf-8-sig", newline="")
+        else open(species_map_tsv, encoding="utf-8", newline="")
     )
-    try:
-        reader = csv.DictReader(handle, delimiter="\t")
+    with (
+        context as handle,
+        _strict_tsv_reader(handle, source="--species-map-tsv") as reader,
+    ):
         fieldnames = reader.fieldnames or list()
         if any(not name.strip() for name in fieldnames) or len(fieldnames) != len(
             set(fieldnames)
@@ -178,9 +182,6 @@ def read_species_map_tsv(species_map_tsv):
                 source=row.get("source") or None,
                 anchor_rank=row.get("anchor_rank") or None,
             )
-    finally:
-        if handle is not sys.stdin:
-            handle.close()
     return overrides
 
 

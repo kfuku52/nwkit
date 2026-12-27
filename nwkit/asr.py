@@ -34,6 +34,13 @@ from nwkit.asr_input import (
     resolve_trait_type,
 )
 from nwkit.asr_models import model_names
+from nwkit.asr_output import (
+    EnsembleTable,
+    effective_output_args,
+    run_ensemble_transaction,
+    staged_tree_outputs,
+    use_independent_outputs,
+)
 from nwkit.compiled_tree import CompiledTree, pack_children
 from nwkit.discrete_asr_models import (
     FREQUENCY_RATIO_BOUNDS,
@@ -51,6 +58,7 @@ from nwkit.discrete_asr_models import parameter_labels as _structured_parameter_
 from nwkit.optimization import deterministic_multistart
 from nwkit.rooting_state import require_rooted
 from nwkit.site_rates import normalized_log_mixture
+from nwkit.table_output import write_table_output
 from nwkit.util import (
     assign_branch_ids,
     get_node_class,
@@ -2885,7 +2893,9 @@ def _build_model_table(states, root_prior_mode, fit):
 
 
 def _write_table(table, outfile):
-    if outfile == "-":
+    if isinstance(outfile, EnsembleTable):
+        write_table_output(table, outfile, compression_path=outfile.requested)
+    elif outfile == "-":
         print(table.to_csv(sep="\t", index=False), end="")
     else:
         table.to_csv(outfile, sep="\t", index=False)
@@ -3621,6 +3631,7 @@ def _validate_asr_output_paths(args):
     from nwkit.stochastic_map_io import MAP_OUTPUTS, validate_map_options
     from nwkit.util import validate_outputs_do_not_replace_inputs
 
+    args = effective_output_args(args)
     validate_map_options(args)
     validate_figure_options(args)
     validate_tree_ensemble_options(args)
@@ -3740,14 +3751,13 @@ def asr_main(args):
     if getattr(args, "tree_ensemble", None) and not getattr(
         args, "_ensemble_output_staged", False
     ):
-        from nwkit.asr_output import run_ensemble_transaction
-
         return run_ensemble_transaction(args, asr_main)
     if getattr(args, "model", None) == "BRANCH-GAUSSIAN" and not getattr(
         args, "_branch_output_staged", False
     ):
         from nwkit.branch_gaussian_output import run_branch_transaction
 
+        use_independent_outputs(args)
         return run_branch_transaction(args, asr_main)
     from nwkit.stochastic_map_io import extended_maps_requested, run_map_transaction
 
@@ -3765,6 +3775,7 @@ def _asr_main_impl(args):
         write_tree_ensemble,
     )
     from nwkit.individual_asr import run_individual_asr, validate_individual_options
+    from nwkit.observation_tsv import with_observation_stdin
 
     individual_settings = validate_individual_options(args)
     _validate_asr_output_paths(args)
@@ -3776,6 +3787,7 @@ def _asr_main_impl(args):
     )
     _validate_tree_for_asr(tree)
     if individual_settings is not None:
+        use_independent_outputs(args)
         return run_individual_asr(tree, args, individual_settings)
     model = getattr(args, "model", None)
     if model == "BRANCH-GAUSSIAN" and getattr(args, "output", None) == "prior-samples":
@@ -3819,7 +3831,7 @@ def _asr_main_impl(args):
     settings = AsrSettings.from_args(args, trait_type)
     validate_path_model(args, settings.model)
     validate_tree_ensemble_options(args, settings)
-    effective = effective_asr_args(args, settings)
+    effective = with_observation_stdin(effective_asr_args(args, settings))
     sys.stderr.write(f"ASR trait type: {trait_type} ({requested_type}).\n")
     if requested_type == "auto" and trait_type == "continuous":
         sys.stderr.write(
@@ -3849,8 +3861,10 @@ def _run_discrete_asr(tree, trait_df, args, settings, targets):
     from nwkit.asr_regimes import read_regime_map
 
     if settings.model == "MK-MIXTURE":
+        use_independent_outputs(args)
         return _run_discrete_mixture_asr(tree, trait_df, args, settings, targets)
     if settings.model in {"PAGEL-INDEPENDENT", "PAGEL-DEPENDENT"}:
+        use_independent_outputs(args)
         return _run_pagel_asr(tree, trait_df, args, settings, targets)
     leaf_names = list(tree.leaf_names())
     fixed_rate_matrix = None
@@ -3890,6 +3904,7 @@ def _run_discrete_asr(tree, trait_df, args, settings, targets):
         states, likelihood_by_leaf, args
     )
     if settings.model == "THRESHOLD":
+        use_independent_outputs(args)
         from nwkit.threshold_asr import (
             compute_threshold_marginals,
             threshold_liability_table,
@@ -4012,14 +4027,17 @@ def _run_discrete_asr(tree, trait_df, args, settings, targets):
         targets=targets,
         output_mode=settings.output,
     )
-    _write_table(table, args.outfile)
-    _write_model_table(
-        states,
-        settings.root_prior,
-        fit,
-        getattr(args, "model_out", None),
-    )
-    _write_annotated_tree(tree, states, posterior_by_node, observed_state_by_leaf, args)
+    with staged_tree_outputs(args) as outputs:
+        _write_table(table, outputs.outfile)
+        _write_model_table(
+            states,
+            settings.root_prior,
+            fit,
+            getattr(outputs, "model_out", None),
+        )
+        _write_annotated_tree(
+            tree, states, posterior_by_node, observed_state_by_leaf, outputs
+        )
     _write_stochastic_map(tree, states, fit, args)
 
     from nwkit.asr_discrete_cross_validation import write_discrete_cross_validation
@@ -4459,7 +4477,10 @@ def _fit_correlated_measurement_model(
     if settings.model not in {"MV-BM", "MV-OU", "MV-OU-DIAG", "MV-OU-FULL"}:
         raise ValueError("--measurement-covariance requires a multivariate model.")
     covariance = read_measurement_covariances(
-        args.measurement_covariance, observed, trait_columns
+        args.measurement_covariance,
+        observed,
+        trait_columns,
+        stdin_text=getattr(args, "_nwkit_observation_stdin", None),
     )
     options = dict(
         standard_errors=errors,
@@ -4836,6 +4857,7 @@ def _run_continuous_asr(tree, trait_df, args, settings, targets):
     from nwkit.asr_latent import LATENT_MODELS, run_latent_asr
 
     if settings.model in LATENT_MODELS:
+        use_independent_outputs(args)
         return run_latent_asr(tree, trait_df, observed, errors, args, settings, targets)
     regime_assignment = _continuous_regime_assignment(tree, args, settings.model)
     posterior, fit = _fit_continuous_model(
@@ -4943,38 +4965,39 @@ def _run_continuous_asr(tree, trait_df, args, settings, targets):
             f"Continuous ASR: {settings.model} fit status={fit.fit_status}; intervals condition "
             "on fitted parameters and exclude parameter-estimation uncertainty.\n"
         )
-    _write_table(table, args.outfile)
-    if settings.model in {"MV-BM", "MV-OU", "MV-OU-DIAG", "MV-OU-FULL"} and getattr(
-        args, "covariance_out", None
-    ) not in (None, ""):
-        _write_table(
-            multivariate_covariance_table(tree, selected, posterior, trait_columns),
-            args.covariance_out,
-        )
-    if getattr(args, "model_out", None) not in (None, ""):
-        model_table = (
-            multivariate_model_table(fit, args, settings.ci_level)
-            if settings.model in {"MV-BM", "MV-OU", "MV-OU-DIAG", "MV-OU-FULL"}
-            else continuous_model_table(fit, args, settings.ci_level)
-        )
-        if getattr(args, "replicate_observations", None):
-            model_table["replicate_observations"] = args.replicate_observations
-            model_table["replicate_log_constant"] = args._replicate_log_constant
-        _write_table(model_table, args.model_out)
-    if settings.model in {"MV-BM", "MV-OU", "MV-OU-DIAG", "MV-OU-FULL"}:
-        write_multivariate_tree(
-            tree,
-            observed,
-            posterior,
-            trait_columns,
-            args,
-            settings.ci_level,
-            errors=errors,
-        )
-    else:
-        write_continuous_tree(
-            tree, observed, errors, posterior, args, settings.ci_level
-        )
+    with staged_tree_outputs(args) as outputs:
+        _write_table(table, outputs.outfile)
+        if settings.model in {"MV-BM", "MV-OU", "MV-OU-DIAG", "MV-OU-FULL"} and getattr(
+            args, "covariance_out", None
+        ) not in (None, ""):
+            _write_table(
+                multivariate_covariance_table(tree, selected, posterior, trait_columns),
+                args.covariance_out,
+            )
+        if getattr(args, "model_out", None) not in (None, ""):
+            model_table = (
+                multivariate_model_table(fit, args, settings.ci_level)
+                if settings.model in {"MV-BM", "MV-OU", "MV-OU-DIAG", "MV-OU-FULL"}
+                else continuous_model_table(fit, args, settings.ci_level)
+            )
+            if getattr(args, "replicate_observations", None):
+                model_table["replicate_observations"] = args.replicate_observations
+                model_table["replicate_log_constant"] = args._replicate_log_constant
+            _write_table(model_table, outputs.model_out)
+        if settings.model in {"MV-BM", "MV-OU", "MV-OU-DIAG", "MV-OU-FULL"}:
+            write_multivariate_tree(
+                tree,
+                observed,
+                posterior,
+                trait_columns,
+                outputs,
+                settings.ci_level,
+                errors=errors,
+            )
+        else:
+            write_continuous_tree(
+                tree, observed, errors, posterior, outputs, settings.ci_level
+            )
 
 
 def _write_continuous_model_comparison(

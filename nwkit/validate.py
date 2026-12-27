@@ -4,6 +4,7 @@ from typing import Any
 import pandas as pd
 
 from nwkit.rooting_state import get_rooting_info
+from nwkit.table_output import write_table_output
 from nwkit.util import (
     compute_node_ages,
     get_species_group_records,
@@ -370,10 +371,7 @@ def validate_main(args):
             invalid_tree_ids.append(tree_id)
         rows.append(row)
     out = pd.DataFrame(rows, columns=VALIDATE_COLUMNS)
-    if args.outfile == "-":
-        print(out.to_csv(sep="\t", index=False), end="")
-    else:
-        out.to_csv(args.outfile, sep="\t", index=False)
+    write_table_output(out, args.outfile)
     if options["fail_on_issue"] and invalid_tree_ids:
         raise ValueError(
             "Validation failed for tree_id(s): {}".format(

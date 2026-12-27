@@ -1,44 +1,30 @@
-import re
 import sys
-
-from ete4.parser.newick import PARSERS
+from contextlib import nullcontext
 
 from nwkit.reconciliation_properties import (
     preserve_collapsed_event_boundaries,
     preserve_pruning_event_boundaries,
 )
 from nwkit.util import (
-    TREE_FORMAT_PROP,
+    compile_label_pattern,
     get_tree_property_names,
     read_tree,
     remove_singleton,
-    write_tree,
+    write_tree_with_roundtrip_lengths,
 )
 
 
 def _write_pruned_tree(tree, args):
-    # ETE's default six significant digits can break a dated tree's equal
-    # root-to-tip distances. Keep shortest round-trip numbers for lengths.
-    fmt = args.outformat
-    if fmt == "auto":
-        fmt = tree.props.get(TREE_FORMAT_PROP, 0)
-    parser = {
-        key: [dict(item) for item in fields]
-        for key, fields in PARSERS[int(fmt)].items()
-    }
-    for fields in parser.values():
-        if fields[1]["pname"] == "dist":
-            fields[1]["write"] = lambda x: repr(float(x)).removesuffix(".0")
     props = None
     if getattr(args, "preserve_properties", False):
         props = get_tree_property_names(tree)
-    write_tree(tree, args, format=fmt, props=props, parser=parser)
+    write_tree_with_roundtrip_lengths(tree, args, props=props)
 
 
 def _prune_matcher(args):
     path = getattr(args, "keep_file", None)
     if not path:
-        pattern = re.compile(args.pattern)
+        pattern = compile_label_pattern(args.pattern)
         return lambda name: (pattern.fullmatch(name) is not None) != args.invert_match
     if args.invert_match or args.pattern != ".*":
         raise ValueError(
@@ -50,14 +36,24 @@ def _prune_matcher(args):
         validate_outputs_do_not_replace_inputs(
             [("--keep-file", path)], [("--outfile", args.outfile)]
         )
-    with open(path, encoding="utf-8") as stream:
-        ids = {line.strip() for line in stream if line.strip()}
+    ids = set()
+    with (
+        nullcontext(sys.stdin) if path == "-" else open(path, encoding="utf-8")
+    ) as stream:
+        for index, line in enumerate(stream):
+            if index == 0:
+                line = line.removeprefix("\ufeff")
+            name = line.strip()
+            if name:
+                ids.add(name)
     if not ids:
         raise ValueError("--keep-file must contain at least one leaf ID.")
     return lambda name: name not in ids
 
 
 def prune_main(args):
+    if args.infile == "-" and getattr(args, "keep_file", None) == "-":
+        raise ValueError("'--infile' and '--keep-file' cannot both read from STDIN.")
     tree = read_tree(
         args.infile,
         args.format,
@@ -77,6 +73,11 @@ def prune_main(args):
     if pruned_leaf_names:
         sys.stderr.write("".join(f"Pruning {name}\n" for name in pruned_leaf_names))
     if len(pruned_leaf_names) == len(leaf_nodes):
+        if getattr(args, "keep_file", None):
+            raise ValueError(
+                "All leaves would be pruned. No leaf IDs in --keep-file match the tree. "
+                "Check spelling and case."
+            )
         raise ValueError(
             "All leaves would be pruned. Update --pattern/--invert-match to retain at least one leaf."
         )

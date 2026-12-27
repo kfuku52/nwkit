@@ -1,7 +1,9 @@
 import pytest
 
 from nwkit.clade_mapping import canonical_split
+from nwkit.cli import main
 from nwkit.root import root_main
+from nwkit.tree_features import patristic_distances
 from nwkit.util import is_rooted, read_tree
 from tests.helpers import make_args
 from tests.root_test_support import (
@@ -127,6 +129,29 @@ class TestRootMain:
         root_main(args)
         tree = read_tree(tmp_outfile, format="auto", quoted_node_names=True, quiet=True)
         assert is_rooted(tree)
+
+    @pytest.mark.parametrize(
+        ("source", "outgroup"),
+        [
+            ("((A:1,B:1):1,(C:1,(D:1,E:1):1):1);", {"A", "B"}),
+            ("(A:1,(B:1,(C:1,(D:1,E:1):1):1):1);", {"A"}),
+        ],
+    )
+    def test_transfer_with_internal_label_matching_outgroup_tip(
+        self, capsys, source, outgroup
+    ):
+        target = "((A:1,B:1)A:2,C:1,(D:1,E:1)Y:1)R;"
+
+        main(["root", "--method", "transfer", "-i", target, "-f", "1", "-i2", source])
+
+        output = capsys.readouterr().out.strip()
+        rooted = read_tree(output, format="1", quoted_node_names=True, quiet=True)
+        original = read_tree(target, format="1", quoted_node_names=True, quiet=True)
+        assert {frozenset(c.leaf_names()) for c in rooted.children} == {
+            frozenset(outgroup),
+            frozenset({"A", "B", "C", "D", "E"} - outgroup),
+        }
+        assert patristic_distances(rooted) == patristic_distances(original)
 
     def test_transfer_accepts_singleton_root_source(self, tmp_nwk, tmp_outfile):
         path1 = tmp_nwk("(A:1,B:1,(C:1,D:1):1);", "tree1.nwk")

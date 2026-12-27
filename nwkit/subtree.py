@@ -6,7 +6,7 @@ from nwkit.util import (
     read_tree,
     read_tree_strings,
     validate_unique_named_leaves,
-    write_tree,
+    write_tree_with_roundtrip_lengths,
 )
 
 
@@ -18,14 +18,21 @@ def subtree_main(args):
     best = None
     minimum = maximum = winner = 0
     for i, source in enumerate(inputs, 1):
-        tree = read_tree(
-            source,
-            args.format,
-            args.quoted_node_names,
-            quiet=multiple,
-            rooted=getattr(args, "input_rooted", "auto"),
-        )
-        subtree = _select_subtree(tree, args)
+        try:
+            tree = read_tree(
+                source,
+                args.format,
+                args.quoted_node_names,
+                quiet=multiple,
+                rooted=getattr(args, "input_rooted", "auto"),
+            )
+            subtree = _select_subtree(tree, args)
+        except OSError:
+            raise
+        except Exception as exc:
+            if not multiple:
+                raise
+            raise ValueError(f"Candidate tree {i} of {len(inputs)}: {exc}") from exc
         count = sum(1 for _ in subtree.leaves())
         if best is None or count < minimum:
             best, minimum, winner = subtree, count, i
@@ -34,7 +41,7 @@ def subtree_main(args):
         sys.stderr.write(
             f"Candidate trees: {len(inputs)}, smallest: {minimum}, largest: {maximum}, selected: {winner}\n"
         )
-    write_tree(best, args, format=args.outformat)
+    write_tree_with_roundtrip_lengths(best, args)
 
 
 def _select_subtree(tree, args):
@@ -63,9 +70,7 @@ def _select_subtree(tree, args):
     for leaf_name in seed_leaf_names:
         position = leaf_positions.get(leaf_name)
         if position is None:
-            raise Exception(
-                "Specified leaf not found in the tree: {}".format(leaf_name)
-            )
+            raise ValueError(f"Specified leaf not found in the tree: {leaf_name}")
         first = min(first, position)
         last = max(last, position)
     # All descendant leaves of a clade are contiguous in DFS order.

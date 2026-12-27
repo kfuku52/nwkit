@@ -1,15 +1,20 @@
 import math
+import re
 import sys
 from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from decimal import Decimal, InvalidOperation
+from io import StringIO
 from itertools import chain, islice
 from typing import Any, Iterable
 
 import pandas as pd
 from ete4 import Tree
+from pandas.io.common import get_handle
 
 from nwkit.rooting_state import get_rooting_info, set_rooting_info
 from nwkit.rooting_state import require_rooted as check_rooted
+from nwkit.tsv_records import _decode_tsv_fields, _raw_tsv_records
 from nwkit.util import (
     MISSING_SUPPORT_VALUE,
     TREE_FORMAT_PROP,
@@ -68,85 +73,127 @@ def _branch_observation_mask(mask, all_mask, anchor_bit, comparison):
     return _orient_unrooted_split(mask, all_mask, anchor_bit)
 
 
+def _read_weight_table(source):
+    # Check literal headers and record widths before pandas can rename columns,
+    # infer an index from extra fields, or pad a short record.
+    with get_handle(source, "r", compression="infer") as handles:
+        text = handles.handle.read().removeprefix("\ufeff")
+    rows = _raw_tsv_records(text, source="--weight-tsv")
+    _, header = next(rows, (0, []))
+    if not header:
+        raise ValueError("--weight-tsv is empty.")
+    header = _decode_tsv_fields(header)
+    if "weight" not in header:
+        raise ValueError("--weight-tsv must contain a 'weight' column.")
+    for name in ("weight", "tree_id"):
+        if header.count(name) > 1:
+            raise ValueError(f"--weight-tsv contains a duplicate '{name}' column.")
+
+    # Older pandas C parsers truncate both headers and values at NUL. In that
+    # case keep literal fields and give pandas only the original weight tokens.
+    has_nul = "\0" in text
+    literal_rows = []
+    weight_index = header.index("weight")
+    weight_tokens = ["weight\n"]
+    for line, row in rows:
+        if len(row) != len(header):
+            raise ValueError(
+                f"--weight-tsv row {line} has {len(row)} fields, expected {len(header)}."
+            )
+        if has_nul:
+            for name, field in zip(header, row, strict=True):
+                if name in ("weight", "tree_id") and "\0" in field:
+                    raise ValueError(
+                        f"--weight-tsv '{name}' contains NUL at line {line}."
+                    )
+            weight_tokens.append(row[weight_index] + "\n")
+            literal_rows.append(_decode_tsv_fields(row))
+
+    if has_nul:
+        table = pd.DataFrame(literal_rows, columns=header, dtype=object)
+        weights = StringIO("".join(weight_tokens))
+        # A blank weight in a multi-column record still occupies a row.
+        parsed = pd.read_csv(weights, sep="\t", skip_blank_lines=False)
+        table["weight"] = parsed["weight"]
+        return table
+
+    # Preserve pandas' numeric parsing for weights, but keep IDs exact.
+    return pd.read_csv(StringIO(text), sep="\t", dtype={"tree_id": str})
+
+
+def _parse_tree_id(raw, row_count):
+    try:
+        value = Decimal(raw)
+    except InvalidOperation as exc:
+        raise ValueError("--weight-tsv 'tree_id' values must be integers.") from exc
+    # Decimal silently removes even misplaced digit separators such as 1e_0.
+    if (
+        not value.is_finite()
+        or value != value.to_integral_value()
+        or re.search(r"(?<!\d)_|_(?!\d)", raw)
+    ):
+        raise ValueError("--weight-tsv 'tree_id' values must be integers.")
+    # Even a short exponent token can expand to an enormous integer.
+    if not 1 <= value <= row_count:
+        raise ValueError(f"--weight-tsv tree_id is out of range: {raw}")
+    return int(value)
+
+
 def _read_tree_weights(weight_tsv, num_trees=None):
     if weight_tsv in ["", None]:
         return None if num_trees is None else [1.0] * num_trees
-    weight_source = sys.stdin if weight_tsv == "-" else weight_tsv
-    weight_df = pd.read_csv(weight_source, sep="\t")
-    if "weight" not in weight_df.columns:
-        raise ValueError("--weight-tsv must contain a 'weight' column.")
+    weight_df = _read_weight_table(sys.stdin if weight_tsv == "-" else weight_tsv)
+    row_count = len(weight_df)
+    if not row_count:
+        raise ValueError("--weight-tsv is empty.")
+    if num_trees is not None and row_count != num_trees:
+        raise ValueError("--weight-tsv must contain exactly one row per input tree.")
     if weight_df["weight"].isna().any():
         raise ValueError("--weight-tsv contains missing values in 'weight'.")
-    weights: list[float | None]
-    if "tree_id" in weight_df.columns:
-        if weight_df["tree_id"].isna().any():
-            raise ValueError("--weight-tsv contains missing values in 'tree_id'.")
-        parsed_rows = list()
-        for tree_id_raw, weight_raw in zip(
-            weight_df["tree_id"], weight_df["weight"], strict=True
-        ):
-            try:
-                tree_id_value = float(tree_id_raw)
-            except ValueError as exc:
-                raise ValueError(
-                    "--weight-tsv 'tree_id' values must be integers."
-                ) from exc
-            if not tree_id_value.is_integer():
-                raise ValueError("--weight-tsv 'tree_id' values must be integers.")
-            tree_id = int(tree_id_value)
-            if tree_id < 1 or (num_trees is not None and tree_id > num_trees):
-                raise ValueError(
-                    "--weight-tsv tree_id is out of range: {}".format(tree_id)
-                )
-            parsed_rows.append((tree_id, weight_raw))
-        expected_count = (
-            num_trees
-            if num_trees is not None
-            else max((tree_id for tree_id, _ in parsed_rows), default=0)
-        )
-        weights = [None] * expected_count
-        for tree_id, weight_value in parsed_rows:
-            if weights[tree_id - 1] is not None:
-                raise ValueError(
-                    "Duplicated 'tree_id' values are not supported in --weight-tsv."
-                )
-            try:
-                weight = float(weight_value)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    "--weight-tsv 'weight' values must be numeric."
-                ) from exc
-            if not math.isfinite(weight):
-                raise ValueError("Tree weights must be finite.")
-            weights[tree_id - 1] = weight
-    else:
-        if num_trees is not None and len(weight_df.index) != num_trees:
-            raise ValueError(
-                "--weight-tsv must contain exactly one row per input tree."
-            )
-        weights = []
-        for weight_value in weight_df["weight"].tolist():
-            try:
-                weight = float(weight_value)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    "--weight-tsv 'weight' values must be numeric."
-                ) from exc
-            if not math.isfinite(weight):
-                raise ValueError("Tree weights must be finite.")
-            weights.append(weight)
-    validated_weights: list[float] = []
-    for current_weight in weights:
-        if current_weight is None:
-            raise ValueError("--weight-tsv must define weights for every input tree.")
-        if current_weight <= 0:
+
+    weights = []
+    for weight_value in weight_df["weight"]:
+        try:
+            weight = float(weight_value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("--weight-tsv 'weight' values must be numeric.") from exc
+        if not math.isfinite(weight):
+            raise ValueError("Tree weights must be finite.")
+        if weight <= 0:
             raise ValueError("Tree weights must be positive.")
-        validated_weights.append(current_weight)
-    return validated_weights
+        weights.append(weight)
+    if "tree_id" not in weight_df.columns:
+        return weights
+    if weight_df["tree_id"].isna().any():
+        raise ValueError("--weight-tsv contains missing values in 'tree_id'.")
+
+    by_id = {}
+    for raw, weight in zip(weight_df["tree_id"], weights, strict=True):
+        tree_id = _parse_tree_id(raw, row_count)
+        if tree_id in by_id:
+            raise ValueError(
+                "Duplicated 'tree_id' values are not supported in --weight-tsv."
+            )
+        by_id[tree_id] = weight
+    # Distinct IDs in 1..row_count cover every input position exactly once.
+    return [by_id[i] for i in range(1, row_count + 1)]
+
+
+def _weight_units(weights, *, count_occurrences=False):
+    """Return exact integer weights and their common binary denominator."""
+    if weights is None:
+        return None, 1
+    if count_occurrences:
+        return [1] * len(weights), 1
+    # Float denominators are powers of two, so the largest is a multiple of
+    # every other one. Integer sums are independent of worker merge order.
+    ratios = [weight.as_integer_ratio() for weight in weights]
+    denominator = max(den for _, den in ratios)
+    return [num * (denominator // den) for num, den in ratios], denominator
 
 
 def _normalize_relative_weights(weights):
-    """Scale weights for internal arithmetic without changing their ratios."""
+    """Scale branch-length weights to avoid overflow during aggregation."""
     max_weight = max(weights)
     return [weight / max_weight for weight in weights]
 
@@ -209,7 +256,8 @@ def _check_clade_rooting(tree, comparison, required, message, option="--input-ro
 
 def _collect_single_tree_clade_stats(
     tree,
-    tree_weight,
+    clade_weight,
+    branch_weight,
     tree_index,
     leaf_names,
     leaf_name_to_bit,
@@ -222,7 +270,6 @@ def _collect_single_tree_clade_stats(
         branch_length_method = "median" if collect_branch_lengths else "none"
     all_mask = (1 << len(leaf_names)) - 1
     anchor_bit = 1 << leaf_name_to_bit[leaf_names[0]]
-    clade_weights: defaultdict[int, float] = defaultdict(float)
     branch_length_observations: dict[int, Any] = (
         {} if branch_length_method == "mean" else defaultdict(list)
     )
@@ -275,20 +322,18 @@ def _collect_single_tree_clade_stats(
                 continue
             clade_mask = _orient_unrooted_split(mask, all_mask, anchor_bit)
         clade_masks.add(clade_mask)
-    for mask in clade_masks:
-        clade_weights[mask] = tree_weight
     for mask, dist_value in branch_length_by_mask.items():
         if branch_length_method == "mean":
             branch_length_observations[mask] = (
-                (0.0, 0.0) if dist_value is None else (dist_value, tree_weight)
+                (0.0, 0.0) if dist_value is None else (dist_value, branch_weight)
             )
         else:
-            branch_length_observations[mask].append((dist_value, tree_weight))
+            branch_length_observations[mask].append((dist_value, branch_weight))
     return (
         leaf_names,
         leaf_name_to_bit,
         all_mask,
-        dict(clade_weights),
+        dict.fromkeys(clade_masks, clade_weight),
         dict(branch_length_observations),
     )
 
@@ -334,18 +379,19 @@ def _collect_tree_string_chunk_clade_stats(payload):
         input_rooted,
     ) = payload
     leaf_name_to_bit = {leaf_name: index for index, leaf_name in enumerate(leaf_names)}
-    clade_weights: defaultdict[int, float] = defaultdict(float)
+    clade_weights: defaultdict[int, int] = defaultdict(int)
     branch_length_observations: dict[int, Any] = (
         {} if branch_length_method == "mean" else defaultdict(list)
     )
-    for tree_index, tree_string, tree_weight in records:
+    for tree_index, tree_string, clade_weight, branch_weight in records:
         tree = read_tree(
             tree_string, format, quoted_node_names, quiet=True, rooted=input_rooted
         )
         _, _, _, tree_clade_weights, tree_branch_length_observations = (
             _collect_single_tree_clade_stats(
                 tree=tree,
-                tree_weight=tree_weight,
+                clade_weight=clade_weight,
+                branch_weight=branch_weight,
                 tree_index=tree_index,
                 leaf_names=leaf_names,
                 leaf_name_to_bit=leaf_name_to_bit,
@@ -374,6 +420,7 @@ def _collect_clade_stats_from_tree_strings(
     comparison="rooted",
     require_rooted=False,
     input_rooted="auto",
+    branch_weights=None,
 ):
     tree_string_iterator = iter(tree_strings)
     try:
@@ -388,19 +435,24 @@ def _collect_clade_stats_from_tree_strings(
     )
     leaf_names, leaf_name_to_bit, all_mask = _initialize_clade_collection(first_tree)
 
-    def tree_weight(tree_index):
+    def weights_for_tree(tree_index):
         if tree_weights is None:
-            return 1.0
+            return 1, 1.0
         if tree_index > len(tree_weights):
             raise ValueError(
                 "--weight-tsv must contain exactly one row per input tree."
             )
-        return tree_weights[tree_index - 1]
+        index = tree_index - 1
+        return tree_weights[index], (
+            1.0 if branch_weights is None else branch_weights[index]
+        )
 
+    first_weight, first_branch_weight = weights_for_tree(1)
     _, _, _, first_clade_weights, first_branch_length_observations = (
         _collect_single_tree_clade_stats(
             tree=first_tree,
-            tree_weight=tree_weight(1),
+            clade_weight=first_weight,
+            branch_weight=first_branch_weight,
             tree_index=1,
             leaf_names=leaf_names,
             leaf_name_to_bit=leaf_name_to_bit,
@@ -410,7 +462,7 @@ def _collect_clade_stats_from_tree_strings(
             require_rooted=require_rooted,
         )
     )
-    clade_weights: defaultdict[int, float] = defaultdict(float, first_clade_weights)
+    clade_weights: defaultdict[int, int] = defaultdict(int, first_clade_weights)
     branch_length_observations: dict[int, Any] = (
         {} if branch_length_method == "mean" else defaultdict(list)
     )
@@ -419,8 +471,8 @@ def _collect_clade_stats_from_tree_strings(
             branch_length_observations[mask] = observations
         else:
             branch_length_observations[mask].extend(observations)
-    records: Iterable[tuple[int, Any, float]] = (
-        (tree_index, tree_string, tree_weight(tree_index))
+    records: Iterable[tuple[int, Any, int, float]] = (
+        (tree_index, tree_string, *weights_for_tree(tree_index))
         for tree_index, tree_string in enumerate(tree_string_iterator, start=2)
     )
     if threads > 1:
@@ -510,12 +562,14 @@ def _select_consensus_masks(
     selected_masks: list[tuple[Any, Any, float]] = []
     candidates = list()
     for mask, weight in clade_weights.items():
+        if exact_counts and min_freq == 1.0 and weight != total_weight:
+            continue
         freq = weight / total_weight
         if freq >= min_freq:
             candidates.append((mask, weight, freq))
     candidates.sort(key=lambda item: (-item[1], -count_set_bits(item[0]), int(item[0])))
     # Two clades found in more than half the trees must occur together in at
-    # least one tree. This shortcut is for exact counts of unweighted trees.
+    # least one tree. This shortcut requires exact occurrence counts.
     if exact_counts and min_freq > 0.5:
         return candidates
     majority_count = 0
@@ -648,7 +702,7 @@ def _annotate_reference_tree(
             if min(num_tips, num_leaves - num_tips) <= 1:
                 continue
             comparison_mask = _orient_unrooted_split(mask, all_mask, anchor_bit)
-        freq = clade_weights.get(comparison_mask, 0.0) / total_weight
+        freq = clade_weights.get(comparison_mask, 0) / total_weight
         node.support = _scale_support(freq, support_scale)
     reference_tree.props[TREE_FORMAT_PROP] = 0
     return reference_tree
@@ -666,6 +720,12 @@ def consensus_main(args):
         raise ValueError("Unsupported '--comparison': {}".format(comparison))
     if (args.min_freq < 0.0) or (args.min_freq > 1.0):
         raise ValueError("'--min-freq' must be between 0 and 1.")
+    min_freq = (
+        None if annotate_reference else _get_method_min_freq(method, args.min_freq)
+    )
+    # Rounded weight sums can lose a tiny conflict or reject a unanimous clade.
+    # Count presence once per tree, retaining weights for branch lengths.
+    count_occurrences = min_freq == 1.0
     raw_tree_strings = iter(iter_tree_strings(args.infile))
     try:
         first_tree_string = next(raw_tree_strings)
@@ -679,10 +739,13 @@ def consensus_main(args):
             yield tree_string
 
     raw_tree_weights = _read_tree_weights(weight_tsv)
-    tree_weights = (
-        None
-        if raw_tree_weights is None
-        else _normalize_relative_weights(raw_tree_weights)
+    tree_weights, _ = _weight_units(
+        raw_tree_weights, count_occurrences=count_occurrences
+    )
+    branch_weights = (
+        _normalize_relative_weights(raw_tree_weights)
+        if raw_tree_weights is not None and branch_length != "none"
+        else None
     )
     (
         leaf_names,
@@ -700,12 +763,13 @@ def consensus_main(args):
         branch_length_method=branch_length,
         comparison=comparison,
         input_rooted=getattr(args, "input_rooted", "auto"),
+        branch_weights=branch_weights,
     )
     num_trees = tree_count[0]
     if tree_weights is not None and len(tree_weights) != num_trees:
         raise ValueError("--weight-tsv must contain exactly one row per input tree.")
     sys.stderr.write("Number of input trees = {:,}\n".format(num_trees))
-    total_weight = float(num_trees) if tree_weights is None else math.fsum(tree_weights)
+    total_weight = num_trees if tree_weights is None else sum(tree_weights)
     if annotate_reference:
         reference_tree = read_tree(
             args.reference,
@@ -737,8 +801,9 @@ def consensus_main(args):
         selected_masks = _select_consensus_masks(
             clade_weights=clade_weights,
             total_weight=total_weight,
-            min_freq=_get_method_min_freq(method, args.min_freq),
-            exact_counts=tree_weights is None and num_trees <= 2**53,
+            min_freq=min_freq,
+            exact_counts=count_occurrences
+            or (tree_weights is None and num_trees <= 2**53),
         )
         support_by_mask = {
             mask: _scale_support(freq, args.support_scale)

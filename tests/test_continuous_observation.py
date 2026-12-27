@@ -1,9 +1,14 @@
+import io
+import sys
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from nwkit.cli import main
 from nwkit.continuous_observation import (
+    apply_replicate_observations,
     prepare_correlated_observations,
     read_measurement_covariances,
     validate_measurement_covariances,
@@ -30,6 +35,43 @@ def test_covariance_tsv_validation(tmp_path):
     ] == pytest.approx(matrix)
     with pytest.raises(ValueError, match="required"):
         read_measurement_covariances(path, {"A": [1, 2], "B": [2, 3]}, ("x", "y"))
+
+
+@pytest.mark.parametrize(
+    "row, message",
+    [
+        ("A\tx\tx\t0.1\textra", "expected 4 fields, got 5"),
+        ("A\tx\tx", "expected 4 fields, got 3"),
+        ('A\tx\tx\t"0.1', "Malformed TSV"),
+    ],
+)
+def test_invalid_covariance_row_reports_source(tmp_path, row, message):
+    path = tmp_path / "cov.tsv"
+    path.write_text(f"leaf_name\ttrait\tother_trait\tcovariance\n\n{row}\n")
+    with pytest.raises(ValueError, match=message) as error:
+        read_measurement_covariances(path, {"A": [1]}, ("x",))
+    assert f"{path}, line 3" in str(error.value)
+
+
+def test_continuous_observation_tables_accept_bom_quotes_and_blank_lines(tmp_path):
+    path = tmp_path / "cov.tsv"
+    path.write_text(
+        '"leaf_name"\ttrait\tother_trait\tcovariance\n\n"A\tB"\tx\tx\t"0.1"\n',
+        encoding="utf-8-sig",
+    )
+    matrices = read_measurement_covariances(path, {"A\tB": [1]}, ("x",))
+    assert matrices["A\tB"][0, 0] == 0.1
+
+    replicates = tmp_path / "replicates.tsv"
+    replicates.write_text(
+        '"leaf_name"\ttrait\tvalue\tstandard_error\n\n"A\tB"\tx\t"2"\t"0.3"\n',
+        encoding="utf-8-sig",
+    )
+    values, errors = apply_replicate_observations(
+        {"A\tB": 1}, None, ("x",), SimpleNamespace(replicate_observations=replicates)
+    )
+    assert values == {"A\tB": 2}
+    assert errors == {"A\tB": 0.3}
 
 
 @pytest.mark.parametrize(
@@ -170,6 +212,55 @@ def test_replicate_sufficient_statistic_retains_density():
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("stdin", [False, True])
+@pytest.mark.parametrize(
+    "row, message",
+    [
+        ("A\tx\t2\t0.1\t", "expected 4 fields, got 5"),
+        ("A\tx\t2", "expected 4 fields, got 3"),
+        ("A\tx\tbad", "expected 4 fields, got 3"),
+        ('A\tx\t2\t"0.1', "Malformed TSV"),
+    ],
+)
+def test_invalid_replicate_row_preserves_cli_output(
+    tmp_path, monkeypatch, stdin, row, message
+):
+    traits = tmp_path / "traits.tsv"
+    traits.write_text("leaf_name\tx\nA\t1\nB\t3\n")
+    path = tmp_path / "replicates.tsv"
+    text = f"leaf_name\ttrait\tvalue\tstandard_error\n{row}\n"
+    if stdin:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+    else:
+        path.write_text(text)
+    source = "-" if stdin else str(path)
+    output = tmp_path / "out.tsv"
+    output.write_bytes(b"existing result\n")
+    with pytest.raises(ValueError, match=message) as error:
+        main(
+            [
+                "asr",
+                "-i",
+                "(A:1,B:2)R;",
+                "--input-rooted",
+                "yes",
+                "--trait",
+                str(traits),
+                "--state-column",
+                "x",
+                "--model",
+                "BM",
+                "--replicate-observations",
+                source,
+                "-o",
+                str(output),
+            ]
+        )
+    assert f"{source}, line 2" in str(error.value)
+    assert output.read_bytes() == b"existing result\n"
+
+
+@pytest.mark.integration
 def test_replicate_cli_likelihood_uses_raw_measurements(tmp_path):
     traits = tmp_path / "traits.tsv"
     traits.write_text("leaf_name\tx\nA\t999\nB\t3\n")
@@ -229,10 +320,6 @@ def test_replicate_cli_likelihood_uses_raw_measurements(tmp_path):
 def test_replicates_can_fill_missing_tips_without_existing_error_entries(
     tmp_path, traits
 ):
-    from types import SimpleNamespace
-
-    from nwkit.continuous_observation import apply_replicate_observations
-
     path = tmp_path / "replicates.tsv"
     path.write_text("leaf_name\ttrait\tvalue\tstandard_error\nB\tx\t4.0\t0.2\n")
     scalar = len(traits) == 1

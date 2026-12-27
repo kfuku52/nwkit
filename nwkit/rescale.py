@@ -1,6 +1,6 @@
 import math
 
-from nwkit.util import get_target_nodes, read_tree, write_tree
+from nwkit.util import get_target_nodes, read_tree, write_tree_with_roundtrip_lengths
 
 
 def rescale_main(args):
@@ -22,4 +22,4 @@ def rescale_main(args):
             scaled_distances.append((node, scaled_distance))
     for node, scaled_distance in scaled_distances:
         node.dist = scaled_distance
-    write_tree(tree, args, format=args.outformat)
+    write_tree_with_roundtrip_lengths(tree, args)

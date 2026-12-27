@@ -11,6 +11,7 @@ from nwkit.util import (
     extract_species_label,
     extract_taxonomy_query,
     get_monophyletic_species_groups,
+    get_species_group_records,
     get_subtree_leaf_bitmasks,
     get_subtree_leaf_name_sets,
     get_target_nodes,
@@ -62,6 +63,38 @@ class TestCopyTreeIteratively:
 
 
 class TestSpeciesGrouping:
+    def test_repeated_tips_keep_mappings_and_leaf_order(self, tmp_path):
+        tree = Tree("(Mus_musculus_G1,(B,A,B));", parser=1)
+        mapping = tmp_path / "species.tsv"
+        mapping.write_text(
+            "leaf_name\tspecies_label\ttaxonomy_query\n"
+            "A\tHuman\tHomo sapiens\n"
+            "B\tHuman\tHomo sapiens\n"
+        )
+        labels, groups, queries = get_species_group_records(
+            tree, species_map_tsv=str(mapping)
+        )
+        assert list(labels.items()) == [
+            ("Mus_musculus_G1", "Mus_musculus"),
+            ("B", "Human"),
+            ("A", "Human"),
+        ]
+        assert list(groups.items()) == [
+            ("Mus_musculus", ["Mus_musculus_G1"]),
+            ("Human", ["B", "A", "B"]),
+        ]
+        assert list(queries.items()) == [
+            ("Mus_musculus", "Mus musculus"),
+            ("Human", "Homo sapiens"),
+        ]
+
+    def test_split_repeated_tips_only_raise_when_monophyly_required(self):
+        tree = Tree("((Homo_sapiens_G1,Mus_musculus_G1),Homo_sapiens_G1);", parser=1)
+        _, groups, _ = get_species_group_records(tree, require_monophyly=False)
+        assert groups["Homo_sapiens"] == ["Homo_sapiens_G1", "Homo_sapiens_G1"]
+        with pytest.raises(ValueError, match="not monophyletic.*Homo_sapiens"):
+            get_species_group_records(tree)
+
     def test_monophyletic_duplicate_species_are_grouped(self):
         tree = Tree(
             "(((Homo_sapiens_gene1:1,Homo_sapiens_gene2:1):1,Pan_troglodytes_gene1:1):1,Mus_musculus_gene1:1);",

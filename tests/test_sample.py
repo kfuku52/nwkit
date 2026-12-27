@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 from ete4 import Tree
 
+from nwkit.cli import main
 from nwkit.sample import (
     _leaf_path_edges,
     _path_gain,
@@ -99,6 +100,126 @@ class TestFilterAndRankParsing:
 
 
 class TestSampleMain:
+    @pytest.mark.parametrize("with_report", [False, True])
+    def test_filter_and_rank_use_original_report_columns(self, tmp_path, with_report):
+        trait = tmp_path / "traits.tsv"
+        trait.write_text(
+            "leaf_name\tscore\tpd_gain\tpd_gain_x\tpd_gain_y\tpd_gain_input\t"
+            "pd_gain_input_2\tpd_total\tsample_order\n"
+            "A\t1\t10\tax\tay\ta1\ta2\tkeep\t8\n"
+            "B\t2\t20\tbx\tby\tb1\tb2\tkeep\t9\n"
+            "C\t3\t30\tcx\tcy\tc1\tc2\tdrop\t7\n"
+        )
+        tree = tmp_path / "selected.nwk"
+        report = tmp_path / "report.tsv"
+        command = [
+            "sample",
+            "-i",
+            "((A:1,B:1):2,C:4);",
+            "-o",
+            str(tree),
+            "-n",
+            "2",
+            "--trait",
+            str(trait),
+            "--filter",
+            "pd_total:eq:keep",
+            "--rank",
+            "pd_gain:desc",
+        ]
+        if with_report:
+            command += ["--report", str(report)]
+
+        main(command)
+
+        assert set(read_tree(str(tree), "auto", True, quiet=True).leaf_names()) == {
+            "A",
+            "B",
+        }
+        if with_report:
+            assert report.read_text() == (
+                "sample_order\tleaf_name\tpd_gain\tpd_total\tscore\tpd_gain_input_3\t"
+                "pd_gain_x\tpd_gain_y\tpd_gain_input\tpd_gain_input_2\tpd_total_input\t"
+                "sample_order_input\n"
+                "1\tB\t3.0\t3.0\t2\t20\tbx\tby\tb1\tb2\tkeep\t9\n"
+                "2\tA\t1.0\t4.0\t1\t10\tax\tay\ta1\ta2\tkeep\t8\n"
+            )
+
+    def test_report_can_be_reused_as_traits(self, tmp_path):
+        trait = tmp_path / "traits.tsv"
+        trait.write_text("leaf_name\tpd_gain\nA\ta\nB\tb\nC\tc\n")
+        tree = tmp_path / "first.nwk"
+        report = tmp_path / "first.tsv"
+        sample_main(
+            make_sample_args(
+                infile="((A:1,B:1):2,C:4);",
+                outfile=str(tree),
+                n=2,
+                trait=str(trait),
+                report=str(report),
+            )
+        )
+        assert report.read_text() == (
+            "sample_order\tleaf_name\tpd_gain\tpd_total\tpd_gain_input\n"
+            "1\tC\t4.0\t4.0\tc\n"
+            "2\tA\t3.0\t7.0\ta\n"
+        )
+
+        second = tmp_path / "second.tsv"
+        sample_main(
+            make_sample_args(
+                infile=str(tree),
+                outfile=str(tmp_path / "second.nwk"),
+                n=2,
+                trait=str(report),
+                method="ranked",
+                rank=["sample_order:desc"],
+                report=str(second),
+            )
+        )
+        assert second.read_text() == (
+            "sample_order\tleaf_name\tpd_gain\tpd_total\tsample_order_input\t"
+            "pd_gain_input_2\tpd_total_input\tpd_gain_input\n"
+            "1\tA\t3.0\t3.0\t2\t3.0\t7.0\ta\n"
+            "2\tC\t4.0\t7.0\t1\t4.0\t4.0\tc\n"
+        )
+
+    @pytest.mark.parametrize("method", ["ranked", "max-pd"])
+    def test_selected_tip_shares_internal_node_name(self, tmp_path, method):
+        trait = tmp_path / "trait.tsv"
+        trait.write_text("leaf_name\tscore\nA\t2\nB\t1\nC\t3\n", encoding="utf-8")
+        out_tree = tmp_path / "sampled.nwk"
+        report = tmp_path / "sampled.tsv"
+        args = make_sample_args(
+            infile="((A:1,B:1)C:2,C:4);",
+            format=1,
+            outfile=str(out_tree),
+            trait=str(trait),
+            method=method,
+            rank=["score:desc"],
+            n=2,
+            report=str(report),
+        )
+
+        sample_main(args)
+
+        tree = read_tree(str(out_tree), 1, True, quiet=True)
+        assert sorted(
+            (leaf.name, tree.get_distance(tree, leaf)) for leaf in tree.leaves()
+        ) == [("A", 3), ("C", 4)]
+        assert pd.read_csv(report, sep="\t").to_dict("list") == {
+            "sample_order": [1, 2],
+            "leaf_name": ["C", "A"],
+            "pd_gain": [4, 3],
+            "pd_total": [4, 7],
+            "score": [3, 2],
+        }
+
+    def test_duplicate_leaf_labels_raise_clear_error(self):
+        args = make_sample_args(infile="((A:1,A:2)C:2,C:4);", format=1)
+        with pytest.raises(ValueError, match="Duplicated leaf labels"):
+            sample_main(args)
+
     @pytest.mark.parametrize("stdout_fails", [False, True])
     def test_report_and_stdout_are_committed_together(
         self, monkeypatch, tmp_path, capsys, stdout_fails

@@ -208,6 +208,64 @@ class TestValidateMain:
         assert bool(table.loc[0, "species_groups_monophyletic"]) is False
         assert "species_not_monophyletic" in table.loc[0, "issues"]
 
+    @pytest.mark.parametrize("fail_on_issue", [False, True])
+    def test_species_check_reports_all_trees_with_repeated_names(
+        self, tmp_path, fail_on_issue
+    ):
+        infile = _write_tree_collection(
+            tmp_path,
+            [
+                "((Homo_sapiens_G1:1,Homo_sapiens_G1:1):1,Mus_musculus_G1:2);",
+                "((Homo_sapiens_G1:1,Homo_sapiens_G2:1):1,Mus_musculus_G1:2);",
+                "((Homo_sapiens_G1:1,Mus_musculus_G1:1):1,Homo_sapiens_G1:2);",
+                "((Homo_sapiens_G1:1,Homo_sapiens_G2:1):1,"
+                "(Mus_musculus_G1:1,Pan_troglodytes_G1:1)Homo_sapiens_G1:1);",
+            ],
+        )
+        outfile = tmp_path / "validate.tsv"
+        args = make_args(
+            infile=infile,
+            outfile=str(outfile),
+            check_species=True,
+            require_same_leaf_set=False,
+            fail_on_issue=fail_on_issue,
+        )
+        if fail_on_issue:
+            with pytest.raises(
+                ValueError, match=r"Validation failed for tree_id\(s\): 1, 3$"
+            ):
+                validate_main(args)
+        else:
+            validate_main(args)
+
+        table = pd.read_csv(outfile, sep="\t", keep_default_na=False)
+        assert table["tree_id"].tolist() == [1, 2, 3, 4]
+        assert table["status"].tolist() == ["invalid", "ok", "invalid", "ok"]
+        assert table["leaf_names_unique"].tolist() == [False, True, False, True]
+        assert table["num_duplicate_leaf_names"].tolist() == [1, 0, 1, 0]
+        assert table["species_parseable"].tolist() == [True] * 4
+        assert table["species_groups_monophyletic"].tolist() == [
+            True,
+            True,
+            False,
+            True,
+        ]
+        assert table["issues"].tolist() == [
+            "duplicate_leaf_names",
+            "",
+            "duplicate_leaf_names,species_not_monophyletic",
+            "",
+        ]
+
+    def test_species_check_propagates_invalid_regex(self, tmp_nwk):
+        args = make_args(
+            infile=tmp_nwk("(Homo_sapiens_G1:1,Homo_sapiens_G1:1);"),
+            check_species=True,
+            species_regex="[",
+        )
+        with pytest.raises(ValueError, match="--species-regex"):
+            validate_main(args)
+
     def test_can_report_format_ambiguity_and_support_requirements(
         self, tmp_nwk, tmp_path
     ):

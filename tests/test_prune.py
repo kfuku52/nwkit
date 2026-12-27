@@ -1,13 +1,28 @@
+import io
+import sys
 from pathlib import Path
 
 import pytest
 
+from nwkit.cli import main
 from nwkit.prune import prune_main
 from nwkit.util import read_tree
 from tests.helpers import make_args
 
 
 class TestPruneMain:
+    @pytest.mark.parametrize(
+        "pattern, expected",
+        [
+            ("cat", "(catfish:1,bobcat:1,dog:1,fox:1,elk:1);"),
+            (".*cat.*", "(dog:1,fox:1,elk:1);"),
+        ],
+    )
+    def test_prune_matches_whole_leaf_labels(self, pattern, expected, capsys):
+        tree = "(cat:1,catfish:1,bobcat:1,dog:1,fox:1,elk:1);"
+        main(["prune", "-i", tree, "--pattern", pattern])
+        assert capsys.readouterr().out.strip() == expected
+
     def test_prune_by_regex(self, tmp_nwk, tmp_outfile):
         path = tmp_nwk("(((A1:2,(B1:1,B2:1):1):1,(A2:1,C1:1):2):1,C2:4):0.25;")
         args = make_args(
@@ -53,6 +68,14 @@ class TestPruneMain:
         assert tree.dist == pytest.approx(4.0)
         assert Path(tmp_outfile).read_text() == "A:4;"
 
+    def test_prune_writes_exact_collapsed_length_and_nhx(self, capsys):
+        source = "(C:1.2345678901234567[&&NHX:k=v],(A:0.1,B:1):0.2)R:1;"
+        options = ["--pattern", "B", "--preserve-properties", "yes"]
+        main(["prune", "-i", source, "-of", "5", *options])
+        assert capsys.readouterr().out.strip() == (
+            "(C:1.2345678901234567[&&NHX:k=v],A:0.30000000000000004):1;"
+        )
+
     def test_prune_all_leaves_raises(self, tmp_nwk, tmp_outfile):
         path = tmp_nwk("((A:1,B:1):1,(C:1,D:1):1);")
         args = make_args(
@@ -61,8 +84,99 @@ class TestPruneMain:
             pattern=".*",
             invert_match=False,
         )
-        with pytest.raises(ValueError, match="All leaves would be pruned"):
+        with pytest.raises(
+            ValueError, match="All leaves would be pruned.*--pattern/--invert-match"
+        ):
             prune_main(args)
+
+    def test_keep_file_and_stream_preserve_literal_ids_and_lengths(
+        self, tmp_path, tmp_outfile, monkeypatch
+    ):
+        class LineInput(io.StringIO):
+            def read(self, *args):
+                pytest.fail("Keep IDs must be read line by line")
+
+            def readlines(self, *args):
+                pytest.fail("Keep IDs must be read line by line")
+
+        contents = "\ufeff A.* \r\n\t\r\n 葉+ \r\n葉+\r\n\ufeffA1\r\n"
+        keep = tmp_path / "keep.txt"
+        keep.write_bytes(contents.encode("utf-8"))
+        args = ["prune", "-i", "((A.*:1,A1:1):1,葉+:2);", "--keep-file"]
+        main([*args, str(keep), "-o", tmp_outfile])
+        tree = read_tree(tmp_outfile, format="auto", quoted_node_names=True, quiet=True)
+        assert {tip.name: tip.dist for tip in tree.leaves()} == {"A.*": 2, "葉+": 2}
+
+        stream = LineInput(contents)
+        monkeypatch.setattr(sys, "stdin", stream)
+        output = tmp_path / "piped.nwk"
+        main([*args, "-", "-o", str(output)])
+        assert output.read_bytes() == Path(tmp_outfile).read_bytes()
+        assert sys.stdin is stream and not stream.closed
+
+    @pytest.mark.parametrize("source", ["file", "stdin"])
+    @pytest.mark.parametrize(
+        "contents, message",
+        [
+            ("", "--keep-file must contain at least one leaf ID"),
+            ("\ufeff", "--keep-file must contain at least one leaf ID"),
+            (" \t\n\n", "--keep-file must contain at least one leaf ID"),
+            ("\ufeff\ufeffA\n", "--keep-file.*match"),
+            ("A.*\n", "--keep-file.*match"),
+        ],
+    )
+    def test_invalid_keep_file_preserves_output(
+        self, tmp_path, monkeypatch, source, contents, message
+    ):
+        stream = io.StringIO(contents)
+        monkeypatch.setattr(sys, "stdin", stream)
+        keep = "-"
+        if source == "file":
+            keep = str(tmp_path / "keep.txt")
+            Path(keep).write_text(contents, encoding="utf-8")
+        output = tmp_path / "out.nwk"
+        output.write_bytes(b"previous")
+        tree = "(A:1,B:1);"
+
+        with pytest.raises(ValueError, match=message) as error:
+            main(["prune", "-i", tree, "--keep-file", keep, "-o", str(output)])
+
+        assert "--pattern" not in str(error.value)
+        assert "--invert-match" not in str(error.value)
+        assert output.read_bytes() == b"previous"
+        assert sys.stdin is stream and not stream.closed
+
+    @pytest.mark.parametrize(
+        "option", [("--pattern", "A"), ("-p", "["), ("--invert-match", "yes")]
+    )
+    def test_keep_stdin_rejects_pattern_options(self, monkeypatch, tmp_path, option):
+        stream = io.StringIO("A\n")
+        monkeypatch.setattr(sys, "stdin", stream)
+        output = tmp_path / "out.nwk"
+        output.write_bytes(b"previous")
+        args = ["prune", "-i", "(A:1,B:1);", "--keep-file", "-", "-o", str(output)]
+        with pytest.raises(ValueError, match="--keep-file.*--pattern.*--invert-match"):
+            main([*args, *option])
+        assert stream.tell() == 0
+        assert output.read_bytes() == b"previous"
+
+    def test_prune_main_rejects_shared_stdin_before_reading(self, monkeypatch):
+        stream = io.StringIO("(A:1,B:1);")
+        monkeypatch.setattr(sys, "stdin", stream)
+        args = make_args(infile="-", keep_file="-", pattern=".*", invert_match=False)
+        with pytest.raises(ValueError, match="--infile.*--keep-file"):
+            prune_main(args)
+        assert stream.tell() == 0
+
+    @pytest.mark.parametrize("option", ["--outfile", "--audit"])
+    def test_literal_dash_keep_file_is_protected(self, tmp_path, monkeypatch, option):
+        monkeypatch.chdir(tmp_path)
+        keep = tmp_path / "-"
+        keep.write_bytes(b"A\n")
+        args = ["prune", "-i", "(A:1,B:1);", "--keep-file", "./-"]
+        with pytest.raises(ValueError, match="keep[-_]file"):
+            main([*args, option, str(keep)])
+        assert keep.read_bytes() == b"A\n"
 
     def test_wiki_prune_branch_length_after_removal(self, tmp_nwk, tmp_outfile):
         """Wiki: when B1 is pruned, B2 absorbs the dissolved parent's branch length.

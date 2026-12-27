@@ -6,6 +6,7 @@ import pytest
 from ete4 import Tree
 
 from nwkit import util as util_mod
+from nwkit.rooting_state import get_rooting_info
 from nwkit.util import (
     _compile_node_placeholder_pattern,
     iter_newick_stream,
@@ -19,6 +20,129 @@ from tests.helpers import make_args
 
 
 class TestReadTree:
+    @pytest.mark.parametrize("name", ["葉", "\ufeff葉", "A\ufeffB"])
+    def test_one_tip_bom_is_only_removed_at_input_start(
+        self, tmp_path, monkeypatch, name
+    ):
+        text = f"{name}:1.25;"
+        path = tmp_path / "tip.nwk"
+        path.write_bytes(text.encode("utf-8-sig"))
+        monkeypatch.setattr(sys, "stdin", io.StringIO("\ufeff" + text))
+        for source in (text, path, "-"):
+            tip = read_tree(source, "auto", True, quiet=True)
+            assert (tip.name, tip.dist) == (name, 1.25)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "[&R](A,B,C);\n[&U](A,B);",
+            "2 2\n(A,B);\n(C,D);\n//end of file\n",
+            "UTREE t = [&U](A:1,B:2);",
+            "Species tree for FigTree.\n(A:1,B:2)[&95%={1,2}];\n",
+        ],
+    )
+    def test_bom_collection_matches_file(self, tmp_path, monkeypatch, text):
+        path = tmp_path / "trees"
+        path.write_bytes(text.encode("utf-8-sig"))
+        expected = util_mod.read_tree_strings(path)
+        monkeypatch.setattr(sys, "stdin", io.StringIO("\ufeff" + text))
+        assert util_mod.read_tree_strings("-") == expected
+        monkeypatch.setattr(sys, "stdin", io.StringIO("\ufeff" + text))
+        assert list(iter_tree_strings("-")) == expected
+
+    def test_bom_is_not_removed_per_record_or_chunk(self, tmp_path, monkeypatch):
+        class ShortReader(io.StringIO):
+            def read(self, size=-1):
+                assert size > 0
+                return super().read(min(size, 4))
+
+        text = "\ufeff\ufeffA;\ufeffB;"
+        path = tmp_path / "trees.nwk"
+        path.write_bytes(text.encode("utf-8"))
+        stream = ShortReader(text)
+        monkeypatch.setattr(sys, "stdin", stream)
+        expected = ["\ufeffA;", "\ufeffB;"]
+        assert list(iter_tree_strings("-")) == list(iter_tree_strings(path)) == expected
+        assert not stream.closed
+        monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+        trees = read_trees("-", "auto", True, quiet=True)
+        assert [tree.name for tree in trees] == ["\ufeffA", "\ufeffB"]
+
+    @pytest.mark.parametrize(
+        "tip, name",
+        [
+            ("'O''Brien;\n#NEXUS\nend'", "O'Brien;\n#NEXUS\nend"),
+            ('"a""b\nTREE x =\nend"', 'a"b\nTREE x =\nend'),
+            ("\n  #nexus.cz", "#nexus.cz"),
+            ("B[outer [inner;]\n#NEXUS\nTREE fake = (X,Y);\n]", "B"),
+            ("'a\nSpecies tree for FigTree.\nb'", "a\nSpecies tree for FigTree.\nb"),
+        ],
+    )
+    def test_container_markers_inside_newick(self, tip, name):
+        tree = read_tree(f"[&U]((A:1,{tip}:2)N:3,C:4);", "auto", True, quiet=True)
+        assert get_rooting_info(tree).rooted is False
+        clade, other = tree.children
+        assert (clade.name, clade.dist, other.name, other.dist) == ("N", 3, "C", 4)
+        assert [(leaf.name, leaf.dist) for leaf in clade.leaves()] == [
+            ("A", 1),
+            (name, 2),
+        ]
+
+    def test_container_markers_in_later_newick_records(self, tmp_path, monkeypatch):
+        comment = "[note 'quoted; text'\n#NEXUS\n" + "x" * 4096 + "]"
+        text = f"(A,B);\n('C\nUTREE x =\nD':1{comment},\n  #nexus.cz:2);"
+        path = tmp_path / "trees.nwk"
+        path.write_text(text)
+        expected = [["A", "B"], ["C\nUTREE x =\nD", "#nexus.cz"]]
+        trees = read_trees(path, "auto", True, quiet=True)
+        assert [list(tree.leaf_names()) for tree in trees] == expected
+
+        class BoundedReader(io.StringIO):
+            def read(self, size=-1):
+                assert size > 0
+                return super().read(size)
+
+        monkeypatch.setattr(sys, "stdin", BoundedReader(text))
+        for source in (text, path, "-"):
+            records = iter_tree_strings(source)
+            assert [
+                list(read_tree(record, "auto", True, quiet=True).leaf_names())
+                for record in records
+            ] == expected
+
+    @pytest.mark.parametrize(
+        "prefix",
+        ["Author's report (summary)\n#NEXUS\nBEGIN TREES;\n", "BEGIN TREES; [note] "],
+    )
+    def test_streamed_nexus_prefix(self, tmp_path, prefix):
+        path = tmp_path / "trees.nex"
+        path.write_text(prefix + "UTREE * 'tree; one' = [&U](A,B);\nEND;")
+        assert list(iter_tree_strings(path)) == ["[&U](A,B);"]
+
+    @pytest.mark.parametrize(
+        "heading", ["(1) Branch lengths", "(running)", "(Agreements and summaries)"]
+    )
+    def test_mcmctree_report_heading_before_species_tree(self, tmp_path, heading):
+        path = tmp_path / "report.txt"
+        path.write_text(
+            f"MCMCtree report\n{heading}\nSpecies tree for FigTree.\n\n(A:1,B:1);\n"
+        )
+        assert list(iter_tree_strings(path)) == ["(A:1,B:1);"]
+        tree = read_tree(path, "auto", True, quiet=True)
+        assert [(leaf.name, leaf.dist) for leaf in tree.leaves()] == [
+            ("A", 1),
+            ("B", 1),
+        ]
+
+    def test_streamed_nexus_does_not_bypass_translate(self, tmp_path):
+        path = tmp_path / "trees.nex"
+        path.write_text(
+            "Report\n#NEXUS\nBEGIN TREES; TRANSLATE 1 A, 2 B;\n"
+            "TREE t = (1,2)[note\n#NEXUS\n]; END;"
+        )
+        with pytest.raises(ValueError, match="TRANSLATE"):
+            list(iter_tree_strings(path))
+
     def test_read_paml_header_treefile_and_ignore_end_marker(self, tmp_path):
         path = tmp_path / "species.trees"
         path.write_text("4 1\n((A,B)'B(2,4,0.025,0.025)',(C,D));\n//end of file\n")
@@ -72,6 +196,46 @@ class TestReadTree:
 
         with pytest.raises(ValueError, match="TRANSLATE"):
             read_tree(text, format="auto", quoted_node_names=True, quiet=True)
+
+    @pytest.mark.parametrize(
+        "text, name, rooted",
+        [
+            ("[&U]Old:1;", "Old", False),
+            ("[&R]'A[&U]':1;", "A[&U]", True),
+            ("[&u] #NEXUS:1;", "#NEXUS", False),
+        ],
+    )
+    def test_read_single_tip_rooting_declaration(self, text, name, rooted):
+        tree = read_tree(text, "1", True, quiet=True)
+        assert tree.is_leaf and tree.name == name and tree.dist == 1
+        info = get_rooting_info(tree)
+        assert info.source == "marker" and info.rooted is rooted
+
+    def test_nexus_preserves_each_single_tip_declaration(self):
+        text = (
+            "#NEXUS\nBEGIN TREES;\n"
+            "TREE first = [&R](A,B);\n"
+            "UTREE second = [&U]'#nexus.cz':2[&&NHX:nwkit_rooted=no:tag=kept];\n"
+            "TREE third = [&R]A;\nEND;\n"
+        )
+        first, second, third = read_trees(text, "auto-strict", True, quiet=True)
+        assert list(first.leaf_names()) == ["A", "B"]
+        assert second.name == "#nexus.cz" and second.dist == 2
+        assert second.props["tag"] == "kept"
+        assert get_rooting_info(second).source == "marker"
+        assert third.name == "A" and third.dist is None
+        assert [get_rooting_info(t).state for t in (first, second, third)] == [
+            "rooted",
+            "unrooted",
+            "rooted",
+        ]
+
+    @pytest.mark.parametrize(
+        "text", ["[&R][&U]A:1;", "[&U]A:1[&&NHX:nwkit_rooted=yes];"]
+    )
+    def test_single_tip_rejects_conflicting_declarations(self, text):
+        with pytest.raises(ValueError, match="Conflicting"):
+            read_tree(text, "1", True, quiet=True)
 
     def test_streaming_newick_parser_handles_quote_boundaries(self):
         text = "('A''quoted':1,B:1);\n(C:1,D:1);\n"
@@ -186,6 +350,24 @@ class TestReadTree:
         path = tmp_nwk("((A:1,B:1)42:1,C:1)99:1;")
         with pytest.raises(ValueError, match="Ambiguous tree format"):
             read_tree(path, format="auto-strict", quoted_node_names=True, quiet=True)
+
+    @pytest.mark.parametrize("value", [99, "0099", "autoo", "name"])
+    def test_unsupported_input_format(self, value):
+        with pytest.raises(ValueError) as error:
+            read_tree("(A:1,B:2);", value, True, quiet=True)
+        message = str(error.value)
+        assert "--format" in message and repr(value) in message
+        assert "auto" in message and "auto-strict" in message
+        assert "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 100" in message
+
+    @pytest.mark.parametrize("value", [1, "01", "+1", " 1 "])
+    def test_numeric_format_spellings_preserve_internal_names(self, value):
+        tree = read_tree("(A:1,B:2)42;", value, True, quiet=True)
+        assert tree.name == "42"
+        assert tree.props[util_mod.TREE_FORMAT_PROP] == 1
+        output = io.StringIO()
+        write_tree(tree, make_args(outfile=output), value, quiet=True)
+        assert output.getvalue() == "(A:1,B:2)'42';"
 
     def test_read_tree_rejects_quoted_names_when_flag_disabled(self, tmp_nwk):
         path = tmp_nwk("('A,B':1,C:2);")
@@ -341,6 +523,93 @@ class TestWriteTree:
             quiet=True,
         )
         assert set(round_tripped.leaf_names()) == {'a"b', "B"}
+
+    @pytest.mark.parametrize(
+        "name, style, outformat, expected",
+        [
+            ("#NEXUS", "auto", 0, "'#NEXUS':2;"),
+            ("#nexus.cz", None, 1, "'#nexus.cz':2;"),
+            ("#NeXuS-1", "auto", 3, "'#NeXuS-1':2;"),
+            ("#nexus", "auto", 9, "'#nexus';"),
+            ("#NEXUS", "single", 1, "'#NEXUS':2;"),
+            ("#NEXUS", "double", 1, '"#NEXUS":2;'),
+            ("#NEXUS2", "auto", 1, "#NEXUS2:2;"),
+            ("#NEXUS_tip", "auto", 1, "#NEXUS_tip:2;"),
+            ("A#NEXUS", "auto", 1, "A#NEXUS:2;"),
+            ("A", "auto", 1, "A:2;"),
+        ],
+    )
+    def test_write_single_tip_nexus_boundary(self, name, style, outformat, expected):
+        tree = Tree("A:2;", parser=1)
+        tree.name = name
+        output = io.StringIO()
+        args = make_args(outfile=output, name_quote=style)
+        write_tree(tree, args, format=outformat, quiet=True)
+        assert output.getvalue() == expected
+        assert tree.name == name
+        again = read_tree(output.getvalue(), "auto-strict", True, quiet=True)
+        assert again.is_leaf and again.name == name
+        assert again.dist == (None if outformat == 9 else 2)
+
+    def test_write_single_tip_nexus_with_root_metadata(self):
+        tree = read_tree("[&U]'#NeXuS':2[&&NHX:tag=kept];", "1", True, quiet=True)
+        output = io.StringIO()
+        write_tree(tree, make_args(outfile=output), "auto", quiet=True, props=["tag"])
+        assert output.getvalue() == "'#NeXuS':2[&&NHX:nwkit_rooted=no:tag=kept];"
+        again = read_tree(output.getvalue(), "auto-strict", True, quiet=True)
+        assert again.name == "#NeXuS" and again.dist == 2
+        assert again.props["nwkit_rooted"] == "no" and again.props["tag"] == "kept"
+
+    def test_write_nexus_names_inside_tree_stay_bare(self):
+        tree = read_tree("('#NEXUS':1,'#nexus.cz':2)'#NEXUS':3;", "1", True, quiet=True)
+        output = io.StringIO()
+        write_tree(tree, make_args(outfile=output), "auto", quiet=True)
+        assert output.getvalue() == "(#NEXUS:1,#nexus.cz:2)#NEXUS:3;"
+
+    def test_write_empty_tip_with_support_format(self):
+        tree = read_tree("('':1,B:2)90:3;", "0", True, quiet=True)
+        output = io.StringIO()
+        args = make_args(outfile=output)
+        write_tree(tree, args, format=0, quiet=True, name_quote="double")
+        assert output.getvalue() == '("":1,"B":2)90:3;'
+        assert tree.children[0].name == ""
+        assert tree.support == 90
+
+        # Other commands can use an empty string to clear a label.
+        args.outfile = io.StringIO()
+        write_tree(tree, args, format=0, quiet=True)
+        assert args.outfile.getvalue() == "(:1,B:2)90:3;"
+
+    def test_quoting_does_not_satisfy_required_name_with_empty_string(self, tmp_path):
+        tree = read_tree("('':1,B:2)R:3;", "1", True, quiet=True)
+        original = [node.props.copy() for node in tree.traverse()]
+        path = tmp_path / "strict.nwk"
+        path.write_text("previous output")
+        with pytest.raises(AssertionError, match="--outformat 3.*missing name"):
+            write_tree(
+                tree, make_args(outfile=path), format=3, quiet=True, name_quote="single"
+            )
+        assert tree.children[0].name == ""
+        assert [node.props for node in tree.traverse()] == original
+        assert path.read_text() == "previous output"
+
+    def test_write_preserves_unrelated_parser_assertion(self):
+        tree = read_tree("(A:0,B:2)R:0;", "1", True, quiet=True)
+        output = io.StringIO()
+        failure = AssertionError("missing name in custom formatter")
+
+        def fail(value):
+            raise failure
+
+        parser = dict(util_mod.PARSERS[3])
+        name, dist = parser["leaf"]
+        parser["leaf"] = [dict(name, write=fail), dist]
+        with pytest.raises(AssertionError) as exc:
+            write_tree(tree, make_args(outfile=output), 3, quiet=True, parser=parser)
+        assert exc.value is failure
+        assert output.getvalue() == ""
+        write_tree(tree, make_args(outfile=output), 3, quiet=True)
+        assert output.getvalue() == "(A:0,B:2)R:0;"
 
     def test_write_preserves_numeric_internal_names_with_quotes(
         self, tmp_nwk, tmp_outfile

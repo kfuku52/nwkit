@@ -2,6 +2,7 @@ import sys
 
 import pandas as pd
 
+from nwkit.tree_outputs import rename_report_inputs, write_tree_with_tables
 from nwkit.util import (
     get_subtree_leaf_name_sets,
     read_tip_table,
@@ -107,11 +108,7 @@ def add_group_ids(trait_df, marked_tree):
     return trait_df
 
 
-def sample_from_groups(trait_df, args):
-    if "group" not in trait_df.columns:
-        raise ValueError(
-            "Column 'group' not found. Run group assignment before sampling."
-        )
+def _sample_group_rows(trait_df, args, groups):
     if (args.filter_by is not None) and (args.filter_by not in trait_df.columns):
         raise ValueError(
             "Column '{}' specified by '--filter-by' was not found in '--trait'.".format(
@@ -161,9 +158,15 @@ def sample_from_groups(trait_df, args):
                 raise ValueError(
                     f"Invalid value for '--filter-mode': {args.filter_mode}"
                 )
-    sampled_df = sorted_df.groupby("group", group_keys=False).head(
-        args.retain_per_clade
-    )
+    return sorted_df.groupby(groups, group_keys=False).head(args.retain_per_clade)
+
+
+def sample_from_groups(trait_df, args):
+    if "group" not in trait_df.columns:
+        raise ValueError(
+            "Column 'group' not found. Run group assignment before sampling."
+        )
+    sampled_df = _sample_group_rows(trait_df, args, "group")
     if "group" in sampled_df.columns:
         sampled_df = sampled_df.drop(columns=["group"])
     sampled_df = sampled_df.merge(trait_df[["leaf_name", "group"]], on=["leaf_name"])
@@ -198,6 +201,30 @@ def add_contrastive_clade_ids(trait_df, marked_tree):
         trait_df["leaf_name"].map(leafname2contrastive_clade).astype("Int64")
     )
     return trait_df
+
+
+def _sample_assignments(tree, trait_df, args):
+    marked_tree = mark_traits_to_nodes(tree, trait_df, args)
+    # Keep IDs separate so ranking sees only input columns. The shared row
+    # index aligns each group with its leaf after shuffling and sorting.
+    assignments = add_group_ids(trait_df[["leaf_name"]].copy(), marked_tree)
+    if args.only_contrastive_clades:
+        assignments = add_contrastive_clade_ids(assignments, marked_tree)
+    sampled = _sample_group_rows(trait_df, args, assignments["group"])
+    selected = assignments.loc[sampled.index]
+    if args.only_contrastive_clades:
+        selected = selected.dropna(subset=["contrastive_clade"])
+    if selected.empty:
+        raise ValueError(
+            "No leaves were selected for output. Adjust trait/grouping/sampling options."
+        )
+    return assignments, selected
+
+
+def _group_report(trait_df, assignments):
+    ids = assignments.drop(columns="leaf_name")
+    traits = rename_report_inputs(trait_df, ids.columns)
+    return pd.concat([traits, ids], axis=1)
 
 
 def skim_main(args):
@@ -237,33 +264,21 @@ def skim_main(args):
     )
     validate_unique_named_leaves(tree, option_name="--infile", context=" for 'skim'")
     trait_df = read_trait(args, tree)
-    marked_tree = mark_traits_to_nodes(tree, trait_df, args)
-    trait_df = add_group_ids(trait_df, marked_tree)
-    if args.only_contrastive_clades:
-        trait_df = add_contrastive_clade_ids(trait_df, marked_tree)
-        sampled_trait_df = sample_from_groups(trait_df, args)
-        sampled_trait_df = sampled_trait_df[
-            ~sampled_trait_df["contrastive_clade"].isna()
-        ]
-    else:
-        sampled_trait_df = sample_from_groups(trait_df, args)
-    if sampled_trait_df.empty:
-        raise ValueError(
-            "No leaves were selected for output. Adjust trait/grouping/sampling options."
-        )
-    tree.prune(sampled_trait_df["leaf_name"].tolist(), preserve_branch_length=True)
+    assignments, selected = _sample_assignments(tree, trait_df, args)
+    # A unique leaf name can also label an internal node.
+    leaf_by_name = {leaf.name: leaf for leaf in tree.leaves()}
+    selected_leaves = [leaf_by_name[name] for name in selected["leaf_name"]]
+    tree.prune(selected_leaves, preserve_branch_length=True)
     tree = remove_singleton(tree, verbose=False, preserve_branch_length=True)
-    from nwkit.tree_outputs import write_tree_with_tables
 
-    tables = (
-        []
-        if group_table_prefix in ("", None)
-        else [
-            (f"{group_table_prefix}.all.tsv", trait_df.sort_values("group")),
+    tables = []
+    if group_table_prefix not in ("", None):
+        report = _group_report(trait_df, assignments)
+        tables = [
+            (f"{group_table_prefix}.all.tsv", report.sort_values("group")),
             (
                 f"{group_table_prefix}.sampled.tsv",
-                sampled_trait_df.sort_values("group"),
+                report.loc[selected.index].sort_values("group"),
             ),
         ]
-    )
     write_tree_with_tables(tree, args, format=args.outformat, tables=tables)

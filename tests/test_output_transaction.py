@@ -8,6 +8,24 @@ from nwkit import output_transaction as output_module
 from nwkit.output_transaction import output_transaction
 
 
+def test_committed_targets_are_scoped_to_each_audit(tmp_path):
+    def publish(name):
+        path = tmp_path / name
+        output_module.write_text_output(path, lambda handle: handle.write(name))
+        return str(path.resolve())
+
+    with output_module._track_committed_targets() as outer:
+        first = publish("first")
+        with pytest.raises(ValueError, match="late error"):
+            with output_module._track_committed_targets() as inner:
+                diagnostic = publish("diagnostic")
+                raise ValueError("late error")
+        last = publish("last")
+    publish("untracked")
+    assert outer == {first, last}
+    assert inner == {diagnostic}
+
+
 @pytest.mark.parametrize("fail_after_replace", [False, True])
 def test_commit_failure_recovers_existing_and_new_outputs(
     monkeypatch, tmp_path, fail_after_replace
@@ -110,6 +128,73 @@ def test_all_destinations_are_validated_before_staging(tmp_path):
             pytest.fail("invalid target was accepted")
     assert original.read_text() == "original"
     assert set(tmp_path.iterdir()) == {original}
+
+
+@pytest.fixture
+def linked_parent(tmp_path):
+    nested = tmp_path / "other" / "nested"
+    nested.mkdir(parents=True)
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(nested, target_is_directory=True)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows requires a privilege to create directory symlinks")
+        raise
+    return link / ".."
+
+
+@pytest.mark.parametrize("follow_symlinks", [True, False])
+def test_validate_output_targets_rejects_same_staged_file(
+    tmp_path, linked_parent, follow_symlinks
+):
+    direct = tmp_path / "result"
+    indirect = linked_parent / "result"
+    other = tmp_path / "other" / "result"
+    direct.write_text("original")
+    other.write_text("other")
+    assert not direct.samefile(other)
+    if os.name == "posix":
+        assert indirect.samefile(other)
+
+    with pytest.raises(ValueError, match="Output paths must be distinct") as error:
+        output_module.validate_output_targets(
+            [direct, indirect], follow_symlinks=follow_symlinks
+        )
+    assert str(indirect) in str(error.value)
+    assert direct.read_text() == "original"
+    assert other.read_text() == "other"
+
+
+def test_staged_collision_precedes_parent_creation_and_locks(
+    tmp_path, linked_parent, monkeypatch
+):
+    def unexpected(*args, **kwargs):
+        pytest.fail("colliding outputs reached locking or staging")
+
+    monkeypatch.setattr("nwkit.util.acquire_exclusive_lock", unexpected)
+    monkeypatch.setattr(output_module, "_new_stage", unexpected)
+    paths = [tmp_path / "new" / "result", linked_parent / "new" / "result"]
+    with pytest.raises(ValueError, match="Output paths must be distinct"):
+        with output_transaction(paths, create_parents=True):
+            pytest.fail("colliding outputs were accepted")
+    assert not (tmp_path / "new").exists()
+    assert not (tmp_path / "other" / "new").exists()
+
+
+def test_distinct_staged_outputs_keep_original_keys(tmp_path, linked_parent):
+    indirect = linked_parent / "result"
+    other = tmp_path / "other" / "result"
+    other.write_text("original")
+    if os.name == "posix":
+        assert indirect.samefile(other)
+    second = str(other)
+    with output_transaction([indirect, second]) as staged:
+        assert set(staged) == {indirect, second}
+        staged.write_bytes(indirect, b"first")
+        staged.write_bytes(second, b"second")
+    assert (tmp_path / "result").read_bytes() == b"first"
+    assert other.read_bytes() == b"second"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")

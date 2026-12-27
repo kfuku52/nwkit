@@ -20,6 +20,7 @@ import threading
 import time
 from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from copy import copy
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,7 @@ from nwkit.image_workflow import (
 )
 from nwkit.output_transaction import output_transaction
 from nwkit.species_parser import DEFAULT_SPECIES_REGEX, get_species_parser
+from nwkit.tsv_records import _strict_tsv_reader
 from nwkit.util import (
     acquire_exclusive_lock,
     close_ncbi_db,
@@ -759,9 +761,15 @@ def parse_sources(style, source_arg):
 
 
 def read_name_tsv(path):
-    handle = sys.stdin if path == "-" else open(path, encoding="utf-8-sig", newline="")
-    try:
-        reader = csv.DictReader(handle, delimiter="\t")
+    context = (
+        nullcontext(sys.stdin)
+        if path == "-"
+        else open(path, encoding="utf-8", newline="")
+    )
+    with (
+        context as handle,
+        _strict_tsv_reader(handle, source="--species-name-tsv") as reader,
+    ):
         if reader.fieldnames is None:
             raise ValueError("--species-name-tsv is empty.")
         if any(not name.strip() for name in reader.fieldnames) or len(
@@ -800,9 +808,6 @@ def read_name_tsv(path):
                     '--species-name-tsv contains an empty "species_name" value.'
                 )
             mapping[leaf_name] = species_name
-    finally:
-        if handle is not sys.stdin:
-            handle.close()
     if len(mapping) == 0:
         raise ValueError("--species-name-tsv is empty.")
     return mapping
@@ -4348,7 +4353,7 @@ def default_output_paths(args):
 
 def write_tsv(path, rows, fieldnames):
     ensure_directory(os.path.dirname(path))
-    with open(path, "w", newline="") as handle:
+    with open(path, "w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(
             handle, fieldnames=fieldnames, delimiter="\t", extrasaction="ignore"
         )
@@ -4450,7 +4455,7 @@ def write_attribution_markdown(path, selected_assets):
                 )
             lines.append("")
 
-    with open(path, "w") as handle:
+    with open(path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines).rstrip() + "\n")
 
 
@@ -5191,19 +5196,8 @@ def image_main(args):
             getattr(args, "provider_interval", None), SUPPORTED_SOURCES
         )
     )
-    if getattr(args, "resume", False):
-        lock = os.path.join(
-            os.path.realpath(args.out_dir), ".nwkit-cache", "image-run.lock"
-        )
-        with acquire_exclusive_lock(lock, lock_label="NWKIT image"):
-            return _image_main(args, sources)
-    return _image_main(args, sources)
-
-
-def _image_main(args, sources):
-    out_dir, images_dir, manifest_path, attribution_path, unmatched_path = (
-        default_output_paths(args)
-    )
+    paths = default_output_paths(args)
+    out_dir, images_dir, manifest_path, attribution_path, unmatched_path = paths
     validate_distinct_output_paths(
         [
             ("--out-dir", out_dir),
@@ -5228,11 +5222,6 @@ def _image_main(args, sources):
             ("unmatched output", unmatched_path),
         ],
     )
-    shared_cache_dir = resolve_image_cache_dir(args)
-    ensure_directory(out_dir)
-    ensure_directory(images_dir)
-    ensure_directory(shared_cache_dir)
-
     species_name_tsv = getattr(args, "species_name_tsv", None) or getattr(
         args, "name_tsv", None
     )
@@ -5264,6 +5253,30 @@ def _image_main(args, sources):
             ("unmatched output", unmatched_path),
         ],
     )
+    # The resume lock creates its parent directory, so validate inputs first.
+    lock = (
+        acquire_exclusive_lock(
+            os.path.join(out_dir, ".nwkit-cache", "image-run.lock"),
+            lock_label="NWKIT image",
+        )
+        if getattr(args, "resume", False)
+        else nullcontext()
+    )
+    with lock:
+        return _acquire_and_write_images(
+            args, sources, paths, leaf_to_species, verified, unmatched_rows
+        )
+
+
+def _acquire_and_write_images(
+    args, sources, paths, leaf_to_species, verified, unmatched_rows
+):
+    out_dir, images_dir, manifest_path, attribution_path, unmatched_path = paths
+    shared_cache_dir = resolve_image_cache_dir(args)
+    ensure_directory(out_dir)
+    ensure_directory(images_dir)
+    ensure_directory(shared_cache_dir)
+
     unmatched_rows = [row for row in unmatched_rows if row["leaf_name"] not in verified]
     leaf_names_by_species = defaultdict(list)
     for leaf_name, species_name in leaf_to_species.items():

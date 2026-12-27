@@ -1,4 +1,5 @@
 import math
+import os
 import re
 import sys
 import time
@@ -43,6 +44,7 @@ SEARCH_RANKS = [
 ]
 TIMETREE_RESPONSE_MAX_BYTES = 5 * 1024 * 1024
 TIMETREE_REQUEST_ATTEMPTS = 3
+_NO_CONSTRAINT = "NoName"
 
 
 def _finite_number(
@@ -357,6 +359,25 @@ def _tail_probability(args, side):
     return _validated_tail_probability(args, side)
 
 
+def _requested_species_tips(tree, left_species, right_species):
+    # Internal labels, including the placeholder, can also be valid tip names.
+    matches: dict[str, list] = {left_species: [], right_species: []}
+    for tip in tree.leaves():
+        if tip.name in matches:
+            matches[tip.name].append(tip)
+    missing_species = [name for name, tips in matches.items() if not tips]
+    if missing_species:
+        raise ValueError(
+            "Species not found in the input tree: {}".format(", ".join(missing_species))
+        )
+    for name, tips in matches.items():
+        if len(tips) > 1:
+            raise ValueError(
+                f"Ambiguous species name: {name} matches {len(tips)} tips in the input tree."
+            )
+    return [matches[left_species][0], matches[right_species][0]]
+
+
 def add_common_anc_constraint(tree, args):
     if (args.left_species is None) or (args.right_species is None):
         raise ValueError(
@@ -396,15 +417,8 @@ def add_common_anc_constraint(tree, args):
     )
     lower_tail_probability = _tail_probability(args, "lower")
     upper_tail_probability = _tail_probability(args, "upper")
-    leaf_name_set = set(tree.leaf_names())
-    missing_species = [
-        sp for sp in [args.left_species, args.right_species] if sp not in leaf_name_set
-    ]
-    if missing_species:
-        raise ValueError(
-            "Species not found in the input tree: {}".format(", ".join(missing_species))
-        )
-    common_anc = tree.common_ancestor([args.left_species, args.right_species])
+    tips = _requested_species_tips(tree, args.left_species, args.right_species)
+    common_anc = tree.common_ancestor(tips)
     is_point_bound = (
         lower_bound is not None
         and upper_bound is not None
@@ -598,7 +612,7 @@ def add_timetree_constraint(tree, args):
         for node in tree.traverse():
             if node.is_leaf:
                 continue
-            node.name = "NoName"
+            node.name = _NO_CONSTRAINT
             leaf_names = sorted(subtree_leaf_name_sets[node])
             species_labels = sorted(subtree_species_label_sets[node])
             query_name_to_species_labels = defaultdict(list)
@@ -723,19 +737,20 @@ def add_timetree_constraint(tree, args):
                 warn_cleanup_failure("NCBI taxonomy database handle", exc)
 
 
+def _has_nonroot_constraint(node):
+    return (
+        not node.is_root
+        and not node.is_leaf
+        and bool(node.name)
+        and node.name != _NO_CONSTRAINT
+    )
+
+
 def remove_constraint_equal_upper(tree):
     removed_constraint_count = 0
     for node in tree.traverse(strategy="postorder"):
-        if node.is_root:
-            continue
-        if node.is_leaf:
-            continue
-        if not node.name:
-            continue
-        if not node.up.name:
-            continue
-        if node.name == node.up.name:
-            node.name = "NoName"
+        if _has_nonroot_constraint(node) and node.name == node.up.name:
+            node.name = _NO_CONSTRAINT
             removed_constraint_count += 1
     txt = "Removed {:,} constraints that are equal to that of the parent node.\n"
     sys.stderr.write(txt.format(removed_constraint_count))
@@ -748,13 +763,11 @@ def apply_min_clade_prop(tree, min_clade_prop):
     removed_constraint_count = 0
     subtree_leaf_name_sets = get_subtree_leaf_name_sets(tree)
     for node in tree.traverse():
-        if node.is_root:
-            continue
-        if node.is_leaf:
+        if not _has_nonroot_constraint(node):
             continue
         clade_size = len(subtree_leaf_name_sets[node])
-        if (clade_size < min_clade_size) and node.name:
-            node.name = "NoName"
+        if clade_size < min_clade_size:
+            node.name = _NO_CONSTRAINT
             removed_constraint_count += 1
     txt = "Removed {} constraints that are in clades smaller than {:,.1f}% ({:,} tips) of the tree size ({:,} tips).\n"
     sys.stderr.write(
@@ -876,7 +889,9 @@ def _angiocal_main(tree, args):
     for node in tree.traverse():
         if not node.is_leaf:
             calibration = parse_mcmctree_calibration(node.name)
-            node.name = "'" + calibration["raw"] + "'" if calibration else "NoName"
+            node.name = (
+                "'" + calibration["raw"] + "'" if calibration else _NO_CONSTRAINT
+            )
     nwk_text = _serialize_mcmctree(tree, args)
     paths = [path for _, path in outputs if path not in (None, "", "-")]
     with output_transaction(paths) as staged:
@@ -1091,7 +1106,7 @@ def mcmctree_main(args):
             if parse_mcmctree_calibration(node.name) is not None:
                 node.name = "'" + node.name + "'"
             else:
-                node.name = "NoName"
+                node.name = _NO_CONSTRAINT
     if args.timetree == "no":
         if (args.left_species is None) or (args.right_species is None):
             raise ValueError(
@@ -1118,5 +1133,9 @@ def mcmctree_main(args):
     if args.outfile == "-":
         print(nwk_text)
     else:
-        with open(args.outfile, mode="w", encoding="utf-8") as f:
-            f.write(nwk_text)
+        from nwkit.output_transaction import write_text_output
+
+        write_text_output(
+            args.outfile,
+            lambda handle: handle.write(nwk_text.replace("\n", os.linesep)),
+        )

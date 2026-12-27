@@ -1,6 +1,8 @@
+import math
 import os
-from contextlib import nullcontext
+from fractions import Fraction
 
+from nwkit.output_transaction import write_text_output
 from nwkit.species_parser import DEFAULT_SPECIES_PARSER, DEFAULT_SPECIES_REGEX
 from nwkit.util import extract_species_label, read_tree
 
@@ -13,6 +15,21 @@ def _input_description(infile):
     return "Tree input: inline text"
 
 
+def _tree_length(lengths):
+    if not lengths:
+        return 0  # Preserve "0" for missing lengths and "0.0" for a zero sum.
+    try:
+        return math.fsum(lengths)
+    except OverflowError:
+        # A partial sum can overflow before later branches cancel it.
+        try:
+            return float(sum(map(Fraction, lengths)))
+        except OverflowError as exc:
+            raise ValueError(
+                "Tree length is too large to represent as a finite float."
+            ) from exc
+
+
 def info_main(args):
     tree = read_tree(
         args.infile,
@@ -20,7 +37,7 @@ def info_main(args):
         args.quoted_node_names,
         rooted=getattr(args, "input_rooted", "auto"),
     )
-    tree_length = 0
+    branch_lengths = []
     num_leaves = 0
     num_nodes = 0
     num_singleton_node = 0
@@ -43,12 +60,16 @@ def info_main(args):
                 num_singleton_node += 1
             elif num_children > 2:
                 num_multifurcation_node += 1
-        if (not node.is_root) and (node.dist is not None):
-            tree_length += node.dist
-            if node.dist == 0:
+        length = node.dist
+        if length is None:
+            continue
+        if not node.is_root:
+            branch_lengths.append(length)
+            if length == 0:
                 num_zero_branch_nodes += 1
-        if (node.dist is not None) and (node.dist < 0):
+        if length < 0:
             num_negative_branch_nodes += 1
+    tree_length = _tree_length(branch_lengths)
     species_names = sorted(species_name_set)
     num_species = len(species_names)
     lines = [
@@ -80,11 +101,11 @@ def info_main(args):
     else:
         lines.append(f"Number of species parsed by --species-regex: {num_species}")
     lines.append(f"Species names: {', '.join(species_names)}")
+    text = "\n".join(lines) + "\n"
     outfile = getattr(args, "outfile", "-")
-    output_context = nullcontext(None) if outfile == "-" else open(outfile, mode="w")
-    with output_context as handle:
-        text = "\n".join(lines) + "\n"
-        if handle is None:
-            print(text, end="")
-        else:
-            handle.write(text)
+    if outfile == "-":
+        print(text, end="")
+        return
+    write_text_output(
+        outfile, lambda handle: handle.write(text.replace("\n", os.linesep))
+    )

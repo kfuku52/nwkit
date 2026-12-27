@@ -49,8 +49,8 @@ least 7.5 inches, expanded to accommodate long tip labels and simulation notes.
 Dense trees or coincident node values can still overlap; larger dimensions
 help with labels, while individual coincident values remain available in the TSV.
 Figure output cannot alias the input or another output. Figure replacement is
-recoverable on a handled rendering failure; ASR's full set of outputs is not one
-transaction.
+recoverable on a handled rendering failure. With [`--tree-ensemble`](#tree-uncertainty),
+the figure and tables are staged together.
 
 A complete [synthetic OUM example](../../examples/asr_figure/README.md) is included:
 
@@ -841,6 +841,12 @@ and bootstrap prediction-error intervals remain unsupported.
 
 ### Model comparison and simulation diagnostics
 
+In `asr` and `asrcompare`, use `-` for one observation TSV supplied on standard
+input with `--tip-likelihoods`, `--misclassification-matrix`,
+`--measurement-covariance` or `--replicate-observations`. Each model and tree
+fit reuses the same table. Where model output records the source, it retains
+`-`. The [single-input rule](CLI_TSV_CONVENTIONS.md#cli-option-names) applies.
+
 For single-character discrete CTMC models, `--tip-likelihoods likelihoods.tsv`
 accepts `leaf_name` followed by one column per state in the exact `--states`
 order. Values are finite probabilities `P(data|latent_state)` in `[0,1]`, with
@@ -857,6 +863,10 @@ Both inputs describe known observation mechanisms, add no fitted parameters,
 and are mutually exclusive. `asrcompare` applies the same observation model to
 every compatible candidate. THRESHOLD, MK-MIXTURE and two-character Pagel models
 do not accept these single-character inputs.
+
+Both discrete TSVs accept UTF-8 with an optional initial BOM and double-quoted
+fields. Each row must contain the key and one field per state. Blank lines,
+extra or missing fields, and unterminated quotes are errors.
 
 `nwkit asrcompare` is the batch model-selection interface corresponding to
 `rootcompare`. It reads the tree and trait table once, resolves the trait type,
@@ -1144,6 +1154,45 @@ selected/requested trait types. Every auxiliary output path (model, comparison,
 tree, map, covariance, liability, samples, PPC, or bootstrap) must be distinct
 and cannot be STDOUT; only the primary TSV may be written to `-`.
 
+### Publishing a table and annotated tree
+
+For ordinary single-tree discrete and continuous reconstructions, request
+`--tree-out` with `--outfile` (default `-`) and optionally `--model-out`.
+When these are the only result outputs, NWKIT stages the files together after
+fitting. The requested TSV names determine compression and archive member
+names, even through symlinks. An empty node selection still writes a header.
+
+For this bundle and [tree ensembles](#tree-uncertainty), NWKIT collapses `..`
+before following output symlinks. Thus `-o link/../nodes.tsv` targets
+`nodes.tsv` in the current directory even if `link` points elsewhere. Collision
+checks and `--audit` use that same destination.
+
+For example, `--tree-outformat 2` is supported but requires internal supports.
+If tree serialization fails, a writer fails or leaves a requested file empty,
+or file installation fails, NWKIT preserves previous files, removes newly
+installed files and sends no table to stdout. With `-o -`, the table is sent
+only after the files are installed. A stdout write or flush failure triggers
+file rollback, though bytes already sent cannot be recalled. Separate file
+replacements are not crash-atomic. Diagnostics and `--audit` are separate.
+
+This guarantee does not extend to runs without `--tree-out`, runs requesting
+additional result files such as figures or diagnostics, or the separate
+Pagel, MK-MIXTURE, THRESHOLD and latent-history writers. Tree ensembles,
+BRANCH-GAUSSIAN, extended stochastic maps and individual-level analyses
+retain their own output handling. Each stages its tables even without
+`--tree-out`. Input protection, output collision checks and `--audit` use the
+staged destinations, collapsing `..` before following symlinks. For stochastic
+maps, this applies when any `--map-*-out` option is requested. The legacy
+`--stochastic-map-out` option alone writes its table independently.
+
+When tables are written independently, as with BM plus `--posterior-samples-out`
+or JUMP-BM, `--tree-out` still collapses `..` before following symlinks.
+The tables follow symlinks first. For example, if `link` points to
+`other/nested`, `--tree-out link/../tree.nwk` writes `tree.nwk` in the current
+directory and `-o link/../nodes.tsv` writes `other/nodes.tsv`. Collision
+checks and `--audit` use each file's actual destination. The audit record
+keeps the original paths in `argv` and `arguments`.
+
 ## Examples
 
 ```tsv
@@ -1305,6 +1354,13 @@ Every sampled tree must have the same unique tip labels. Optional
 `--tree-ensemble-weights 1,2,1` supplies nonnegative weights (equal by default).
 These supplied weights are not inferred tree posterior probabilities.
 
+With `--tree-ensemble`, each requested filename for `--outfile`, `--model-out`,
+and `--tree-ensemble-out` determines pandas compression and archive naming,
+including when the path is a symlink. For example, `reference.tsv.gz` contains
+gzip-compressed TSV and `ensemble.tsv.zip` contains one member named
+`ensemble.tsv`. The TSV contents are unchanged. NWKIT installs the files
+together before sending any reference TSV to stdout.
+
 Nodes are matched by exact descendant-tip sets, never by branch IDs.
 `matched_tree_weight` records clade support; summaries exclude trees missing
 that clade and renormalize the remaining weights. Thus they are conditional
@@ -1339,6 +1395,10 @@ unspecified pairs retain their original observations and SEs. The main trait
 table is still required (use explicit `--trait-type continuous` if it contains
 only missing placeholders). Replicates and full correlated errors cannot be
 combined. Species replicates are not additional evolutionary tips.
+
+Both continuous TSVs accept UTF-8 with an optional initial BOM and double-quoted
+fields. Use the headers in the order shown. Blank lines after the header are
+skipped. Every data row must have exactly four fields, and quotes must close.
 
 Independent Gaussian replicates reduce exactly to a precision-weighted mean
 and its SE. The full-data likelihood retains the product-density normalization

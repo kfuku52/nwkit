@@ -6,6 +6,7 @@ import requests
 from ete4 import Tree
 
 import nwkit.mcmctree as mcmctree_mod
+from nwkit.cli import main
 from nwkit.mcmctree import (
     add_common_anc_constraint,
     add_timetree_constraint,
@@ -196,6 +197,27 @@ class TestAddCommonAncConstraint:
         with pytest.raises(ValueError, match="Species not found"):
             add_common_anc_constraint(tree, args)
 
+    def test_only_tips_identify_the_requested_ancestor(self):
+        tree = Tree("((A,B),(C,C)B)A;", parser=1)
+        args = make_mcmctree_args(left_species="A", right_species="B", lower_bound="1")
+
+        add_common_anc_constraint(tree, args)
+
+        assert tree.children[0].name == "'L(1, 0.1, 1, 0.025)'"
+        assert tree.children[1].name == "B"
+        assert tree.name == "A"
+        assert list(tree.leaf_names()) == ["A", "B", "C", "C"]
+
+    @pytest.mark.parametrize("left, right", [("A", "B"), ("B", "A")])
+    def test_duplicate_requested_tip_is_ambiguous(self, left, right):
+        tree = Tree("((A,B),A);", parser=1)
+        args = make_mcmctree_args(
+            left_species=left, right_species=right, lower_bound="1"
+        )
+
+        with pytest.raises(ValueError, match="Ambiguous species.*A"):
+            add_common_anc_constraint(tree, args)
+
     def test_same_left_and_right_species_raises(self):
         tree = Tree("((a:1,b:1):1,(c:1,d:1):1);", parser=1)
         args = make_mcmctree_args(
@@ -244,6 +266,16 @@ class TestAreTwoLineageRankDifferentiated:
 
 
 class TestRemoveConstraintEqualUpper:
+    def test_placeholder_only_tree_reports_no_removals(self, capsys):
+        tree = Tree("(((A,B)NoName,C)NoName,D)NoName;", parser=1)
+
+        remove_constraint_equal_upper(tree)
+        apply_min_clade_prop(tree, min_clade_prop=1)
+
+        err = capsys.readouterr().err
+        assert "Removed 0 constraints that are equal" in err
+        assert "Removed 0 constraints that are in clades smaller" in err
+
     def test_removes_duplicate_constraints(self):
         tree = Tree("(((a:1,b:1):1,c:1):1,(d:1,e:1):1);", parser=1)
         # Set same constraint on parent and child
@@ -279,6 +311,61 @@ class TestApplyMinCladeProp:
 
 
 class TestMcmctreeMain:
+    def test_cli_calibrates_a_tip_named_noname(self, capsys):
+        main(
+            [
+                "mcmctree-tree",
+                "-i",
+                "((NoName,B),C);",
+                "--left-species",
+                "NoName",
+                "--right-species",
+                "B",
+                "--lower-bound",
+                "1",
+            ]
+        )
+
+        assert capsys.readouterr().out.strip() == "((NoName,B)'L(1, 0.1, 1, 0.025)',C);"
+
+    @pytest.mark.parametrize(
+        "tree, expected, duplicates",
+        [
+            ("(((A,B),(C,D)),((E,F),(G,H)));", "(((A,B),(C,D)),((E,F),(G,H)));", 0),
+            (
+                "(((A,B),(C,D)),((E,F)'>2<4',(G,H))'>2<4');",
+                "(((A,B),(C,D)),((E,F),(G,H))'>2<4');",
+                1,
+            ),
+        ],
+    )
+    def test_cli_counts_each_removed_constraint_once(
+        self, capsys, tree, expected, duplicates
+    ):
+        main(
+            [
+                "mcmctree-tree",
+                "-i",
+                tree,
+                "--left-species",
+                "A",
+                "--right-species",
+                "B",
+                "--lower-bound",
+                "5",
+                "--min-clade-prop",
+                "0.4",
+            ]
+        )
+
+        captured = capsys.readouterr()
+        assert captured.out.strip() == expected
+        assert f"Removed {duplicates} constraints that are equal" in captured.err
+        assert (
+            "Removed 1 constraints that are in clades smaller than 40.0%"
+            in captured.err
+        )
+
     def test_basic_constraint(self, tmp_nwk, tmp_outfile):
         """Test mcmctree_main with --timetree no and manual bounds."""
         path = tmp_nwk("((a:1,b:1):1,(c:1,d:1):1);")

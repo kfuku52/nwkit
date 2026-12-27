@@ -4,27 +4,47 @@ from itertools import repeat
 
 import pandas as pd
 from ete4 import Tree
+from pandas.io.common import get_handle
 
 from nwkit.rooting_state import ROOTED_PROP, apply_input_rooting
+from nwkit.tsv_records import _decode_tsv_fields, _raw_tsv_records
 from nwkit.util import (
     MISSING_SUPPORT_VALUE,
     TREE_FORMAT_PROP,
     is_missing_table_value,
-    write_tree,
+    write_tree_with_roundtrip_lengths,
 )
 
 
+def _table_rows(text):
+    # Report logical records, including the header, even for multiline fields.
+    record = 1
+    try:
+        for _, fields in _raw_tsv_records(text):
+            yield record, _decode_tsv_fields(fields)
+            record += 1
+    except ValueError as exc:
+        raise ValueError(
+            f"TSV record {record} contains a malformed quoted field."
+        ) from exc
+
+
 def _read_table(path):
-    # Parse the header as data so pandas cannot silently mangle duplicate
-    # names. This remains a single parse and retains inferred compression.
     source = sys.stdin if path == "-" else path
-    table = pd.read_csv(
-        source, sep="\t", header=None, dtype=object, keep_default_na=False
-    )
-    header = table.iloc[0].tolist()
+    with get_handle(source, "r", compression="infer") as handles:
+        rows = _table_rows(handles.handle.read().removeprefix("\ufeff"))
+    _, header = next(rows, (0, []))
+    if not header:
+        raise pd.errors.EmptyDataError("No columns to parse from file")
     _validate_column_headers(header)
-    table.columns = header
-    return table.iloc[1:].reset_index(drop=True)
+    data = []
+    for record, row in rows:
+        if len(row) != len(header):
+            raise ValueError(
+                f"TSV record {record}: expected {len(header)} fields, found {len(row)}."
+            )
+        data.append(row)
+    return pd.DataFrame(data, columns=header, dtype=object)
 
 
 def _validate_column_headers(header):
@@ -164,4 +184,4 @@ def table2nwk_main(args):
             nodes[parents[branch_id]].add_child(child=node)
     tree = nodes[root_id]
     apply_input_rooting(tree)
-    write_tree(tree, args, format=output_format)
+    write_tree_with_roundtrip_lengths(tree, args)

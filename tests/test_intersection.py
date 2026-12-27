@@ -1,3 +1,4 @@
+import gzip
 import os
 import stat
 from pathlib import Path
@@ -6,7 +7,8 @@ import pytest
 from ete4 import Tree
 
 from nwkit import intersection as intersection_mod
-from nwkit.fasta import FastaRecord, parse_fasta
+from nwkit.cli import main
+from nwkit.fasta import FastaRecord, open_fasta_text, parse_fasta
 from nwkit.intersection import (
     get_leaf_names,
     get_remove_names,
@@ -399,15 +401,24 @@ class TestIntersectionMain:
         assert out_tree.read_text() == "original tree\n"
         assert out_seq.read_text() == "original sequences\n"
 
-    def test_tree_seq_commit_failure_restores_both_outputs(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("gzip_symlink", [False, True])
+    def test_tree_seq_commit_failure_restores_both_outputs(
+        self, monkeypatch, tmp_path, gzip_symlink
+    ):
         nwk_path = tmp_path / "tree.nwk"
         seq_path = tmp_path / "seq.fasta"
         out_tree = tmp_path / "out.nwk"
-        out_seq = tmp_path / "out.fasta"
+        seq_target = tmp_path / "out.fasta"
+        out_seq = seq_target
+        previous = b"original sequences\n"
+        if gzip_symlink:
+            out_seq = tmp_path / "shown.fa.gz"
+            out_seq.symlink_to(seq_target.name)
+            previous = gzip.compress(b">old\nNNN\n", mtime=0)
         nwk_path.write_text("(A:1,B:1);")
         seq_path.write_text(">A\nATG\n>B\nATG\n")
         out_tree.write_text("original tree\n")
-        out_seq.write_text("original sequences\n")
+        seq_target.write_bytes(previous)
         args = make_args(
             infile=str(nwk_path),
             infile2="",
@@ -425,6 +436,8 @@ class TestIntersectionMain:
             nonlocal replace_calls
             replace_calls += 1
             if replace_calls == 2:
+                if gzip_symlink:
+                    real_replace(source, target)
                 raise OSError("simulated second-output commit failure")
             return real_replace(source, target)
 
@@ -433,7 +446,8 @@ class TestIntersectionMain:
             intersection_main(args)
 
         assert out_tree.read_text() == "original tree\n"
-        assert out_seq.read_text() == "original sequences\n"
+        assert out_seq.is_symlink() == gzip_symlink
+        assert out_seq.read_bytes() == previous
         leftovers = [
             path.name for path in tmp_path.iterdir() if path.name.startswith(".out.")
         ]
@@ -530,6 +544,68 @@ class TestIntersectionMain:
         assert out_seq.is_symlink()
         assert tree_target.read_text().endswith(";")
         assert seq_target.read_text() == ">A\nATG\n>B\nATG\n"
+
+    @pytest.mark.parametrize(
+        ("name", "target_name"), [("shown.fa.Gz", "store"), ("shown.fa", "store.gz")]
+    )
+    def test_seqout_symlink_uses_requested_suffix(self, tmp_path, name, target_name):
+        seqin = tmp_path / "input.fa"
+        retained = ">種A café\r\nAC\r\n>B β\nGT"
+        seqin.write_bytes((">X\nTT\n" + retained).encode("utf-8"))
+        target = tmp_path / target_name
+        target.write_bytes(b"old sequences")
+        target.chmod(0o640)
+        mode = stat.S_IMODE(target.stat().st_mode)
+        seqout = tmp_path / name
+        seqout.symlink_to(target.name)
+        argv = [
+            "intersection",
+            "-i",
+            "(種A:1,B:1,C:1);",
+            "-o",
+            str(tmp_path / "out.nwk"),
+            "--seqin",
+            str(seqin),
+            "--seqout",
+            str(seqout),
+        ]
+
+        main(argv)
+
+        assert seqout.readlink() == Path(target.name)
+        assert stat.S_IMODE(target.stat().st_mode) == mode
+        with open_fasta_text(str(seqout)) as stream:
+            assert stream.read() == retained
+        first = target.read_bytes()
+        main(argv)
+        assert target.read_bytes() == first
+
+    def test_staged_utf8_under_legacy_locale(self, tmp_path, monkeypatch, capsys):
+        real_fdopen = os.fdopen
+
+        def legacy_fdopen(fd, mode="r", **kwargs):
+            if "b" not in mode:
+                kwargs.setdefault("encoding", "cp1252")
+            return real_fdopen(fd, mode, **kwargs)
+
+        monkeypatch.setattr(intersection_mod.os, "fdopen", legacy_fdopen)
+        seqin = tmp_path / "input.fa"
+        seqin.write_bytes(">種A café\r\nAC\r\n>B β\nGT".encode("utf-8"))
+        tree = tmp_path / "out.nwk"
+        main(
+            [
+                "intersection",
+                "-i",
+                "(種A:1,B:1);",
+                "-o",
+                str(tree),
+                "--seqin",
+                str(seqin),
+            ]
+        )
+
+        assert "種A" in tree.read_text(encoding="utf-8")
+        assert capsys.readouterr().out == ">種A café\nAC\n>B β\nGT"
 
     def test_tree_seq_intersection_preserves_selected_fasta_records(self, tmp_path):
         nwk_path = tmp_path / "tree.nwk"

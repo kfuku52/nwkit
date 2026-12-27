@@ -1,8 +1,7 @@
-import re
 import sys
 from typing import Any
 
-from nwkit.util import read_tree, write_tree
+from nwkit.util import compile_label_pattern, read_tree, write_tree
 
 
 def _propagate_clade_flag(tree, source_property, clade_property):
@@ -19,7 +18,7 @@ def _propagate_clade_flag(tree, source_property, clade_property):
 
 
 def annotate_tree_attr(tree, args):
-    pattern = re.compile(args.pattern)
+    pattern = compile_label_pattern(args.pattern)
     first_target = last_target = None
     for node in tree.traverse(strategy="postorder"):
         is_target_leaf = node.is_leaf and pattern.fullmatch(node.name or "") is not None

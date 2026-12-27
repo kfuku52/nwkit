@@ -1,10 +1,10 @@
 """Explicit correlated Gaussian measurement-error input contracts."""
 
-import csv
 import math
 
 import numpy as np
 
+from nwkit.observation_tsv import observation_rows
 from nwkit.vector_gaussian import _array, _cholesky
 
 
@@ -38,31 +38,23 @@ def validate_measurement_covariances(observed, trait_names, covariances):
     return result
 
 
-def read_measurement_covariances(path, observed, trait_names):
+def read_measurement_covariances(path, observed, trait_names, *, stdin_text=None):
     """Read every ordered matrix entry from a long-format TSV."""
     names = tuple(trait_names)
     matrices: dict[str, np.ndarray] = {}
     seen = set()
-    with open(path, newline="", encoding="utf-8") as stream:
-        reader = csv.DictReader(stream, delimiter="\t")
-        if reader.fieldnames != ["leaf_name", "trait", "other_trait", "covariance"]:
-            raise ValueError(
-                "Measurement covariance TSV requires leaf_name, trait, other_trait, covariance columns in that order."
-            )
-        for row in reader:
-            name, first, second = row["leaf_name"], row["trait"], row["other_trait"]
-            if name not in observed or first not in names or second not in names:
-                raise ValueError(
-                    "Measurement covariance contains an unknown tip or trait."
-                )
-            key = name, first, second
-            if key in seen:
-                raise ValueError("Duplicated measurement covariance entry.")
-            seen.add(key)
-            matrix = matrices.setdefault(
-                name, np.full((len(names), len(names)), np.nan)
-            )
-            matrix[names.index(first), names.index(second)] = float(row["covariance"])
+    columns = ["leaf_name", "trait", "other_trait", "covariance"]
+    for name, first, second, covariance in observation_rows(
+        path, columns, skip_blank=True, stdin_text=stdin_text
+    ):
+        if name not in observed or first not in names or second not in names:
+            raise ValueError("Measurement covariance contains an unknown tip or trait.")
+        key = name, first, second
+        if key in seen:
+            raise ValueError("Duplicated measurement covariance entry.")
+        seen.add(key)
+        matrix = matrices.setdefault(name, np.full((len(names), len(names)), np.nan))
+        matrix[names.index(first), names.index(second)] = float(covariance)
     return validate_measurement_covariances(observed, names, matrices)
 
 
@@ -155,21 +147,16 @@ def apply_replicate_observations(observed, errors, trait_names, args):
         for name in observed
     }
     records: dict[tuple[str, str], list[tuple[float, float]]] = {}
-    with open(path, newline="", encoding="utf-8") as stream:
-        reader = csv.DictReader(stream, delimiter="\t")
-        if reader.fieldnames != ["leaf_name", "trait", "value", "standard_error"]:
-            raise ValueError(
-                "Replicate TSV requires leaf_name, trait, value, standard_error columns in that order."
-            )
-        for row in reader:
-            key = row["leaf_name"], row["trait"]
-            if key[0] not in values or key[1] not in trait_names:
-                raise ValueError(
-                    "Replicate observations contain unknown tips or traits."
-                )
-            records.setdefault(key, []).append(
-                (float(row["value"]), float(row["standard_error"]))
-            )
+    columns = ["leaf_name", "trait", "value", "standard_error"]
+    for name, trait, value, error in observation_rows(
+        path,
+        columns,
+        skip_blank=True,
+        stdin_text=getattr(args, "_nwkit_observation_stdin", None),
+    ):
+        if name not in values or trait not in trait_names:
+            raise ValueError("Replicate observations contain unknown tips or traits.")
+        records.setdefault((name, trait), []).append((float(value), float(error)))
     if not records:
         raise ValueError("Replicate observation table is empty.")
     constants = []

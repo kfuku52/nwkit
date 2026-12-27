@@ -1,4 +1,6 @@
 import csv
+import io
+import json
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +10,7 @@ import requests
 from PIL import Image
 
 from nwkit import image, image_workflow
+from nwkit.cli import main
 from tests.image_test_support import DummySession, make_image_args, read_tsv
 
 
@@ -107,6 +110,172 @@ def verified_table(tmp_path, rows):
                 }
             )
     return str(path)
+
+
+@pytest.mark.parametrize(
+    "option, source",
+    [
+        ("--species-name-tsv", "file"),
+        ("--species-name-tsv", "stdin"),
+        ("--name-tsv", "file"),
+        ("--name-tsv", "stdin"),
+        ("--verified-images-tsv", "file"),
+    ],
+)
+@pytest.mark.parametrize(
+    "table",
+    [
+        '"leaf_name"x\t{columns}\nA\t{values}\n',
+        'leaf_name\t{columns}\t"note"x\nA\t{values}\tok\n',
+        "leaf_name\t{columns}\nA\t{values}x\n",
+        'leaf_name\t{columns}\tnote\nA\t{values}\tok\nB\t{values}\t"unfinished',
+    ],
+)
+def test_malformed_image_mapping_stops_before_lookup_or_output(
+    tmp_path, monkeypatch, capsys, option, source, table
+):
+    def unexpected_lookup(*args, **kwargs):
+        pytest.fail("Image acquisition started with a malformed mapping")
+
+    monkeypatch.setattr(image, "acquire_ranked_images", unexpected_lookup)
+    monkeypatch.setattr(image, "acquire_image_workflow", unexpected_lookup)
+    if option == "--verified-images-tsv":
+        label = option
+        columns = "media_url\tsource_page_url\tlicense_code\tattribution"
+        values = 'https://example.org/a.jpg\thttps://example.org/p\tcc-by\t"Author"'
+    else:
+        label = "--species-name-tsv"
+        columns = "species_name"
+        values = '"Mapped species"'
+    text = table.format(columns=columns, values=values)
+    if source == "stdin":
+        stream = io.StringIO("\ufeff" + text)
+        monkeypatch.setattr("sys.stdin", stream)
+        path = "-"
+    else:
+        path = tmp_path / "mapping.tsv"
+        path.write_text(text, encoding="utf-8")
+
+    out = tmp_path / "out"
+    manifest = tmp_path / "manifest.tsv"
+    manifest.write_bytes(b"previous\n")
+    with pytest.raises(
+        ValueError, match=rf"^{label} contains a malformed quoted field:"
+    ) as error:
+        main(
+            [
+                "image",
+                "-i",
+                "(A:1,B:1);",
+                option,
+                str(path),
+                "--out-dir",
+                str(out),
+                "--manifest-out",
+                str(manifest),
+                "--resume",
+                "yes" if source == "stdin" else "no",
+            ]
+        )
+    assert isinstance(error.value.__cause__, csv.Error)
+    assert manifest.read_bytes() == b"previous\n"
+    assert not out.exists()
+    assert capsys.readouterr().out == ""
+    if source == "stdin":
+        assert not stream.closed
+
+
+@pytest.mark.parametrize("audit", [False, True])
+@pytest.mark.parametrize(
+    "option, literal_file",
+    [
+        (["--verified-images-tsv", "-"], False),
+        (["--verified-images-tsv", "-"], True),
+        (["--verified_images_tsv=-"], True),
+        (["--verified-images-tsv", ""], False),
+        (["--verified_images_tsv="], False),
+    ],
+)
+def test_invalid_verified_path_fails_before_io(
+    tmp_path, monkeypatch, option, literal_file, audit
+):
+    def unexpected_io(*args, **kwargs):
+        pytest.fail("Invalid verified path reached TSV reading, locking or acquisition")
+
+    monkeypatch.chdir(tmp_path)
+    if literal_file:
+        Path("-").write_text("unrelated file\n", encoding="utf-8")
+    stream = io.StringIO("(A:1,B:1);\n")
+    monkeypatch.setattr("sys.stdin", stream)
+    monkeypatch.setattr(image_workflow, "open", unexpected_io, raising=False)
+    monkeypatch.setattr(image, "acquire_exclusive_lock", unexpected_io)
+    monkeypatch.setattr(image, "_acquire_and_write_images", unexpected_io)
+
+    argv = ["image", "--out-dir", "out", *option]
+    if audit:
+        argv.extend(["--audit", "audit.jsonl", "--resume", "yes"])
+    with pytest.raises(ValueError, match="--verified-images-tsv.*file path"):
+        main(argv)
+    assert stream.tell() == 0
+    assert not Path("audit.jsonl").exists()
+    assert not Path("out").exists()
+
+
+def test_explicit_dash_verified_path_with_species_stdin_and_audit(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "figure.txt"
+    source.write_text("synthetic asset", encoding="utf-8")
+    table = verified_table(tmp_path, [{"leaf_name": "A", "local_path": source.name}])
+    Path(table).rename("-")
+    stream = io.StringIO("leaf_name\tspecies_name\nA\tFelis catus\n")
+    monkeypatch.setattr("sys.stdin", stream)
+
+    def check_inputs(args, sources, paths, leaf_to_species, verified, unmatched_rows):
+        assert leaf_to_species["A"] == "Felis catus"
+        assert verified["A"]["local_source"] == str(source.resolve())
+
+    monkeypatch.setattr(image, "_acquire_and_write_images", check_inputs)
+    main(
+        [
+            "image",
+            "-i",
+            "(A:1,B:1);",
+            "--out-dir",
+            "out",
+            "--verified-images-tsv",
+            "./-",
+            "--species-name-tsv",
+            "-",
+            "--audit",
+            "audit.jsonl",
+        ]
+    )
+    record = json.loads(Path("audit.jsonl").read_text(encoding="utf-8"))
+    assert record["stdin"]["argument"] == "species_name_tsv"
+    inputs = {entry["argument"]: entry["path"] for entry in record["inputs"]}
+    assert inputs["verified_images_tsv"] == str(Path("-").resolve())
+    assert inputs["verified_images_tsv:asset"] == str(source.resolve())
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_verified_quoted_fields_and_relative_path(tmp_path, encoding):
+    table = tmp_path / "inputs" / "verified.tsv"
+    table.parent.mkdir()
+    source = table.parent / "figure.txt"
+    source.write_text("synthetic asset", encoding="utf-8")
+    table.write_text(
+        '"leaf_name"\tlocal_path\tsource_page_url\tlicense_code\tattribution\tnote\n\n'
+        ' A \t"figure.txt"\thttps://example.org/p\tcc-by\t'
+        '" Author\t""A""\ncredit "\tliteral"quote',
+        encoding=encoding,
+    )
+    record = image.read_verified_images(
+        table, {"A": "Mapped species"}, make_image_args()
+    )["A"]
+    assert record["local_source"] == str(source.resolve())
+    assert record["attribution"] == 'Author\t"A"\ncredit'
 
 
 def test_verified_overrides_are_per_leaf_and_use_the_image_pipeline(
@@ -513,10 +682,6 @@ def test_wikimedia_text_match_respects_name_boundaries():
 
 
 def test_validated_local_image_is_in_the_cli_audit(tmp_path, monkeypatch):
-    import json
-
-    from nwkit.cli import main
-
     source = tmp_path / "figure.png"
     Image.new("RGB", (20, 10), "blue").save(source)
     table = verified_table(

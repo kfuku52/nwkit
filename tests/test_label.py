@@ -1,9 +1,65 @@
+import pytest
+
+from nwkit.cli import main
 from nwkit.label import label_main
 from nwkit.util import read_tree
 from tests.helpers import make_args
 
 
+@pytest.mark.parametrize("preserve", [None, "no", "yes"])
+def test_label_nhx_properties_are_opt_in(capsys, preserve):
+    source = (
+        "[&U]((A:0.12345678912345678[&&NHX:note=hello],B:1):2[&&NHX:D=N],"
+        "C:3):0.9876543210987654[&&NHX:note=top];"
+    )
+    options = [] if preserve is None else ["--preserve-properties", preserve]
+    main(["label", "-i", source, "--target", "intnode", *options])
+
+    output = capsys.readouterr().out
+    tree = read_tree(output, "1", True, quiet=True)
+    assert (tree.name, tree.dist) == ("n0", 0.9876543210987654)
+    assert tree["A"].up.name == "n1"
+    assert tree["A"].dist == 0.12345678912345678
+    assert tree.props["nwkit_rooted"] == "no"
+    assert output.count("nwkit_rooted=") == 1
+    assert all(key not in output for key in ("_nwkit_", "name=", "dist=", "support="))
+    if preserve == "yes":
+        assert tree.props["note"] == "top"
+        assert tree["n1"].props["D"] == "N"
+        assert tree["A"].props["note"] == "hello"
+        assert "note" not in tree["B"].props
+    else:
+        assert "note=" not in output and "D=" not in output
+
+
 class TestLabelMain:
+    @pytest.mark.parametrize(
+        "target, root, clade", [("intnode", "n0", "n1"), ("leaf", None, None)]
+    )
+    def test_label_round_trips_lengths(self, tmp_nwk, tmp_outfile, target, root, clade):
+        path = tmp_nwk(
+            "((A:0.12345678901234566,B:0):2.8765432109876543,C):0.9876543210987654;"
+        )
+        args = make_args(
+            infile=path,
+            outfile=tmp_outfile,
+            format="0",
+            target=target,
+            prefix="n",
+            force=False,
+        )
+        label_main(args)
+
+        assert args.outformat == "auto"
+        tree = read_tree(tmp_outfile, "1", True, quiet=True)
+        assert [(node.name, node.dist) for node in tree.traverse("preorder")] == [
+            (root, 0.9876543210987654),
+            (clade, 2.8765432109876543),
+            ("A", 0.12345678901234566),
+            ("B", 0.0),
+            ("C", None),
+        ]
+
     def test_label_leaves_only(self, tmp_nwk, tmp_outfile):
         # Use a tree where leaves have names but we force-overwrite them
         path = tmp_nwk("((X:1,Y:1):1,(Z:1,W:1):1);")
@@ -105,6 +161,8 @@ class TestLabelMain:
         label_main(args)
         captured = capsys.readouterr()
         assert "Output tree format = 9" in captured.err
+        tree = read_tree(tmp_outfile, "1", True, quiet=True)
+        assert all(node.dist is None for node in tree.traverse())
 
 
 def test_label_start_keeps_names_unique_and_lengths_intact(tmp_nwk, tmp_outfile):

@@ -1,6 +1,7 @@
 import re
 import sys
 from collections import Counter, defaultdict
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from importlib import resources
 from typing import Any
@@ -46,28 +47,43 @@ def _read_apg_backbone(backbone):
 
 
 def read_taxid_tsv(taxid_tsv):
-    import pandas as pd
-
     taxid_df, _, _ = read_tip_table(
         taxid_tsv,
         option_name="--taxid-tsv",
         required_columns=("taxid",),
+        preserve_columns=("taxid",),
         unmatched="ignore",
     )
     if taxid_df.empty:
         raise ValueError("--taxid-tsv is empty.")
     if taxid_df["taxid"].isna().any():
         raise ValueError('--taxid-tsv contains missing values in the "taxid" column.')
-    taxid_numeric = pd.to_numeric(taxid_df["taxid"], errors="coerce")
-    if taxid_numeric.isna().any():
-        raise ValueError(
-            '--taxid-tsv contains non-numeric values in the "taxid" column.'
-        )
-    if (taxid_numeric % 1 != 0).any():
+    # A single decimal or exponent can make pandas round the entire column.
+    non_numeric = '--taxid-tsv contains non-numeric values in the "taxid" column.'
+    taxids = []
+    for text in taxid_df["taxid"]:
+        try:
+            value = Decimal(text)
+        except InvalidOperation as exc:
+            raise ValueError(non_numeric) from exc
+        # Decimal also accepts underscores and non-ASCII digits.
+        if value.is_nan() or "_" in text or not text.isascii():
+            raise ValueError(non_numeric)
+        taxids.append(value)
+    if any(
+        not value.is_finite() or value != value.to_integral_value() for value in taxids
+    ):
         raise ValueError(
             '--taxid-tsv contains non-integer values in the "taxid" column.'
         )
-    taxid_df["taxid"] = taxid_numeric.astype(int)
+    # Check bounds before conversion so even a huge exponent stays compact.
+    limits = np.iinfo(int)
+    if any(not limits.min <= value <= limits.max for value in taxids):
+        raise ValueError(
+            f'--taxid-tsv contains values out of range in the "taxid" column. '
+            f"Expected integers from {limits.min} to {limits.max}."
+        )
+    taxid_df["taxid"] = np.array(taxids, dtype=int)
     return taxid_df
 
 

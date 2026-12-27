@@ -1,5 +1,40 @@
+import sys
+
+import pytest
+
+from nwkit.cli import main
 from nwkit.printlabel import printlabel_main
 from tests.helpers import make_args
+
+
+@pytest.mark.parametrize("tree", ["(A:1,B:1);", "A:1;"])
+def test_invalid_pattern_preserves_report_even_without_targets(
+    tree, tmp_path, monkeypatch, capsys
+):
+    outfile = tmp_path / "labels.txt"
+    outfile.write_bytes(b"previous\n")
+    argv = ["nwkit", "printlabel", "-i", tree, "-t", "intnode", "-p", "["]
+    monkeypatch.setattr(sys, "argv", [*argv, "-o", str(outfile)])
+    assert main() == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "nwkit: error:" in captured.err
+    assert "--pattern" in captured.err and "unterminated" in captured.err
+    assert "Traceback" not in captured.err
+    assert outfile.read_bytes() == b"previous\n"
+
+
+def test_invalid_pattern_debug_reraises(monkeypatch):
+    argv = ["nwkit", "printlabel", "-i", "(A,B);", "--pattern", "(", "--debug"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(ValueError, match="--pattern") as error:
+        main()
+    assert error.value.__cause__ is not None
+
+
+def test_pattern_matches_whole_label(capsys):
+    main(["printlabel", "-i", "(A:1,AA:1,BA:1);", "-p", "A"])
+    assert capsys.readouterr().out == "A\n"
 
 
 class TestPrintlabelMain:

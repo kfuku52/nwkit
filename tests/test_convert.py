@@ -7,12 +7,36 @@ import pytest
 
 from nwkit.cli import main
 from nwkit.convert import convert_tree_text
-from nwkit.tree_formats import _normalize_plain_suffixes, transform_annotations
+from nwkit.tree_formats import (
+    _normalize_plain_suffixes,
+    detect_container,
+    read_container,
+    transform_annotations,
+)
 from nwkit.util import read_tree
 
 
 def parsed(text):
     return read_tree(text, "auto", True, quiet=True)
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("葉:1.20;", "[&R]葉:1.20;"),
+        ("[&R]('A\ufeffB':1.20,C:2,D:3)root;", "[&R]('A\ufeffB':1.20,C:2,D:3)root;"),
+        ("UTREE t = [&U](A:1[&&NHX:S=x],B:2);", "[&U](A:1[&&NHX:S=x],B:2);"),
+    ],
+)
+def test_convert_bom_stdin_matches_file(
+    tmp_path, monkeypatch, capsys, source, expected
+):
+    path = tmp_path / "input.tree"
+    path.write_bytes(source.encode("utf-8-sig"))
+    monkeypatch.setattr("sys.stdin", io.StringIO("\ufeff" + source))
+    for infile in (str(path), "-"):
+        main(["convert", "-i", infile, "--rooting-token", "yes"])
+        assert capsys.readouterr().out == expected + "\n"
 
 
 def test_annotation_transform_reports_later_lexical_error_first():
@@ -186,6 +210,114 @@ def test_convert_cli_replaces_nhx2nwk_label_workflow(monkeypatch, capsys):
     assert read_tree(capsys.readouterr().out, 1, True, quiet=True).name == "ancestor"
 
 
+@pytest.mark.parametrize("marker", ["#NEXUS", "TREE x ="])
+def test_newick_container_markers_survive_figtree_roundtrip(tmp_path, marker):
+    label = f"White\n{marker}\nOak"
+    comment = "[note [inner;]\n#NEXUS\nTREE x = (Birch,Elm);\n]"
+    text = f"('{label}':1{comment},\n  #nexus.cz:2);"
+    assert read_container(text) == ("newick", [text])
+    source = tmp_path / "trees.nwk"
+    figtree = tmp_path / "trees.nex"
+    output = tmp_path / "restored.nwk"
+    source.write_text(text)
+    main(["convert", "-i", str(source), "-o", str(figtree), "--to", "figtree"])
+    assert figtree.read_text().startswith("#NEXUS\n")
+    main(["convert", "-i", str(figtree), "-o", str(output), "--to", "newick"])
+    restored = output.read_text()
+    assert comment in restored
+    assert [(leaf.name, leaf.dist) for leaf in parsed(restored).leaves()] == [
+        (label, 1),
+        ("#nexus.cz", 2),
+    ]
+
+
+@pytest.mark.parametrize("suffix", [":2", " [root note]"])
+def test_newick_root_name_on_line_after_closing_parenthesis(suffix):
+    text = f"(A:1,B:1)\n#nexus.cz{suffix};"
+    assert read_container(text) == ("newick", [text])
+    assert parsed(text).name == "#nexus.cz"
+    for end in range(1, len(text)):
+        assert detect_container(text[:end], partial=True) == "newick"
+
+
+def test_one_tip_header_name_after_removing_rooting_token(tmp_path):
+    source = tmp_path / "tip.nwk"
+    output = tmp_path / "tip.nhx"
+    source.write_text("[&U]\n  #nexus.cz:2;")
+    main(["convert", "-i", str(source), "-o", str(output)])
+    result = output.read_text()
+    assert result == "'#nexus.cz':2[&&NHX:nwkit_rooted=no];\n"
+    assert parsed(result).name == "#nexus.cz"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("TREE [note='oak'];", "TREE[note='oak'];"),
+        ("uTree :1[&&NHX:tag=oak];", "uTree:1[&&NHX:tag=oak];"),
+    ],
+)
+def test_assignment_inside_one_tip_comment(tmp_path, text, expected):
+    source = tmp_path / "tip.nwk"
+    output = tmp_path / "tip.nhx"
+    source.write_text(text)
+    main(["convert", "-i", str(source), "-o", str(output)])
+    assert output.read_text() == expected + "\n"
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["Author's report (summary)\n#NeXuS\nBEGIN TREES;\n", "BEGIN TREES;\n", ""],
+)
+def test_nexus_prefix_and_quoted_tree_name(tmp_path, prefix):
+    source = tmp_path / "forest.nex"
+    output = tmp_path / "forest.nhx"
+    tree = "[&U]('White\n#NEXUS\nOak':1,Pine:2);"
+    end = "\nEND;" if prefix else ""
+    source.write_text(f"{prefix}UTREE * 'Oak; Pine' = {tree}{end}")
+    main(["convert", "-i", str(source), "-o", str(output), "--rooting-token", "yes"])
+    assert output.read_text() == tree + "\n"
+
+
+@pytest.mark.parametrize(
+    "heading", ["(running)", "(Editor's note)", "'Run 1' results", '"Summary"']
+)
+def test_nexus_header_after_report_heading(heading, monkeypatch, capsys):
+    text = f"{heading}\n#NEXUS\n[note]\nUTREE t = [&U](A:1,B:1);\n"
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+    main(["convert", "--to", "newick", "--rooting-token", "yes"])
+    assert capsys.readouterr().out == "[&U](A:1,B:1);\n"
+
+
+def test_direct_tree_statement_root_nhx_takes_priority_over_token(tmp_path):
+    source = tmp_path / "forest.tre"
+    output = tmp_path / "forest.nhx"
+    source.write_text("TREE forest = [&R](Oak:1,Pine:2);")
+    main(
+        [
+            "convert",
+            "-i",
+            str(source),
+            "-o",
+            str(output),
+            "--rooting-token",
+            "yes",
+            "--rooting-nhx",
+            "yes",
+        ]
+    )
+    assert output.read_text() == "(Oak:1,Pine:2)[&&NHX:nwkit_rooted=yes];\n"
+
+
+def test_nexus_missing_tree_does_not_fall_back_to_newick(tmp_path):
+    source = tmp_path / "missing.nex"
+    output = tmp_path / "missing.nhx"
+    source.write_text("#NEXUS\nBEGIN TREES;\n(Oak:1,Pine:2);\nEND;")
+    with pytest.raises(ValueError, match="complete TREE or UTREE"):
+        main(["convert", "-i", str(source), "-o", str(output)])
+    assert not output.exists()
+
+
 def test_multiline_nexus_roundtrip_scales_lengths_ages_and_intervals():
     source = "#NEXUS\nBEGIN TREES;\nTREE dated = [&R] (A:0.1,\nB:0.1)[&95%HPD={0.05,0.15},age=0.1];\nEND;\n"
     nhx = convert_tree_text(source, time_factor=1000)
@@ -237,6 +369,12 @@ def test_mcmctree_known_views_select_annotated_tree_but_distinct_trees_are_ambig
     assert parsed(convert_tree_text(ambiguous, tree_index=2))["A"].dist == 2
     with pytest.raises(ValueError, match="topology"):
         convert_tree_text(source, tree_index=1)
+
+
+def test_report_headings_do_not_hide_ambiguous_mcmctree_blocks():
+    block = "Species tree for FigTree.\n(A:1,B:1);\n"
+    with pytest.raises(ValueError, match="Multiple MCMCtree FigTree blocks"):
+        read_container(block + "(2) Branch lengths\n" + block)
 
 
 def test_generic_multi_tree_selection_counts_input_statements():

@@ -4,13 +4,14 @@ import csv
 import math
 import sys
 from contextlib import nullcontext
+from itertools import chain
 
 import numpy as np
 from ete4 import Tree
 
 from nwkit import _sequence
 from nwkit.rooting_state import set_rooting_info
-from nwkit.util import write_tree
+from nwkit.util import TREE_FORMAT_PROP, write_tree_with_roundtrip_lengths
 
 
 def _check_distances(data, names):
@@ -89,20 +90,56 @@ def _build(matrix, names, method, negative_lengths):
     return root
 
 
+def _distance_location(row, names, line):
+    # Locate the bad field only when NumPy couldn't convert the whole row.
+    for j, name in enumerate(names, 1):
+        try:
+            float(row[j])
+        except ValueError:
+            return f"line {line}, column {j + 1} ({row[0]!r} to {name!r})"
+    return f"line {line} (row {row[0]!r})"
+
+
 def _read_matrix(handle):
-    reader = csv.reader(handle, delimiter="\t")
-    header = next(reader, [])
-    names = header[1:]
-    n = len(names)
-    data = np.empty((n, n), dtype=float)
-    count = 0
-    for i, row in enumerate(reader):
-        if i >= n or len(row) != n + 1 or row[0] != names[i]:
-            raise ValueError("Distance TSV rows must match header labels and order")
-        data[i] = row[1:]
-        count += 1
+    # A BOM must be removed before CSV can recognize a quoted corner cell.
+    lines = iter(handle)
+    first = next(lines, "").removeprefix("\ufeff")
+    reader = csv.reader(chain([first], lines), delimiter="\t", strict=True)
+    try:
+        names = next(reader, [])[1:]
+        n = len(names)
+        data = np.empty((n, n), dtype=float)
+        count = 0
+        for i, row in enumerate(reader):
+            if i >= n:
+                raise ValueError(
+                    f"Extra distance TSV row on line {reader.line_num}: expected {n} rows"
+                )
+            if len(row) != n + 1:
+                raise ValueError(
+                    f"Invalid distance TSV row width on line {reader.line_num}: "
+                    f"expected {n + 1} fields, got {len(row)}"
+                )
+            if row[0] != names[i]:
+                raise ValueError(
+                    "Distance TSV rows must match header labels and order "
+                    f"(line {reader.line_num}: expected {names[i]!r}, got {row[0]!r})"
+                )
+            try:
+                data[i] = row[1:]
+            except ValueError as exc:
+                location = _distance_location(row, names, reader.line_num)
+                raise ValueError(f"Invalid distance on {location}: {exc}") from exc
+            count += 1
+    except csv.Error as exc:
+        raise ValueError(
+            f"Malformed distance TSV on line {reader.line_num}: {exc}"
+        ) from exc
     if count != n:
-        raise ValueError("Incomplete distance TSV")
+        raise ValueError(
+            f"Incomplete distance TSV after line {reader.line_num}: "
+            f"expected {n} rows, got {count}"
+        )
     return data, names
 
 
@@ -114,4 +151,5 @@ def nj_main(args):
     ) as handle:
         matrix, names = _read_matrix(handle)
     tree = _build(matrix, names, args.method, args.negative_lengths)
-    write_tree(tree, args, format=1 if args.outformat == "auto" else args.outformat)
+    tree.props[TREE_FORMAT_PROP] = 1
+    write_tree_with_roundtrip_lengths(tree, args)

@@ -32,6 +32,13 @@ def regression_bundle_lock_path(prefix: str) -> str:
     return "{}{}".format(prefix, REGRESSION_BUNDLE_LOCK_SUFFIX)
 
 
+ASR_OBSERVATION_INPUTS = (
+    "tip_likelihoods",
+    "misclassification_matrix",
+    "measurement_covariance",
+    "replicate_observations",
+)
+
 STDIN_INPUT_DESTS = (
     "constraint",
     "calibration_map_tsv",
@@ -41,11 +48,13 @@ STDIN_INPUT_DESTS = (
     "regime_models",
     "infile",
     "infile2",
+    "keep_file",
     "data",
     "evolution_covariance",
     "tree",
     "seqin",
     "trait",
+    *ASR_OBSERVATION_INPUTS,
     "counts",
     "count_model",
     "ks_tsv",
@@ -79,6 +88,7 @@ STDIN_INPUT_DESTS = (
     "circular_annotations",
     "mcmctree_posterior",
     "densitree_trees",
+    "posterior",
 )
 
 

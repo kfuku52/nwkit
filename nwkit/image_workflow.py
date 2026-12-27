@@ -1,6 +1,5 @@
 """Input and restart metadata for the image acquisition workflow."""
 
-import csv
 import hashlib
 import json
 import math
@@ -18,6 +17,7 @@ from nwkit.taxonomic_labels import (
     extract_species_label,
     taxonomic_token_key,
 )
+from nwkit.tsv_records import _strict_tsv_reader
 
 IMAGE_MANIFEST_FIELDS = (
     "leaf_name",
@@ -78,8 +78,10 @@ def parent_species(name):
 
 def read_verified_rows(path):
     required = {"leaf_name", "source_page_url", "attribution"}
-    with open(path, encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
+    with (
+        open(path, encoding="utf-8", newline="") as handle,
+        _strict_tsv_reader(handle, source="--verified-images-tsv") as reader,
+    ):
         fields = reader.fieldnames or []
         if (
             len(set(fields)) != len(fields)

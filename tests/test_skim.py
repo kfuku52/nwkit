@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 from ete4 import Tree
 
+from nwkit.cli import main, parser
 from nwkit.skim import (
     add_contrastive_clade_ids,
     add_group_ids,
@@ -213,7 +214,171 @@ class TestSampling:
             sample_from_groups(trait_df, args)
 
 
+class TestSkimTraitColumns:
+    @pytest.fixture
+    def command(self, tmp_path):
+        return [
+            "skim",
+            "-i",
+            "((A:1,B:1):1,(C:1,D:1):1);",
+            "-o",
+            str(tmp_path / "out.nwk"),
+            "--trait",
+            str(tmp_path / "traits.tsv"),
+            "--seed",
+            "42",
+        ]
+
+    @pytest.mark.parametrize("filter_by", ["group", "contrastive_clade"])
+    @pytest.mark.parametrize("tables", [False, True])
+    def test_filter_uses_input_before_ids(self, tmp_path, command, filter_by, tables):
+        (tmp_path / "traits.tsv").write_text(
+            f"leaf_name\tcategory\t{filter_by}\nA\tx\t1\nB\tx\t2\nC\ty\t3\nD\ty\t4\n"
+        )
+        command += ["--group-by", "category", "--filter-by", filter_by]
+        command += ["--only-contrastive-clades", "yes"]
+        if tables:
+            command += ["--group-table-prefix", str(tmp_path / "groups")]
+
+        main(command)
+
+        tree = read_tree(str(tmp_path / "out.nwk"), "auto", True, quiet=True)
+        assert set(tree.leaf_names()) == {"A", "C"}
+        if tables:
+            self.assert_reports(
+                tmp_path,
+                pd.DataFrame(
+                    {
+                        "leaf_name": list("ABCD"),
+                        "category": list("xxyy"),
+                        f"{filter_by}_input": [1, 2, 3, 4],
+                        "group": [1, 1, 2, 2],
+                        "contrastive_clade": [1, 1, 1, 1],
+                    }
+                ),
+            )
+
+    @pytest.mark.parametrize(
+        ("category", "rank", "contrastive"),
+        [
+            ("group", "contrastive_clade", "no"),
+            ("group", "contrastive_clade", "yes"),
+            ("contrastive_clade", "group", "yes"),
+        ],
+    )
+    def test_missing_category_and_occupied_aliases(
+        self, tmp_path, command, category, rank, contrastive
+    ):
+        traits = pd.DataFrame(
+            {
+                "leaf_name": list("ABCD"),
+                category: ["x", "", "y", "y"],
+                rank: [4, 1, 2, 3],
+                "group_input": list("abcd"),
+                "group_input_2": list("efgh"),
+                "contrastive_clade_input": list("ijkl"),
+            }
+        )
+        traits.to_csv(tmp_path / "traits.tsv", sep="\t", index=False)
+        command += ["--group-by", category, "--filter-by", rank]
+        command += ["--only-contrastive-clades", contrastive]
+        command += ["--group-table-prefix", str(tmp_path / "groups")]
+        args = parser.parse_args(command)
+        original = vars(args).copy()
+
+        skim_main(args)
+
+        assert vars(args) == original
+        tree = read_tree(str(tmp_path / "out.nwk"), "auto", True, quiet=True)
+        assert set(tree.leaf_names()) == {"A", "C"}
+        expected = traits.rename(columns={"group": "group_input_3"})
+        expected["group"] = [1, 1, 2, 2]
+        if contrastive == "yes":
+            expected = expected.rename(
+                columns={"contrastive_clade": "contrastive_clade_input_2"}
+            )
+            expected["contrastive_clade"] = 1
+        self.assert_reports(tmp_path, expected)
+
+    def assert_reports(self, tmp_path, expected):
+        expected = expected.set_index("leaf_name")
+        for suffix, names in [("all", "ABCD"), ("sampled", "AC")]:
+            report = pd.read_csv(
+                tmp_path / f"groups.{suffix}.tsv",
+                sep="\t",
+                keep_default_na=False,
+                index_col="leaf_name",
+            )
+            pd.testing.assert_frame_equal(
+                report.sort_index(), expected.loc[list(names)]
+            )
+
+    @pytest.mark.parametrize(
+        ("option", "missing", "field"),
+        [
+            ("--filter-by", "group", "rank"),
+            ("--filter-by", "contrastive_clade", "rank"),
+            ("--filter-by", "group_input", "group"),
+            ("--filter-by", "contrastive_clade_input", "contrastive_clade"),
+            ("--group-by", "group_input", "group"),
+        ],
+    )
+    def test_generated_names_cannot_supply_missing_inputs(
+        self, tmp_path, command, option, missing, field
+    ):
+        (tmp_path / "traits.tsv").write_text(
+            f"leaf_name\tcategory\t{field}\nA\tx\t1\nB\tx\t2\nC\ty\t3\nD\ty\t4\n"
+        )
+        if option == "--filter-by":
+            command += ["--group-by", "category"]
+        command += [option, missing, "--only-contrastive-clades", "yes"]
+        command += ["--group-table-prefix", str(tmp_path / "groups")]
+
+        with pytest.raises(ValueError, match=f"Column '{missing}'.*'{option}'"):
+            main(command)
+        assert not (tmp_path / "out.nwk").exists()
+        assert not list(tmp_path.glob("groups.*.tsv"))
+
+
 class TestSkimMainValidation:
+    @pytest.mark.parametrize(
+        ("newick", "all_names", "sampled_names"),
+        [
+            ("((A:1,B:1)C:2,C:4);", "ABC", "ABC"),
+            ("((A:1,B:1,D:5)C:2,C:4);", "ABDC", "CBA"),
+        ],
+    )
+    def test_selected_tip_shares_internal_node_name(
+        self, tmp_path, newick, all_names, sampled_names
+    ):
+        out_tree = tmp_path / "skimmed.nwk"
+        args = make_skim_args(
+            infile=newick,
+            format=1,
+            quoted_node_names=True,
+            outfile=str(out_tree),
+            outformat="auto",
+            retain_per_clade=3,
+            seed=18,
+            group_table_prefix=str(tmp_path / "groups"),
+        )
+
+        skim_main(args)
+
+        tree = read_tree(str(out_tree), 1, True, quiet=True)
+        clade, tip = tree.children
+        assert clade.name == tip.name == "C"
+        assert list(clade.leaf_names()) == ["A", "B"]
+        assert [
+            (leaf.name, tree.get_distance(tree, leaf)) for leaf in tree.leaves()
+        ] == [("A", 3), ("B", 3), ("C", 4)]
+        for suffix, names in [("all", all_names), ("sampled", sampled_names)]:
+            table = pd.read_csv(tmp_path / f"groups.{suffix}.tsv", sep="\t")
+            assert table.to_dict("list") == {
+                "leaf_name": list(names),
+                "group": [1] * len(names),
+            }
+
     def test_sampling_one_tip_outputs_a_direct_leaf(self, tmp_path):
         nwk_path = tmp_path / "tree.nwk"
         nwk_path.write_text("((A:1,B:2):3,C:4);")

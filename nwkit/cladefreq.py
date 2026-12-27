@@ -9,8 +9,10 @@ from nwkit.consensus import (
     _collect_clade_stats_from_tree_strings,
     _read_tree_weights,
     _scale_support,
+    _weight_units,
 )
 from nwkit.rooting_state import require_rooted
+from nwkit.table_output import write_table_output
 from nwkit.util import (
     count_set_bits,
     get_subtree_leaf_bitmasks,
@@ -36,7 +38,7 @@ def cladefreq_main(args):
             tree_count[0] += 1
             yield tree_string
 
-    tree_weights = _read_tree_weights(args.weight_tsv)
+    tree_weights, denominator = _weight_units(_read_tree_weights(args.weight_tsv))
     leaf_names, leaf_name_to_bit, _, clade_weights, _ = (
         _collect_clade_stats_from_tree_strings(
             tree_strings=counted_tree_strings(),
@@ -53,10 +55,10 @@ def cladefreq_main(args):
     if tree_weights is not None and len(tree_weights) != num_trees:
         raise ValueError("--weight-tsv must contain exactly one row per input tree.")
     sys.stderr.write("Number of input trees = {:,}\n".format(num_trees))
+    total_units = num_trees if tree_weights is None else sum(tree_weights)
+    # The raw total must fit the output scale even when no clade is unanimous.
     try:
-        total_weight = (
-            float(num_trees) if tree_weights is None else math.fsum(tree_weights)
-        )
+        total_weight = total_units / denominator
     except OverflowError as exc:
         raise ValueError(
             "The sum of tree weights is too large for cladefreq output."
@@ -92,7 +94,7 @@ def cladefreq_main(args):
                 continue
             reference_mask_to_node[mask] = node
     rows = list()
-    for mask, weight_sum in sorted(
+    for mask, units in sorted(
         clade_weights.items(),
         key=lambda item: (-item[1], -count_set_bits(item[0]), int(item[0])),
     ):
@@ -100,8 +102,8 @@ def cladefreq_main(args):
         row = {
             "descendant_taxa": ",".join(leaf_set),
             "num_taxa": len(leaf_set),
-            "weight_sum": weight_sum,
-            "frequency": _scale_support(weight_sum / total_weight, args.support_scale),
+            "weight_sum": units / denominator,
+            "frequency": _scale_support(units / total_units, args.support_scale),
         }
         if args.reference not in ["", None]:
             reference_node = reference_mask_to_node.get(mask)
@@ -115,7 +117,4 @@ def cladefreq_main(args):
     if args.reference not in ["", None]:
         columns.extend(("in_reference", "reference_support"))
     out = pd.DataFrame(rows, columns=columns)
-    if args.outfile == "-":
-        print(out.to_csv(sep="\t", index=False), end="")
-    else:
-        out.to_csv(args.outfile, sep="\t", index=False)
+    write_table_output(out, args.outfile)

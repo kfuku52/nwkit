@@ -1,5 +1,10 @@
 from nwkit.reconciliation_properties import preserve_collapsed_event_boundaries
-from nwkit.util import get_tree_property_names, read_tree, remove_singleton, write_tree
+from nwkit.util import (
+    get_tree_property_names,
+    read_tree,
+    remove_singleton,
+    write_tree_with_roundtrip_lengths,
+)
 
 
 def add_quote(tree, quote_char):
@@ -39,10 +44,4 @@ def sanitize_main(args):
         if getattr(args, "preserve_properties", False)
         else None
     )
-    write_tree(
-        tree,
-        args,
-        format=args.outformat,
-        name_quote=args.name_quote,
-        props=output_properties,
-    )
+    write_tree_with_roundtrip_lengths(tree, args, props=output_properties)

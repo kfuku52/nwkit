@@ -1802,6 +1802,7 @@ def _preflight_comparison_figure(context, candidates, criterion):
 def asr_compare_main(args):
     from nwkit.asr import _validate_tree_for_asr
     from nwkit.asr_input import _validate_mode_arguments
+    from nwkit.observation_tsv import with_observation_stdin
 
     _validate_output_paths(args)
     shared_preparation_started = time.perf_counter()
@@ -1836,7 +1837,7 @@ def asr_compare_main(args):
         trait_type,
         trait_columns,
         error_columns,
-        args,
+        with_observation_stdin(args),
     )
     context.cache["_shared_preparation_started"] = shared_preparation_started
     _validate_comparison_options(context, candidates, automatic=automatic)

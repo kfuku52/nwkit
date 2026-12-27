@@ -10,19 +10,31 @@ from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+# After a tip named TREE, a length or comment can contain an equals sign.
+# Neither ':' nor '[' starts an unquoted NEXUS tree identifier.
 TREE_ASSIGNMENT = re.compile(
-    r"""^\s*(?:UTREE|TREE)\s+(?:\*\s+)?(?:'(?:[^']|'')*'|"(?:[^"]|"")*"|[^\s=]+)\s*=\s*""",
+    r"""\s*(?:UTREE|TREE)\s+(?:\*\s+)?(?:'(?:[^']|'')*'|"(?:[^"]|"")*"|[^\s=:\[][^\s=]*)\s*=\s*""",
     re.IGNORECASE,
 )
 MCMCTREE_MARKER = re.compile(r"^\s*Species tree for FigTree\b[^\n]*$", re.MULTILINE)
+_NEXUS_MARKER = re.compile(
+    rf"^\s*(?P<header>#NEXUS\b)|(?:^|(?<=[;\]])){TREE_ASSIGNMENT.pattern}",
+    re.IGNORECASE | re.MULTILINE,
+)
+_REPORT_SEPARATOR = re.compile(r"[;\n]")
+# An apostrophe within a word in a report heading does not open a quoted name.
+_GROUP_DELIMITER = re.compile(r"""[();"\[]|(?<!\w)'""")
 CI_KEY = re.compile(rf"(?:height_)?({NUMBER})%(?:_?(HPD))?", re.IGNORECASE)
 _UNQUOTED_CHARACTER = r"""[^\s(),'"\[\]:;]"""
 _UNQUOTED_TOKEN_TAIL = re.compile(rf"{_UNQUOTED_CHARACTER}*")
+_SINGLE_TIP = re.compile(rf"{_UNQUOTED_CHARACTER}*\s*(?::\s*{NUMBER}\s*)?[\[;]")
+_ROOT_LABEL = re.compile(rf"(?:\s*{_UNQUOTED_CHARACTER}+)?\s*(?=[:;\[]|\Z)")
 # Lookaheads make each token atomic on Python 3.10 as well.
 _PLAIN_NAME = rf"(?=({_UNQUOTED_CHARACTER}+))\1"
 _PLAIN_LENGTH = rf"(?=({_UNQUOTED_CHARACTER}+))\2"
 _PLAIN_SUFFIX = rf"(?:{_PLAIN_NAME})?(?::{_PLAIN_LENGTH})?"
 _COMPACT_PLAIN_SUFFIXES = re.compile(rf"(?:{_PLAIN_SUFFIX}(?:[(),;]|\Z))*")
+_ROOTING_COMMENTS = {"[&R]", "[&U]"}
 AGE_FIELDS = frozenset({"age", "age_mean", "age_median", "age_ci_low", "age_ci_high"})
 CI_FIELDS = frozenset({"age_ci_low", "age_ci_high", "age_ci_kind", "age_ci_level"})
 HEIGHT_FIELDS = {
@@ -94,9 +106,9 @@ def _comment_end(text, start):
     raise ValueError("Unterminated tree comment.")
 
 
-def statement_spans(text):
+def statement_spans(text, start=0):
     """Find semicolon-terminated records without splitting names/comments."""
-    start = i = 0
+    i = start
     while i < len(text):
         if text[i] in "'\"":
             i = _quote_end(text, i)
@@ -112,10 +124,85 @@ def statement_spans(text):
         raise ValueError("Input ended before a terminal semicolon.")
 
 
+def _root_label_end(text, start):
+    """Allow a multiline root name before a length, terminator or stream cutoff."""
+    pos = start
+    while label := _ROOT_LABEL.match(text, pos):
+        pos = label.end()
+        if pos == len(text) or text[pos] != "[":
+            return pos
+        pos = _comment_end(text, pos)
+    return start
+
+
+def _parenthesized_end(text, start):
+    depth = 1
+    pos = start + 1
+    while match := _GROUP_DELIMITER.search(text, pos):
+        char = match[0]
+        if char in "'\"":
+            pos = _quote_end(text, match.start())
+        elif char == "[":
+            pos = _comment_end(text, match.start())
+        elif char == ";":
+            return match.end()
+        else:
+            pos = match.end()
+            depth += 1 if char == "(" else -1
+            if depth == 0:
+                return _root_label_end(text, pos)
+    raise ValueError("Input ended before a terminal semicolon.")
+
+
+def _find_marker(text, pattern, start=0):
+    """Search report lines outside Newick groups, quoted names and comments."""
+    marker = pattern.search(text, start)
+    while marker and start < marker.start():
+        char = text[start]
+        if char.isspace():
+            start += 1
+        elif char == "(":
+            # A balanced group can be a report heading such as "(1) Branch lengths".
+            start = _parenthesized_end(text, start)
+        elif char in "'\"":
+            start = _quote_end(text, start)
+        elif char == "[" and text[start : start + 4].upper() not in _ROOTING_COMMENTS:
+            start = _comment_end(text, start)
+        elif (
+            char == "["
+            or _SINGLE_TIP.match(text, start)
+            or TREE_ASSIGNMENT.match(text, start)
+        ):
+            _, start = next(statement_spans(text, start))
+        else:
+            # Report prose (including apostrophes) is not Newick syntax.
+            separator = _REPORT_SEPARATOR.search(text, start, marker.start())
+            start = separator.end() if separator else marker.start()
+        if start > marker.start():
+            marker = pattern.search(text, start)
+    return marker
+
+
+def detect_container(text, *, partial=False):
+    """Identify supported wrappers without interpreting lines inside Newick."""
+    for source, pattern in (
+        ("mcmctree-output", MCMCTREE_MARKER),
+        ("figtree", _NEXUS_MARKER),
+    ):
+        try:
+            if _find_marker(text, pattern):
+                return source
+        except ValueError:
+            # A stream probe may stop inside a label or comment. Its bytes
+            # are replayed and fully validated by the selected reader.
+            if not partial:
+                raise
+    return "nhx" if "[&&NHX:" in text else "newick"
+
+
 def _nexus_trees(text):
-    # The leading report prose of a recovered public summary is not NEXUS.
-    marker = re.search(r"(?im)^\s*#NEXUS\b", text)
-    if marker:
+    marker = _find_marker(text, _NEXUS_MARKER)
+    if marker and marker["header"]:
         text = text[marker.end() :]
     result = []
     for start, end in statement_spans(text):
@@ -137,12 +224,12 @@ def _nexus_trees(text):
 
 
 def _mcmctree_trees(text):
-    marker = MCMCTREE_MARKER.search(text)
+    marker = _find_marker(text, MCMCTREE_MARKER)
     if marker is None:
         raise ValueError(
             "MCMCtree output did not contain its FigTree species-tree block."
         )
-    if MCMCTREE_MARKER.search(text, marker.end()):
+    if _find_marker(text, MCMCTREE_MARKER, marker.end()):
         raise ValueError(
             "Multiple MCMCtree FigTree blocks are ambiguous; provide one block."
         )
@@ -176,12 +263,7 @@ def read_container(text, source="auto"):
         raise ValueError(f"Unknown input format: {source}")
     text = str(text).strip()
     if source == "auto":
-        if MCMCTREE_MARKER.search(text):
-            source = "mcmctree-output"
-        elif re.search(r"(?im)^\s*(?:#NEXUS\b|(?:UTREE|TREE)\s+[^=]+?=)", text):
-            source = "figtree"
-        else:
-            source = "nhx" if "[&&NHX:" in text else "newick"
+        source = detect_container(text)
     if source == "mcmctree-output":
         return source, _mcmctree_trees(text)
     if source == "figtree":
@@ -273,7 +355,7 @@ def annotation_attributes(comment):
             key in values for key in ("q1", "q2", "q3", "pp1", "pp2", "pp3")
         ):
             return values, []
-    if not comment.startswith("[&") or comment.upper() in {"[&R]", "[&U]"}:
+    if not comment.startswith("[&") or comment.upper() in _ROOTING_COMMENTS:
         return attributes, [comment]
     other = []
     for field in _annotation_fields(comment[2:-1]):
@@ -420,12 +502,22 @@ def _node_suffix(
             rendered.append(field.text)
     if parser:
         comments = [
-            comment for comment in comments if comment.upper() in {"[&R]", "[&U]"}
+            comment for comment in comments if comment.upper() in _ROOTING_COMMENTS
         ]
     # ETE's NHX grammar requires annotations after the branch length.
     return (
         "".join(rendered) + _render_attributes(attributes, output) + "".join(comments)
     )
+
+
+def _split_rooting_prefix(parts):
+    """Keep consecutive leading declarations for extract_rooting_token."""
+    prefix = []
+    for part in parts:
+        if part.kind != "comment" or part.text.upper() not in _ROOTING_COMMENTS:
+            break
+        prefix.append(part.text)
+    return "".join(prefix), parts[len(prefix) :]
 
 
 def transform_annotations(
@@ -464,6 +556,20 @@ def transform_annotations(
     try:
         for token in stream:
             if token.kind in {"(", ")", ",", ";"}:
+                # If ';' is the first delimiter, the whole tree is one tip.
+                # Keep its rooting prefix out of the tip's trailing annotations.
+                if token.kind == ";" and (not result or result[-1] == ";"):
+                    prefix, suffix = _split_rooting_prefix(suffix)
+                    result.append(prefix)
+                    # Conversion can remove the rooting token that protected
+                    # a one-tip label from looking like a document header.
+                    if (
+                        not parser
+                        and not prefix
+                        and suffix
+                        and re.match(r"(?i)#NEXUS\b", suffix[0].text)
+                    ):
+                        suffix[0] = Token("name", f"'{suffix[0].text}'")
                 result.append(
                     _node_suffix(
                         suffix,

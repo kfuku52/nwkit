@@ -3,6 +3,7 @@ from bisect import bisect_left
 import pandas as pd
 
 from nwkit.clade_index import LcaIndex
+from nwkit.table_output import write_table_output
 from nwkit.util import (
     get_species_group_records,
     read_tip_table,
@@ -156,10 +157,7 @@ def monophyly_main(args):
         if not is_monophyletic:
             non_monophyletic_groups.append(group_name)
     out = pd.DataFrame(rows, columns=MONOPHYLY_COLUMNS)
-    if args.outfile == "-":
-        print(out.to_csv(sep="\t", index=False), end="")
-    else:
-        out.to_csv(args.outfile, sep="\t", index=False)
+    write_table_output(out, args.outfile)
     if getattr(args, "fail_on_non_monophyly", False) and non_monophyletic_groups:
         raise ValueError(
             "Non-monophyletic group(s): {}".format(

@@ -1,11 +1,13 @@
 import csv
 import math
+import os
 import sys
 from collections import defaultdict
 from fractions import Fraction
 from itertools import chain
 from typing import Any
 
+from nwkit.output_transaction import write_text_output
 from nwkit.rf_distance import robinson_foulds
 from nwkit.rooting_state import require_rooted
 from nwkit.util import (
@@ -611,22 +613,13 @@ def _write_legacy_rf(outfile, result):
     if outfile == "-":
         sys.stdout.write(text)
         return
-    with open(outfile, mode="w") as handle:
-        handle.write(text)
+    write_text_output(
+        outfile, lambda handle: handle.write(text.replace("\n", os.linesep))
+    )
 
 
 def _write_distance_rows(outfile, rows):
-    if outfile == "-":
-        writer = csv.DictWriter(
-            sys.stdout,
-            fieldnames=DISTANCE_COLUMNS,
-            delimiter="\t",
-            lineterminator="\n",
-        )
-        writer.writeheader()
-        writer.writerows(rows)
-        return
-    with open(outfile, mode="w", newline="") as handle:
+    def write_rows(handle):
         writer = csv.DictWriter(
             handle,
             fieldnames=DISTANCE_COLUMNS,
@@ -635,6 +628,11 @@ def _write_distance_rows(outfile, rows):
         )
         writer.writeheader()
         writer.writerows(rows)
+
+    if outfile == "-":
+        write_rows(sys.stdout)
+    else:
+        write_text_output(outfile, write_rows)
 
 
 def dist_main(args):

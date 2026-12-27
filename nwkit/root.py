@@ -391,11 +391,11 @@ def _restore_missing_branch_lengths(tree, snapshot):
             node.dist = None
 
 
-def _first_leaf_name(tree, names):
+def _first_matching_leaf(tree, names):
     names = set(names)
     for leaf in tree.leaves():
         if leaf.name in names:
-            return leaf.name
+            return leaf
     raise ValueError("No requested leaf was found in the tree.")
 
 
@@ -709,18 +709,16 @@ def transfer_root(tree_to, tree_from, verbose=False, redistribute_root_length=Tr
             if node.dist is None:
                 node.dist = 0.0
         _normalize_root_distance_for_reroot(tree_to)
-        tree_to.set_outgroup(_first_leaf_name(tree_to, ingroup_set))
-        if len(outgroup_set) == 1:
-            outgroup_name = min(outgroup_set, key=str)
-            outgroup_ancestor = None
-            for leaf in tree_to.leaves():
-                if leaf.name == outgroup_name:
-                    outgroup_ancestor = leaf
-                    break
-            if outgroup_ancestor is None:
-                raise ValueError("No root bipartition found in --infile.")
-        else:
-            outgroup_ancestor = tree_to.common_ancestor(sorted(outgroup_set, key=str))
+        # Internal nodes may share tip names, so pass leaf objects to ETE.
+        tree_to.set_outgroup(_first_matching_leaf(tree_to, ingroup_set))
+        outgroup_leaves = [
+            leaf for leaf in tree_to.leaves() if leaf.name in outgroup_set
+        ]
+        outgroup_ancestor = (
+            outgroup_leaves[0]
+            if len(outgroup_leaves) == 1
+            else tree_to.common_ancestor(outgroup_leaves)
+        )
         reroot_leaf_sets = get_subtree_leaf_name_sets(tree_to)
         if not outgroup_set == reroot_leaf_sets[outgroup_ancestor]:
             raise ValueError("No root bipartition found in --infile.")

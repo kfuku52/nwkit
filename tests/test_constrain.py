@@ -1,3 +1,4 @@
+import io
 import json
 from argparse import Namespace
 from collections import Counter
@@ -136,6 +137,50 @@ class TestCheckInputFile:
         args = Namespace(species_list=None, taxid_tsv=str(tsv_path), backbone="ncbi")
         with pytest.raises(ValueError, match="non-integer"):
             check_input_file(args)
+
+    def test_read_taxid_tsv_mixed_notation_is_exact(self, monkeypatch):
+        limits = np.iinfo(int)
+        text = (
+            "note\ttaxid\tleaf_name\n"
+            f"plain\t{limits.max - 2}\t001\n"
+            f"decimal\t{limits.max}.0\t002\n"
+            f"exponent\t{limits.min}0e-1\t003\n"
+            "padded\t +001.2E+1 \t004\n"
+            "zero\t0\t005\n"
+        )
+        monkeypatch.setattr("sys.stdin", io.StringIO(text))
+        table = read_taxid_tsv("-")
+        assert table.columns.tolist() == ["note", "taxid", "leaf_name"]
+        assert table["leaf_name"].tolist() == ["001", "002", "003", "004", "005"]
+        assert table["taxid"].dtype == np.dtype(int)
+        assert table["taxid"].tolist() == [
+            limits.max - 2,
+            limits.max,
+            limits.min,
+            12,
+            0,
+        ]
+
+    @pytest.mark.parametrize(
+        ("text", "reason"),
+        [
+            ("9605.9999999999999999", "non-integer"),
+            ("9606.0000000000000001", "non-integer"),
+            ("1e-400", "non-integer"),
+            (str(np.iinfo(int).max + 1), "out of range"),
+            (f"{np.iinfo(int).min - 1}.0", "out of range"),
+            ("1e1000000", "out of range"),
+            ("-Infinity", "non-integer"),
+            ("sNaN", "non-numeric"),
+            ("1_0", "non-numeric"),
+            ("True", "non-numeric"),
+        ],
+    )
+    def test_read_taxid_tsv_rejects_invalid_text(self, tmp_path, text, reason):
+        tsv_path = tmp_path / "taxid.tsv"
+        tsv_path.write_text(f"leaf_name\ttaxid\nA\t{text}\n")
+        with pytest.raises(ValueError, match=f"--taxid-tsv.*{reason}"):
+            read_taxid_tsv(str(tsv_path))
 
     def test_taxid_tsv_missing_leaf_name_raises(self, tmp_path):
         tsv_path = tmp_path / "taxid.tsv"

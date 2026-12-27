@@ -40,10 +40,42 @@ are distinct from fitted-parameter conditional intervals in the primary table.
 
 Files read by the shared tree/trait-table input reader use UTF-8, with an
 optional byte-order mark (BOM), on all operating systems. Tree file output also
-uses UTF-8. Standard input is already decoded by the Python input stream.
+uses UTF-8. Python decodes standard input. For tree files and standard input,
+NWKIT ignores one initial BOM before detecting the tree format. Inline tree
+text stays literal, and any later U+FEFF is preserved, including in names.
+`--audit` uses the same rule for tree summaries. Input hashes and byte counts
+include the BOM (original file bytes or UTF-8 bytes of decoded standard input).
+
 `info` identifies non-file inputs as `Tree input: stdin` or
 `Tree input: inline text`; real files retain the `Tree file PATH:` line with
 their resolved absolute path.
+
+`info` reports `Tree length` as the signed sum of all supplied non-root branch
+lengths, including internal branches. It ignores missing lengths and reports
+`0` if none contribute. If the sum overflows even after cancellation, `info`
+fails before printing the report or replacing an output file.
+
+`info`, `printlabel`, and both `dist` formats stage UTF-8 reports before
+replacing the destination. A failed write leaves the previous file intact
+or a new path absent. Standard output is written directly. Long-format `dist`
+files use LF line endings. `info`, `printlabel`, and legacy `dist -d RF` files
+use the platform's native line endings.
+
+`mcmctree-tree` (alias `mcmctree`) also stages manual and TimeTree calibration
+files in UTF-8 before replacing `--outfile`. The optional `--add-header` line
+uses the platform's native line ending. Files end at the tree's semicolon.
+Only standard output adds a final newline.
+
+For `mcmctree-tree` and `mcmctree`, `--posterior -` reads the MCMCtree samples
+from standard input. Supply the tree to `--infile` as a file path or inline
+Newick. With `--audit`, the record identifies `posterior` as the stdin argument
+and summarizes the tree as the primary input.
+
+Each sample in an MCMCtree posterior table (`mcmc.txt`) must have exactly
+as many fields as the header, including any generation, rate and likelihood
+columns. NWKIT checks every sample before burn-in or thinning. Spaces and
+tabs separate fields. Double quotes can enclose a field containing whitespace
+or `#`. Blank lines and `#` comments are ignored.
 
 ### Configuration and external resources
 
@@ -115,15 +147,146 @@ its manifest, unmatched table and attribution file as one output set. Audit logs
 must be distinct from all declared inputs and outputs, including
 `shift-simulate` generating JSON, truth JSON, and latent tables.
 
+For `annotate`, `sample`, `skim`, `compose`, `transfer`, `info`, `printlabel`,
+both `dist` formats, `consensus`, and `mcmctree-tree` (alias `mcmctree`), staged
+writes treat `~/` literally and collapse `..` before following symlinks. Collision
+checks and audit hashes use those same destinations for `-o/--outfile`,
+`--report`, and both `skim --group-table-prefix` files (`.all.tsv` and
+`.sampled.tsv`). For example, `-o link/../tree.nwk` writes `tree.nwk` in the
+current directory even when `link` points into another directory.
+
+For `annotate`, `sample`, `skim`, `compose`, `transfer`, and `mcmctree-tree`
+(alias `mcmctree`), `--audit` lists each requested file in `planned_outputs`.
+On failure, `outputs` omits untouched files and files restored by a handled
+rollback. This includes a tree edited in place and both `skim` group tables.
+For example, if strict `transfer` or `compose` writes a diagnostic `--report`
+and leaves the tree untouched, only the report appears in `outputs`. The same
+applies to the AngioCal exclusion report when no fossil can be placed.
+A committed replacement counts even when its bytes are identical to the
+previous file. If backup cleanup fails after the files are committed, the
+audit records the error and still lists the installed files in `outputs`.
+With `-o -`, `stdout` records the byte count and SHA-256 of attempted stream
+writes, even if a stream error rolls back companion files.
+
+When `--outfile` is the only result file, `--audit` checks for atomic replacement
+by `collapse`, `consensus`, `convert`, `drop`, `label`, `mark`, `nhx2nwk`, `nj`, `prune`,
+`rename`, `rescale`, `sanitize`, `shuffle`, `subtree`, and `table2nwk`. These
+commands treat `~/` in `--outfile` literally and follow output symlinks.
+If a command fails before replacement, as when `drop --outformat 2` encounters
+missing support, the path stays in `planned_outputs` and `outputs` is empty.
+A replacement counts even if the bytes are identical or a later error occurs.
+With `-o -`, the audit records the stream in `stdout`.
+
+`table2nwk --infile`, `cladefreq --weight-tsv`, `consensus --weight-tsv`, and
+`--outfile` for `nwk2table`, `validate`, `monophyly`, `cladefreq`, and `diff`
+expand a leading `~/` to the home directory. `consensus --outfile` treats `~/`
+literally. Use `./~/data.tsv` for a literal `~` directory.
+Collision checks and audit hashes use the effective paths. The audit record
+keeps the original `argv`, and `--audit` itself takes a literal path.
+
+For `nj` and `table2nwk`, `--audit` reports TSV header fields in
+`primary_input.columns` and counts logical data rows in `primary_input.row_count`.
+Files and stdin may start with a BOM. Quoted tabs and newlines stay inside
+fields. `table2nwk` skips blank lines and infers compression from the filename
+(including `.gz`). File hashes cover the original bytes. If the input exceeds
+4,194,304 decoded characters, `primary_input.truncated` is true and the summary
+includes only complete records within that prefix.
+
+`table2nwk` rejects duplicate headers. Each data record must have exactly as
+many fields as the header, including any extra columns. Optional columns may
+be omitted from the header. If present, keep their empty cells, including
+the final tab for an empty last field. Empty and space-only lines are skipped
+outside quoted fields. A line containing tabs is a record.
+
+A double quote at the start of a field opens a quoted field. Inside it, use
+`""` for a literal double quote. Only a tab, a record ending or the end of
+input may follow the closing quote. For example, `"1"0` is invalid in `dist`.
+Quotes inside an unquoted field are literal, so `A"B` and `"A""B"` give the
+same name. Malformed quoting and wrong field counts fail before tree output.
+
+`table2nwk` preserves embedded NULs in node names and other text fields.
+Headers match literally, so `branch_id` followed by a NUL does not match
+`branch_id`. A NUL in a `branch_id`, `parent`, `dist`, or `support` value is
+an error.
+
+For `drop`, `label`, `printlabel`, `rename`, `rescale`, and `transfer`, `--target`
+defaults to `all` (every node) except in `rename`, which defaults to `leaf`.
+`root` selects only the root, `leaf` selects all leaves, and `intnode` selects
+all non-leaf nodes, including the root if it has children. In a single-node
+tree, `root` and `leaf` both select the sole node and `intnode` selects none.
+The TSV column `node_class` assigns each node one value, with `root` taking
+precedence.
+
+For example, this doubles the internal branch length at `X` and the stem length
+at `R`, leaving the tips unchanged.
+
+```sh
+nwkit rescale -i '((A:1,B:2)X:3,C:4)R:5;' --target intnode --factor 2
+# ((A:1,B:2)X:6,C:4)R:10;
+```
+
+`drop`, `sanitize`, `nhx2nwk`, `label` and `rename` preserve the exact
+floating-point values of retained branch lengths, including the root stem,
+even when no names change. `--outformat` still controls which lengths appear.
+With `nhx2nwk --node-label`, `--outformat auto` selects format 1 for internal names.
+
+`label` and `rename` omit custom NHX properties by default (`--preserve-properties no`).
+Use `--preserve-properties yes` to keep each node's annotations, including
+those on the root and nodes outside `--target`. This works with both
+`rename --name-tsv` and `rename --pattern`. Rooting declarations follow the
+[rooting options](#rootedness-and-root-polytomies) independently.
+
+```sh
+nwkit label -i '(A:1[&&NHX:note=hello],B:1);' --target intnode --preserve-properties yes
+# (A:1[&&NHX:note=hello],B:1)n0;
+```
+
+`mark` and `prune` match the `-p`/`--pattern` regular expression against the
+whole leaf label. `printlabel` matches it against the whole node label for
+each node selected by `--target`. For example, `-p cat` matches only `cat`.
+Use `-p '.*cat.*'` to match the substring `cat` anywhere in a label.
+
+```sh
+nwkit printlabel -i '(cat:1,catfish:1,bobcat:1,dog:1);' --target leaf -p '.*cat.*'
+# cat
+# catfish
+# bobcat
+```
+
+`rename --pattern` replaces every match in each selected nonempty label.
+In `--replacement`, use Python's
+`\g<id>` for a named group, `\g<1>` or `\1` for the first group, and `\\` for
+a literal backslash. `--require-match no` allows zero matches but still
+requires a valid pattern and replacement.
+
+```sh
+nwkit rename -i '(sample_A:1,sample_B:1);' --pattern '^sample_(?P<id>.+)$' --replacement 'tip_\g<id>'
+# (tip_A:1,tip_B:1);
+```
+
 `label` skips names already retained anywhere in the tree, including nodes
 outside `--target`. `--force yes` releases the old names of nodes being renamed,
 but does not overwrite names outside that target. Numbering may therefore skip
 occupied suffixes. `mark --target-only-clade yes` includes the root clade when
 every tip matches. All ordinary category strings, including `_MIXED_`, remain
-valid `skim` trait values. `table2nwk` rejects duplicate column headers rather
-than silently selecting one of the identically named columns.
+valid `skim` trait values.
 
 ## Tree input containers
+
+`-f/--format` selects an ETE Newick parser by number (0–9 or 100). The default
+`auto` detects the format and warns when unquoted numeric internal labels are
+ambiguous. Use `auto-strict` to reject that ambiguity, `0` to read those labels
+as support values, or `1` to read them as names.
+
+`-of/--outformat` and `asr --tree-outformat` accept `auto` (default) or the same
+parser numbers. Only input accepts `auto-strict`. Automatic output normally
+reuses the input parser. Commands that build a tree can choose a suitable
+parser for the result.
+
+If a strict output parser reports a missing name, support or distance, the
+error gives the effective parser number even for `auto`. Check the root too.
+For example, parser 2 requires support on every internal node, including the
+root, and a branch length on every node.
 
 Shared tree readers accept standard Newick/NHX plus the PAML/MCMCtree
 containers commonly encountered in dating workflows:
@@ -133,11 +296,39 @@ containers commonly encountered in dating workflows:
   `FigTree.tre` (NEXUS `TRANSLATE` tables are not applied); and
 - the annotated species-tree block in MCMCtree's main text output.
 
+Automatic detection ignores container markers inside quoted Newick names and
+bracketed comments, even across lines. Within a parenthesized tree, a tip such
+as `#nexus.cz` can also start a line without being mistaken for a NEXUS header.
+
 MCMCtree/FigTree `95%HPD` and legacy `95%` node-age comments are normalized to
 `age_ci_low`, `age_ci_high`, `age_ci_kind`, and `age_ci_level` NHX properties.
 This normalization happens before command-specific processing, including for
 STDIN, so a header-bearing `nwkit mcmctree-tree --add-header` result remains valid
 input to other NWKIT commands.
+
+For a one-tip tree, the shared Newick writer quotes a name that would look
+like a NEXUS header at the start of the output. The match ignores case and
+requires a word boundary, so `'#NEXUS':1;` and `'#nexus.cz':1;` are quoted
+while `#NEXUS_1:1;` stays bare. A leading `[&R]` or `[&U]` also works for
+one-tip trees. With `--rooting-token yes`, `rename` can therefore write
+`[&U]#NEXUS:1;` without quoting the name.
+
+### Quoting names with `sanitize`
+
+`--name-quote none` (the default) leaves simple names bare and uses single
+quotes for numeric internal names and names containing whitespace, Newick
+punctuation or quotes. Use `single` or `double` to quote every name the output
+format writes. Inside a name, only the enclosing quote is doubled. In flexible
+formats, an explicitly empty name stays quoted and an absent name stays absent.
+
+Here `-f 1` reads `42` as an internal name. The output quotes it so that
+`--format auto` reads it back as a name. The doubled apostrophe represents
+one apostrophe in `O'Brien`.
+
+```sh
+nwkit sanitize -f 1 --name-quote none -i "(('O''Brien':1,'red, blue':2)42:3,C:4);"
+# (('O''Brien':1,'red, blue':2)'42':3,C:4);
+```
 
 ### Rootedness and root polytomies
 
@@ -216,7 +407,7 @@ calibration/PAML treefile syntax remains unchanged.
 
 | Tree output path | Commands / artifacts |
 | --- | --- |
-| Shared writer, including companion/stdout/candidate bundles | `annotate`, `asr`, `constrain`, `collapse`, `compose`, `consensus`, `drop`, `intersection`, `label`, `rename`, `mark`, `nhx2nwk`, `prune`, `rescale`, `root`, `sanitize`, `shuffle`, `skim`, `sample`, `subtree`, `transfer`, `table2nwk` |
+| Shared writer, including companion/stdout/candidate bundles | `annotate`, `asr`, `constrain`, `collapse`, `compose`, `consensus`, `drop`, `intersection`, `label`, `rename`, `mark`, `nhx2nwk`, `nj`, `prune`, `rescale`, `root`, `sanitize`, `shuffle`, `skim`, `sample`, `subtree`, `transfer`, `table2nwk` |
 | Container-preserving conversion | `convert`: Newick, NHX, FigTree/NEXUS |
 | Full-precision dated trees | `radte`: `.dated.nwk`; `mul-reconcile` MSC fixed/fitted `--tree-out`, TSV tree columns and JSON scores |
 | Other direct result serializers | `mul-reconcile`: D+L topology/mapping columns and `--tree-out`, locus JSON population trees; `gene-tree-search`: selected and candidate trees |
@@ -255,7 +446,10 @@ contract:
   and uses the first. Values such as `001`, `NA`, `NaN`, and `null` are
   preserved as literal labels rather than inferred as numbers or missing data.
 - Required command-specific data columns must be present. Extra columns are
-  retained where the command can use or report them.
+  retained where the command can use or report them. The shared TSV reader
+  rejects rows with more fields than the header, even if the extra field is
+  empty. This prevents a leading numeric ID from silently becoming a row
+  index and shifting the next field into `leaf_name`.
 - `--missing-values CSV` controls missing markers in non-key columns. The
   default is the empty string, `NA`, `NaN`, `nan`, `?`, `missing`, and
   `unknown`.
@@ -264,12 +458,24 @@ contract:
   commands listed above. Table-only rows are not applied to the tree; commands
   that can operate on absent metadata treat tree-only tips as missing. Choosing
   `warn` or `ignore` does not waive a command's requirement for estimable traits.
-- `sample --rank` places missing values last in both numeric and text ranks,
-  for either direction, and preserves input metadata columns in its report.
+- `sample --filter` and `--rank` use the original trait names. Ranking places
+  missing values last for numbers and text in either direction.
+  `sample --report` starts with `sample_order`, `leaf_name`, `pd_gain`, and
+  `pd_total`, followed by the remaining input columns in their original order.
+  Only input traits named `sample_order`, `pd_gain`, or `pd_total` are renamed
+  in the report. Each takes the first free name in the sequence `NAME_input`,
+  `NAME_input_2`, `NAME_input_3`, and so on. This replaces the accidental
+  pandas `_x` and `_y` suffixes and preserves traits such as `pd_gain_x`.
   With `--report`, file outputs are staged together: serialization or handled
   installation failures preserve existing tree and report files. Standard output
   is emitted after the report is installed; an output error restores the report,
   although already-emitted stream bytes cannot be recalled.
+- `skim --group-by` and `--filter-by` always refer to original trait columns.
+  The `.all.tsv` and `.sampled.tsv` reports keep generated IDs in `group` and,
+  only with `--only-contrastive-clades yes`, `contrastive_clade`. A conflicting
+  input column becomes `group_input` or `contrastive_clade_input` in both
+  reports. If that name is taken, `skim` appends `_2`, `_3`, and so on until
+  it finds an unused name.
 
 ## Specialized input TSV schemas
 
@@ -288,8 +494,8 @@ cells explicitly empty rather than omitting their fields.
 | `draw --panel-table` | `title`, `infile` | One tree per row, in display order. Relative input paths are resolved from the table directory. |
 | `draw --tip-image-manifest` | `leaf_name`, `local_path` | Multiple rows per tip are allowed and the first is used. Relative paths use the manifest directory or `--tip-image-root`; broken paths are rejected. |
 | `rename --name-tsv` | `old_name`, `new_name` | Both values are non-empty and `old_name` is unique. Headers must be nonempty and unique, and every row must match the header width. |
-| `--taxid-tsv` | `leaf_name`, `taxid` | `taxid` must be a non-missing integer. |
-| `--weight-tsv` | `weight` | Positive finite weights. Optional `tree_id` values are unique, 1-based input-tree numbers; without it, row order is used and row count must equal tree count. |
+| `--taxid-tsv` | `leaf_name`, `taxid` | Each `taxid` must be a non-missing, finite integer within the platform's signed NumPy `int` range. Decimal and scientific notation are accepted when the value is exactly integral (e.g. `9606.0` or `9.606e3`). Fractions are never rounded. |
+| `--weight-tsv` | `weight` | Supply one positive, finite weight per input tree. The optional `tree_id` column identifies trees by their 1-based input positions. |
 | `contrast --reconciliation` | Output columns from `nwkit reconcile` | Stable `gene_clade_id` values must uniquely and exactly cover the contrast tree. Event/status enums, orientation clades, coverage states, and `tree_id` consistency are validated. |
 | `contrast --trait` with `--biological-id` | `leaf_name`, biological-ID column, and selected numeric traits | Multiple rows per tip are biological observations. Optional technical IDs are nested within leaf and biological ID; optional batch values are categorical and complete. Missing trait cells are allowed, but every tip needs an estimable mean. Under pooled variance, a trait with exactly one observation at every fitted tip remains exact tip data even when another selected trait is replicated. |
 | `contrast --trait` with `--within-variance known-se` | `leaf_name`, selected means, and one SE column per trait | Exactly one row per tip. SEs are finite and non-negative. Optional sample-size columns contain positive integers. |
@@ -303,8 +509,55 @@ cells explicitly empty rather than omitting their fields.
 | `regress --predictor-sampling-covariance` | `tree_id`, `trait`, `contrast_id_1`, `contrast_id_2`, `sampling_covariance` | Complete explicit covariance or sparse factor loadings for every selected predictor. The predictor contrast table must also contain positive `contrast_variance`; together they define the phylogenetic prior and observation-error covariance of the latent predictor. |
 | `table2nwk` input | `branch_id`, `parent` | Column headers must be unique. Optional `name`, `dist`, `support`, and `rooted`; exactly one root has `parent = -1`. Only its row may set `rooted` to `yes`, `no`, or `unknown`; all other rows must leave it empty. |
 
-All supported input TSV options may use `-` for standard input, subject to the
+For `rename --name-tsv`, `--species-map-tsv` and `image --species-name-tsv`
+(legacy alias `image --name-tsv`), standard input also accepts an initial BOM,
+even before a quoted first header. `image --verified-images-tsv` requires a
+file path so that relative `local_path` values resolve from the TSV directory.
+
+All four mappings follow the same quoting rules. A double quote at the start
+of a field opens a quoted field.
+Tabs and newlines inside it are part of the value. Use `""` for a literal
+quote. Only a tab, a record ending or the end of input may follow the closing
+quote. Quotes inside unquoted fields are literal. Malformed quoting in any
+column, including headers and unused columns, fails before output is replaced
+or image lookup starts.
+After the header, empty lines between records are skipped. Lines containing
+only spaces or tabs are checked as records.
+
+After writing the tree, `rename --name-tsv` reports how many target names
+changed and how many rows matched an original target name. Identity rows count
+as matches and satisfy `--require-all-old-names`. With `--require-all-old-names no`,
+unmatched rows count toward neither total.
+
+For TSV options that support standard input, use `-` and follow the
 single-standard-input rule.
+
+For `asr` and `asrcompare`, this includes `--tip-likelihoods`,
+`--misclassification-matrix`, `--measurement-covariance` and
+`--replicate-observations`. When piping one of these tables, provide the tree
+as a path or inline Newick and `--trait` as a path. With `--audit`, the stdin
+record includes the argument name, SHA-256 digest and UTF-8 byte count.
+
+### Tree weights
+
+`consensus` and `cladefreq` accept a nonempty UTF-8 `--weight-tsv` table with
+exactly one `weight` column and at most one `tree_id` column. Header names
+must match exactly after removing TSV quoting. Both commands ignore extra
+columns, even when their names or values contain a NUL character. For example,
+`weight` followed by a NUL and more text is a different column from `weight`.
+Each record must have as many fields as the header, including empty fields
+in extra columns. Quoted fields, a leading BOM, standard input (`-`) and
+compressed files such as `weights.tsv.gz` are supported.
+
+Weights must be positive and finite. A NUL anywhere in a `weight` or
+`tree_id` value is an error, even after a valid number or inside quotes.
+Both commands reject such input before writing output.
+
+Without `tree_id`, rows follow input tree order. With `tree_id`, rows may
+appear in any order and must cover every integer from 1 through the number
+of input trees exactly once. Decimal and exponent forms are accepted only
+when their values are exact integers. For example, `2.0` and `20e-1` both
+identify the second tree, so using both would be a duplicate.
 
 ### Sampling-covariance representations
 
@@ -355,6 +608,23 @@ uncertainty.
 - Missing output cells are empty. Literal names that resemble missing markers
   remain intact in identifier columns and in `nwk2table`/`table2nwk`
   round-trips.
+- `nwk2table`, `validate`, `diff`, `cladefreq`, and `monophyly` stage primary
+  UTF-8 TSV files and atomically replace the destination only after writing
+  succeeds. A write failure leaves an existing file intact or a new path
+  absent. The requested filename determines pandas compression and archive
+  member names. Standard output (`-o -`) and file-like handles stream directly.
+  With `validate --fail-on-issue yes`, `diff --fail-on-difference yes`, or
+  `monophyly --fail-on-non-monophyly yes`, the command writes the complete
+  report even when it finds issues. In that case the CLI exits with status 2
+  by default and `main(argv)` raises `ValueError` for Python callers.
+  With `--audit`, the JSONL record has `"status": "error"` and the exception
+  type and message in `error`. The report's SHA-256 and byte count appear
+  in `outputs` for a file or in `stdout` for `-o -`, just as on success
+  (`"status": "ok"`). A replacement counts even if the bytes are identical.
+  If an input or write error leaves an earlier file untouched, `--audit`
+  keeps its path in `planned_outputs` and leaves `outputs` empty. This applies
+  to all five TSV commands above, `info`, `printlabel`, both `dist` formats,
+  and `mcmctree-tree` (alias `mcmctree`) without a companion `--report`.
 - `nwk2table` adds the optional root-only `rooted` column when needed to preserve
   a rooting interpretation. Without this column, `table2nwk` uses the legacy
   root-degree inference described above.
@@ -364,7 +634,9 @@ uncertainty.
   node ages in input branch-length units (tips at zero). It does not infer
   calendar dates or convert substitution lengths to time. `table2nwk` uses
   `dist` to restore lengths; it does not reconstruct them from `age` or use
-  `sister` to determine the topology.
+  `sister` to determine the topology. For each length included by `--outformat`,
+  the round trip preserves the exact floating-point value, including zero and
+  the root distance. Missing lengths stay missing.
 - `reconcile` qualifies gene- and species-tree IDs as `gene_branch_id` and
   `species_branch_id`. It retains repeated species-tree IDs when distinct
   paralog lineages map to the same speciation event. `tree_id` plus
@@ -485,11 +757,31 @@ names, root declarations, and missing-support handling. Discrete NHX fields use
 
 ## Protecting related outputs
 
+For [ordinary single-tree ASR](ASR.md#publishing-a-table-and-annotated-tree),
+`--tree-out`, the primary TSV and optional `--model-out` are staged together
+when no other result outputs are requested. A handled tree write or installation
+failure preserves existing files and suppresses the primary TSV on stdout.
+With `-o -`, stdout follows file installation. A stream failure triggers file
+rollback, but already delivered bytes cannot be withdrawn.
+
 `asr --figure-out` accepts PDF, SVG, or PNG for continuous traits and includes all
 nodes independently of TSV `--target`. Its destination must differ from inputs
-and other outputs. The figure alone uses recoverable replacement; other ASR
-outputs are not part of the same transaction. See [ASR visualization](ASR.md#visualizing-continuous-ancestral-traits)
+and other outputs. The figure normally uses recoverable replacement on its own.
+With [`asr --tree-ensemble`](ASR.md#tree-uncertainty), the same transaction
+covers the figure, annotated tree and tables. See [ASR visualization](ASR.md#visualizing-continuous-ancestral-traits)
 for the interpretation of node intervals and connecting lines.
+
+For both the basic ASR tree bundle and the tree ensemble, staging collapses
+`..` before following symlinks in output paths. Input and audit log protection,
+output collision checks, and audit hashes use those destinations. The audit
+record keeps the original spellings in `argv` and `arguments`.
+
+`--audit` lists the requested files in `planned_outputs`. They appear in
+`outputs` only after the transaction succeeds, even when the new bytes
+match the previous files.
+If format validation, fitting or serialization fails, or the transaction rolls
+back, `outputs` omits the bundle. Independently written diagnostics and tables
+remain reportable. The `stdout` field still accounts for attempted writes.
 
 `asr --figure-simulations N` adds sampled BM/OU branch histories to that figure.
 It requires `--figure-out`; `--figure-simulation-mode` chooses unconditional
@@ -867,18 +1159,46 @@ See [locus DL + ILS](MUL_LOCUS_MC.md) for the complete observation contract.
 
 ## Chaining tree operations
 
+- `shuffle --topology yes` sets the new root length to zero and samples
+  without replacement from two copies of the input's non-root branch lengths.
+  This covers extra branches when resolving polytomies. Missing and zero edge
+  lengths remain eligible. Leaf order is preserved unless `--label yes`.
+  With the original topology, `--branch-length yes` simply permutes non-root
+  lengths. `--outformat auto` retains the input parser, so `-f 9` omits lengths.
+  With `--topology yes`, auto uses flexible format 0 for input formats 2, 3,
+  4, 6, 7 and 8. The new internal nodes lack names and support values, and
+  resampling can move lengths between leaves and internal nodes. An explicit
+  `--outformat` takes precedence.
 - `root --label-internal yes` assigns unique internal labels on the selected
   tree. Reconciliation candidates keep the original unlabeled-output contract.
-- `subtree --smallest yes` reads a Newick collection. It emits the subtree
+- `subtree` defaults to the input format and preserves the input's rooting
+  state. Each branch length included by `--outformat` retains its exact
+  floating-point value, including the selected clade's stem at the new root.
+  `subtree --smallest yes` reads a Newick collection. It emits the subtree
   with the fewest leaves and reports the range and one-based winner on stderr.
   The first minimum wins. Each tree must contain all seed leaves.
-- `prune --keep-file FILE` accepts literal leaf names, one per line. Blank
-  lines and duplicate names are ignored. An empty set is an error. Use
-  `--clean-root yes` to remove the root length and collapse singletons even
-  if no tips were removed. Pruning writes branch lengths with round-trip
-  precision so dated trees retain equal root-to-tip distances. Use `--preserve-properties yes` for NHX trees.
-- `intersection` accepts gzip FASTA files with the `.gz` suffix for input
-  and output. `--drop-internal-support yes` leaves internal names intact.
+  Parsing and selection errors identify the candidate by its one-based position
+  in the collection.
+- `prune --keep-file FILE` reads one literal leaf ID per line from a UTF-8 file.
+  For `--keep-file -`, pipe the list to standard input and supply `--infile`
+  as a path or inline Newick. Use `./-` for a file named `-`. Both sources
+  accept one initial BOM. Surrounding whitespace, blank lines and duplicate
+  IDs are ignored. At least one ID must match. Leave `--pattern` and
+  `--invert-match` at their defaults. With `--audit`, a piped list is recorded
+  as `keep_file` with its SHA-256 and UTF-8 byte count. The tree remains the
+  primary input.
+  Use `--clean-root yes` to remove the root length and collapse singletons
+  even if no tips were removed. Pruning writes branch lengths with round-trip
+  precision so dated trees retain equal root-to-tip distances. Use
+  `--preserve-properties yes` for NHX trees.
+- `rescale` writes each branch length included by `--outformat` with enough
+  precision to recover the exact floating-point product on readback. Branches
+  outside `--target` retain their original values, and missing lengths stay missing.
+- `intersection` reads and writes FASTA files in UTF-8 and preserves record
+  line endings. A case-insensitive `.gz` suffix on `--seqin` or `--seqout`
+  selects gzip. For a symbolic link, the supplied name determines compression.
+  Writes update the target and preserve the link.
+  `--drop-internal-support yes` leaves internal names intact.
   `mark` and `sanitize` accept `--clear-internal yes` to clear internal names
   and supports before processing. `mark --remove-singleton yes` collapses
   single-child nodes after marking. RADTE can also read gzip FASTA alignments.

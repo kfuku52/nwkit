@@ -4,6 +4,23 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.18] - 2026-12-27
+
+- Protect input files and audit logs when output paths contain symlinks and
+  `..`. On failure, distinguish saved diagnostic reports from untouched or
+  restored files in [audit records](docs/guides/CLI_TSV_CONVENTIONS.md).
+- Stage related [ASR tables and annotated trees](docs/guides/ASR.md#publishing-a-table-and-annotated-tree)
+  together. Preserve requested compression and archive names, and reuse
+  observation tables from standard input across model and tree fits.
+- Preserve branch-length precision across tree edits and conversions. Use
+  `--preserve-properties yes` with `label` or `rename` to keep NHX annotations.
+- Distinguish tips from identically named internal nodes when transferring
+  roots, checking monophyly and sampling. Determine strict consensus by clade
+  occurrence and sum tree weights exactly for frequency comparisons.
+- Reject malformed TSV records before they can shift columns or truncate
+  identifiers. Accept piped leaf lists with `prune --keep-file -` and write
+  image metadata in UTF-8 across locales.
+
 ## [0.50.17] - 2026-12-26
 
 - Add a square project logo for software listings.

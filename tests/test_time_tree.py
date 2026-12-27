@@ -1,7 +1,13 @@
+import gzip
+import sys
+from io import StringIO
+
 import numpy as np
+import pandas as pd
 import pytest
 from ete4 import Tree
 
+from nwkit.cli import main
 from nwkit.time_tree import (
     _age_order_statistics,
     annotate_mcmctree_calibrations,
@@ -11,6 +17,7 @@ from nwkit.time_tree import (
     posterior_sample_tree,
     prepare_time_tree_annotations,
     read_mcmctree_posterior,
+    read_mcmctree_table,
     summarize_mcmctree_posterior,
 )
 
@@ -103,6 +110,67 @@ def test_posterior_rejects_duplicate_node_age_headers(tmp_path, use_file):
         source = path
     with pytest.raises(ValueError, match="duplicate columns"):
         read_mcmctree_posterior(source, Tree("(A,B);", parser=1))
+
+
+@pytest.mark.parametrize(
+    ("rows", "line", "width"),
+    [
+        ("0 2 99\n1 4 103\n", 2, 3),
+        ("1 2 99 100\n", 2, 4),
+        ('1 "2"#tag 99\n', 2, 3),
+        ('1 2\n# comment\n\n2 4 "extra field"\n', 5, 3),
+        ("1\n2 4\n", 2, 1),
+        ("1 2\n2 # missing age\n", 3, 1),
+    ],
+)
+def test_mcmctree_table_rejects_wrong_record_width(rows, line, width):
+    with pytest.raises(
+        ValueError,
+        match=rf"MCMCtree posterior table.*line {line}.*{width} field.*expected 2",
+    ):
+        read_mcmctree_table("Gen t_n3\n" + rows)
+
+
+@pytest.mark.parametrize(("burnin", "thin", "line"), [(1, 1, 2), (0, 2, 3)])
+def test_posterior_checks_discarded_rows_and_non_age_fields(
+    tmp_path, burnin, thin, line
+):
+    rows = ["Gen t_n3 lnL", "1 2 -4", "2 4 -3", "3 5 -2"]
+    rows[line - 1] = rows[line - 1].rsplit(" ", 1)[0]
+    path = tmp_path / "mcmc.txt"
+    path.write_text("\n".join(rows), encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"line {line}.*2 fields.*expected 3"):
+        read_mcmctree_posterior(path, Tree("(A,B);", parser=1), burnin, thin)
+
+
+def test_mcmctree_table_preserves_quoted_fields_and_numeric_parsing(tmp_path):
+    text = (
+        '\ufeff# posterior\r\n\r\n Gen\t"t_n3"   mu  lnL  "run label"\r\n'
+        '1  "0.1234567890123456789"  3e-4\t-2.7  "a\t# ""one""" # note\r\n'
+        '10\t2.4  5e-4 -3.1  ""\r\n'
+        '20 3.5 6e-4  -4.2 "two\r\nlines"\r\n'
+    )
+    path = tmp_path / "mcmc.txt.gz"
+    path.write_bytes(gzip.compress(text.encode("utf-8")))
+    expected = pd.read_csv(StringIO(text), sep=r"\s+", comment="#")
+    for source in (text, path):
+        pd.testing.assert_frame_equal(
+            read_mcmctree_table(source), expected, check_exact=True
+        )
+
+
+def test_mcmctree_cli_rejects_extra_stdin_fields_before_writing(
+    tmp_path, monkeypatch, capsys
+):
+    output = tmp_path / "dated.nwk"
+    output.write_bytes(b"(A:3,B:3);\n")
+    monkeypatch.setattr(sys, "stdin", StringIO("Gen t_n3\n1 2 99\n2 4 103\n"))
+    with pytest.raises(
+        ValueError, match="MCMCtree posterior table.*3 fields.*expected 2"
+    ):
+        main(["mcmctree-tree", "-i", "(A,B);", "--posterior", "-", "-o", str(output)])
+    assert capsys.readouterr().out == ""
+    assert output.read_bytes() == b"(A:3,B:3);\n"
 
 
 @pytest.mark.parametrize(

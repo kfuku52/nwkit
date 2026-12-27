@@ -3,6 +3,7 @@ from argparse import Namespace
 import pytest
 from ete4 import Tree
 
+from nwkit.cli import main
 from nwkit.mark import (
     annotate_tree_attr,
     get_insert_nodes,
@@ -28,6 +29,19 @@ def make_mark_args(**kwargs):
     }
     defaults.update(kwargs)
     return Namespace(**defaults)
+
+
+@pytest.mark.parametrize(
+    "pattern, expected",
+    [
+        ("cat", "(cat_tag:1,catfish:1,bobcat:1,dog:1);"),
+        (".*cat.*", "(cat_tag:1,catfish_tag:1,bobcat_tag:1,dog:1);"),
+    ],
+)
+def test_mark_matches_whole_leaf_labels(pattern, expected, capsys):
+    tree = "(cat:1,catfish:1,bobcat:1,dog:1);"
+    main(["mark", "-i", tree, "-p", pattern, "-t", "leaf", "--insert-text", "_tag"])
+    assert capsys.readouterr().out.strip() == expected
 
 
 class TestGetInsertNodes:

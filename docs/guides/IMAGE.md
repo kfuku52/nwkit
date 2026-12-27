@@ -1,8 +1,10 @@
 # Collect taxon images
 
 `nwkit image` reads a Newick or NHX tree and writes representative images,
-`manifest.tsv`, `unmatched.tsv`, and `ATTRIBUTION.md`. The manifest can be
-passed to `nwkit draw --tip-image-manifest`.
+`manifest.tsv`, `unmatched.tsv`, and `ATTRIBUTION.md`. All three text files
+use UTF-8 without a byte-order mark (BOM), regardless of the system locale.
+`nwkit draw --tip-image-manifest` accepts UTF-8 manifest files with or
+without a BOM.
 
 Install Pillow for raster validation, including unchanged photos, and for
 image processing. Unmodified SVG files can be collected without Pillow.
@@ -41,8 +43,13 @@ ranking.
 ## Verify and reuse individual images
 
 Pass `--verified-images-tsv verified.tsv` to pin one image to a specific
-leaf. This also works for a photo cropped from a paper or a cultivar that a
-provider cannot match reliably. For example:
+leaf. Omit the option when you have no overrides. It requires a nonempty
+file path so relative `local_path` entries can be resolved from the TSV
+directory. An empty value and `-` (stdin) are rejected. Use `./-` for a file
+named `-`.
+
+You can pin a photo cropped from a paper or an image of a cultivar that a
+provider cannot match reliably.
 
 ```tsv
 leaf_name	local_path	media_url	source_page_url	attribution	license_url	matched_name
@@ -50,7 +57,7 @@ Platanthera_zijinensis	photos/zijinensis.jpg		https://doi.org/10.1038/s41477-022
 ```
 
 Each row references an input leaf exactly once and specifies one local file
-(relative to the TSV) or an HTTPS media URL. `source_page_url` must identify
+or an HTTPS media URL. `source_page_url` must identify
 the original source. Supply `license_url`, `license_code`, or both. If the
 license has a specific version, include its URL. Supply `attribution` for
 any licensed image with an attribution requirement. The optional

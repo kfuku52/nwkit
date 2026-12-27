@@ -1,11 +1,74 @@
 import pytest
 
+from nwkit.cli import main
+from nwkit.rooting_state import get_rooting_info
 from nwkit.subtree import subtree_main
 from nwkit.util import read_tree
 from tests.helpers import make_args
 
 
 class TestSubtreeMain:
+    def test_cli_preserves_named_clade_and_stem(self, capsys):
+        source = (
+            "[&U](((a:0.12345678901234566,b:0.23456789012345678)'123':0.3456789012345679,"
+            "c:0.4567890123456789)Y:0.9876543210987654,d:5)R;"
+        )
+        main(["subtree", "-i", source, "--leaves", "a,c"])
+
+        tree = read_tree(capsys.readouterr().out, "1", True, quiet=True)
+        assert get_rooting_info(tree).rooted is False
+        assert tree.name == "Y"
+        assert tree.dist == 0.9876543210987654
+        ab = tree.common_ancestor(["a", "b"])
+        assert ab.name == "123"
+        assert ab.dist == 0.3456789012345679
+        assert {leaf.name: leaf.dist for leaf in tree.leaves()} == {
+            "a": 0.12345678901234566,
+            "b": 0.23456789012345678,
+            "c": 0.4567890123456789,
+        }
+
+    def test_cli_smallest_preserves_first_winner_lengths(self, tmp_nwk, tmp_outfile):
+        path = tmp_nwk(
+            "((a:1,c:2):3,b:4);\n"
+            "((a:1.2345678901234567,b:2.345678901234567)0.987654321:3.456789012345678,c:5);\n"
+            "((a:6,b:7)1:8,c:9);"
+        )
+        main(
+            [
+                "subtree",
+                "-i",
+                path,
+                "-f",
+                "0",
+                "--leaves",
+                "a,b",
+                "--smallest",
+                "yes",
+                "-o",
+                tmp_outfile,
+            ]
+        )
+
+        tree = read_tree(tmp_outfile, "0", True, quiet=True)
+        assert tree.support == 0.987654
+        assert tree.dist == 3.456789012345678
+        assert {leaf.name: leaf.dist for leaf in tree.leaves()} == {
+            "a": 1.2345678901234567,
+            "b": 2.345678901234567,
+        }
+
+    def test_cli_explicit_internal_lengths_only(self, capsys):
+        source = "((a:1,b:2)X:3.456789012345678,c:4)R;"
+        main(["subtree", "-i", source, "--leaves", "a,b", "-of", "6"])
+        tree = read_tree(capsys.readouterr().out, "6", True, quiet=True)
+        assert tree.dist == 3.456789012345678
+        assert tree.name is None
+        assert {leaf.name: leaf.dist for leaf in tree.leaves()} == {
+            "a": None,
+            "b": None,
+        }
+
     def test_extract_subtree_left_right_with_whitespace(self, tmp_nwk, tmp_outfile):
         path = tmp_nwk("(((a:1,b:1):1,c:1):1,((d:1,e:1),f:1):1):0;")
         args = make_args(
@@ -61,7 +124,46 @@ class TestSubtreeMain:
             leaves="z",
             orthogroup=False,
         )
-        with pytest.raises(Exception, match="Specified leaf not found"):
+        with pytest.raises(
+            ValueError, match="^Specified leaf not found in the tree: z$"
+        ):
+            subtree_main(args)
+
+    @pytest.mark.parametrize(
+        "candidate, detail",
+        [
+            ("(a:2,c:1)", "Specified leaf not found in the tree: b"),
+            ("(a:bad,b:1)", "Failed to parse the input tree."),
+            ("(a:2,a:1)", "Duplicated leaf labels"),
+            ("(a:2,'   ':1)", "Empty leaf labels"),
+        ],
+    )
+    def test_smallest_identifies_failed_candidate(self, tmp_path, candidate, detail):
+        output = tmp_path / "out.nwk"
+        output.write_text("previous")
+        args = make_args(
+            infile=f"(a:2,b:3);{candidate};(a,b);",
+            outfile=str(output),
+            smallest=True,
+            leaves="a,b",
+            orthogroup=False,
+        )
+        with pytest.raises(ValueError) as error:
+            subtree_main(args)
+        cause = error.value.__cause__
+        assert detail in str(cause)
+        assert str(error.value) == f"Candidate tree 2 of 3: {cause}"
+        assert output.read_text() == "previous"
+
+    def test_smallest_preserves_species_map_io_error(self, tmp_path):
+        args = make_args(
+            infile="(a,b);(b,a);",
+            smallest=True,
+            leaves="a,b",
+            orthogroup=True,
+            species_map_tsv=str(tmp_path / "missing.tsv"),
+        )
+        with pytest.raises(FileNotFoundError):
             subtree_main(args)
 
     def test_no_seed_leaves_specified_raises(self, tmp_nwk, tmp_outfile):

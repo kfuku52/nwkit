@@ -1,6 +1,7 @@
 import pandas as pd
 
 from nwkit.rooting_state import ROOTED_PROP, rooting_needs_serialization
+from nwkit.table_output import write_table_output
 from nwkit.util import (
     assign_branch_ids,
     compute_node_ages,
@@ -67,7 +68,4 @@ def nwk2table_main(args):
             )
         )
     table = pd.DataFrame(rows)
-    if args.outfile == "-":
-        print(table.to_csv(sep="\t", index=False), end="")
-    else:
-        table.to_csv(args.outfile, sep="\t", index=False)
+    write_table_output(table, args.outfile)

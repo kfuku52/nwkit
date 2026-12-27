@@ -6,6 +6,7 @@ from typing import Any
 
 import pandas as pd
 
+from nwkit.tree_outputs import rename_report_inputs, write_tree_with_tables
 from nwkit.util import (
     read_tip_table,
     read_tree,
@@ -445,17 +446,10 @@ def _select_tree_max_pd(tree, candidate_order, n):
 def _build_output_table(selected_rows, candidate_df):
     selected_df = pd.DataFrame(selected_rows)
     selected_df.insert(0, "sample_order", range(1, len(selected_df.index) + 1))
-    metadata_columns = [
-        column for column in candidate_df.columns if column != "leaf_name"
-    ]
-    if metadata_columns:
-        selected_df = selected_df.merge(
-            candidate_df[["leaf_name", *metadata_columns]],
-            on="leaf_name",
-            how="left",
-            sort=False,
-        )
-    return selected_df
+    if len(candidate_df.columns) == 1:  # Only the leaf_name key.
+        return selected_df
+    metadata = rename_report_inputs(candidate_df, selected_df.columns.drop("leaf_name"))
+    return selected_df.merge(metadata, on="leaf_name", how="left", sort=False)
 
 
 def sample_main(args):
@@ -511,11 +505,12 @@ def sample_main(args):
         "".join("Selected leaf: {}\n".format(name) for name in selected_names)
     )
 
-    tree.prune(selected_names, preserve_branch_length=True)
+    # A unique leaf name can also label an internal node.
+    leaf_by_name = {leaf.name: leaf for leaf in tree.leaves()}
+    selected_leaves = [leaf_by_name[name] for name in selected_names]
+    tree.prune(selected_leaves, preserve_branch_length=True)
     _validate_pd_tree(tree)
     tree = remove_singleton(tree, verbose=False, preserve_branch_length=True)
-
-    from nwkit.tree_outputs import write_tree_with_tables
 
     tables = (
         []

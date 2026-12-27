@@ -13,6 +13,7 @@ from nwkit.root import (
     reconciliation_rooting,
     transfer_root,
 )
+from nwkit.tree_features import patristic_distances
 from nwkit.util import is_rooted
 from tests.helpers import make_deep_ladder_tree, safe_get_distance
 from tests.root_test_support import (
@@ -999,6 +1000,36 @@ class TestTransferRoot:
         result = transfer_root(tree_to, tree_from)
         assert is_rooted(result)
         assert set(result.leaf_names()) == {"A", "B", "C", "D"}
+
+    @pytest.mark.parametrize("label", ["A", "F"], ids=["outgroup", "first-ingroup"])
+    def test_exact_transfer_with_internal_label_matching_tip(self, label):
+        # F is the first ingroup tip in traversal order. The AB node is inside
+        # the outgroup, so rooting there would hide the valid ABC | DEF split.
+        target = Tree(
+            f"((A:2,B:3){label}:4,C:6,(F:5,(D:7,E:11)Y:13)Z:8[&&NHX:edge_tag=def])"
+            "R:17[&&NHX:root_tag=keep];",
+            parser=1,
+        )
+        source = Tree("(((A:1,B:1):1,C:1):1,(F:1,(D:1,E:1):1):3);", parser=1)
+        distances = patristic_distances(target)
+        before = [
+            tree.write(parser=1, props=None, format_root_node=True)
+            for tree in (target, source)
+        ]
+
+        rooted = transfer_root(target, source)
+
+        assert {frozenset(c.leaf_names()): c.dist for c in rooted.children} == {
+            frozenset({"A", "B", "C"}): 2.0,
+            frozenset({"D", "E", "F"}): 6.0,
+        }
+        assert patristic_distances(rooted) == distances
+        assert (rooted.name, rooted.dist, rooted.props["root_tag"]) == ("R", 17, "keep")
+        assert all(c.props["edge_tag"] == "def" for c in rooted.children)
+        assert [
+            tree.write(parser=1, props=None, format_root_node=True)
+            for tree in (target, source)
+        ] == before
 
     def test_pairwise_distance_preservation(self):
         """Transfer root must preserve pairwise distances from tree_to."""

@@ -4,9 +4,171 @@ import pandas as pd
 import pytest
 
 from nwkit.cli import main
+from nwkit.rooting_state import get_rooting_info
 from nwkit.tree_outputs import write_tree_with_tables
 from nwkit.util import read_tree
 from tests.helpers import make_args
+
+
+@pytest.mark.parametrize(
+    "argv, tip, root_support",
+    [
+        (["drop", "--target", "root", "--support", "yes"], "'A,1'", None),
+        (["sanitize", "--name-quote", "double"], '"A,1"', 98),
+    ],
+)
+def test_metadata_edits_round_trip_lengths(argv, tip, root_support, tmp_nwk, capsys):
+    source = tmp_nwk(
+        "[&U](('A,1':0.12345678901234566[&&NHX:S=tip],B)0.987654321:1.2345678901234567,"
+        "C:2.345678901234568e-08)98:3.456789012345678[&&NHX:S=base];"
+    )
+    original = read_tree(source, "0", True, quiet=True)
+    options = ["--preserve-properties", "yes", "--rooting-token", "yes"]
+    main([*argv, "-i", source, "-f", "0", *options])
+
+    output = capsys.readouterr().out
+    assert output.startswith(f"[&U](({tip}:")
+    tree = read_tree(output, "0", True, quiet=True)
+    assert tree.support == root_support
+    assert tree["A,1"].up.support == 0.987654
+    assert tree["A,1"].props["S"] == "tip"
+    assert tree.props["S"] == "base"
+    assert [node.dist for node in tree.traverse()] == [
+        node.dist for node in original.traverse()
+    ]
+
+
+@pytest.mark.parametrize(
+    "options, parser, root_label, inner_label",
+    [
+        ([], "0", 98, 91),
+        (["--node-label", "S"], "1", "base", "inner"),
+        (["--node-label", "S", "--outformat", "0"], "0", 98, 91),
+    ],
+)
+def test_nhx2nwk_round_trips_lengths(
+    options, parser, root_label, inner_label, tmp_nwk, tmp_outfile
+):
+    source = tmp_nwk(
+        "((A:1.0000000000000002,B)91:2.8765432109876543[&&NHX:S=inner],"
+        "C:0)98:0.9876543210987654[&&NHX:S=base];"
+    )
+    main(["nhx2nwk", "-i", source, "-f", "0", "-o", tmp_outfile, *options])
+
+    tree = read_tree(tmp_outfile, parser, True, quiet=True)
+    field = "name" if parser == "1" else "support"
+    assert tree.props[field] == root_label
+    assert tree["A"].up.props[field] == inner_label
+    assert all("S" not in node.props for node in tree.traverse())
+    assert [node.dist for node in tree.traverse("preorder")] == [
+        0.9876543210987654,
+        2.8765432109876543,
+        1.0000000000000002,
+        None,
+        0,
+    ]
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        (["drop", "-of", "4"], "((A:0.123456789,B:1),C:3);"),
+        (["sanitize", "-of", "6"], "((A,B):2.87654321,C):4.123456789;"),
+        (["nhx2nwk", "--node-label", "S", "-of", "9"], "((A,B),C);"),
+    ],
+)
+def test_metadata_writers_respect_explicit_distance_fields(argv, expected, capsys):
+    source = "((A:0.123456789,B:1):2.87654321[&&NHX:S=inner],C:3):4.123456789;"
+    main([*argv, "-i", source])
+    assert capsys.readouterr().out.strip() == expected
+
+
+@pytest.mark.parametrize("command", [["mark", "--insert-text", "_tag"], ["drop"]])
+@pytest.mark.parametrize("value", ["99", "auto-strict", "names"])
+def test_unsupported_output_format_preserves_file(command, value, tmp_path, capsys):
+    output = tmp_path / "tree.nwk"
+    output.write_bytes(b"previous\n")
+    with pytest.raises(ValueError) as error:
+        main([*command, "-i", "(A:1,B:2);", "-of", value, "-o", str(output)])
+    message = str(error.value)
+    assert "--outformat" in message and repr(value) in message
+    choices = message.split(repr(value))[-1]
+    assert "auto" in choices and "auto-strict" not in choices
+    assert "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 100" in choices
+    assert capsys.readouterr().out == ""
+    assert output.read_bytes() == b"previous\n"
+
+
+def test_drop_validates_lengths_before_reporting_unsupported_format(tmp_path):
+    output = tmp_path / "tree.nwk"
+    output.write_text("previous output")
+    args = ["drop", "-i", "(A:1,B:2);", "-o", str(output), "-of", "99"]
+    with pytest.raises(ValueError, match="branch lengths must be finite"):
+        main([*args, "--length", "yes", "--fill", "nan"])
+    assert output.read_text() == "previous output"
+
+
+@pytest.mark.parametrize(
+    "argv, name",
+    [
+        (
+            ["rename", "-i", "A:1;", "--pattern", "^A$", "--replacement", "#NEXUS"],
+            "#NEXUS",
+        ),
+        (
+            ["subtree", "-i", "('#nexus.cz':1,B:2);", "--leaves", "#nexus.cz"],
+            "#nexus.cz",
+        ),
+    ],
+)
+def test_single_tip_output_is_readable_as_newick(argv, name, capsys):
+    main(argv)
+    output = capsys.readouterr().out
+    assert output == f"'{name}':1;\n"
+    tree = read_tree(output, "auto-strict", True, quiet=True)
+    assert tree.is_leaf and tree.name == name and tree.dist == 1
+
+
+@pytest.mark.parametrize(
+    "source, name, expected, rooted",
+    [
+        ("[&U]Old:1;", "A", "[&U]A:1;", False),
+        ("[&R]Old:1;", "#NEXUS", "[&R]#NEXUS:1;", True),
+        (
+            "[&U]Old:2[&&NHX:tag=kept];",
+            "#NeXuS",
+            "[&U]#NeXuS:2[&&NHX:tag=kept];",
+            False,
+        ),
+    ],
+)
+def test_rename_single_tip_with_rooting_declaration(
+    source, name, expected, rooted, capsys
+):
+    main(
+        [
+            "rename",
+            "-i",
+            source,
+            "--pattern",
+            "^Old$",
+            "--replacement",
+            name,
+            "--preserve-properties",
+            "yes",
+            "--rooting-token",
+            "yes",
+        ]
+    )
+    output = capsys.readouterr().out
+    assert output == expected + "\n"
+    original = read_tree(source, "1", True, quiet=True)
+    tree = read_tree(output, "auto-strict", True, quiet=True)
+    assert tree.is_leaf and tree.name == name
+    assert tree.dist == original.dist
+    assert tree.props.get("tag") == original.props.get("tag")
+    info = get_rooting_info(tree)
+    assert info.source == "marker" and info.rooted is rooted
 
 
 @pytest.mark.parametrize(

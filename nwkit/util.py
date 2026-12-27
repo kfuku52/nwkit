@@ -1,5 +1,4 @@
 import copy
-import csv
 import errno
 import hashlib
 import math
@@ -17,14 +16,14 @@ import tempfile
 import time
 from collections import Counter, defaultdict
 from collections.abc import Set
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from io import StringIO
-from itertools import dropwhile
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
 import ete4
 from ete4 import Tree
+from ete4.parser.newick import PARSERS
 
 from nwkit import __version__
 from nwkit.conventions import DEFAULT_TABLE_MISSING_VALUES
@@ -124,9 +123,9 @@ def copy_tree_iteratively(tree, *, inherit_rooting=True):
 
 
 def read_input_text(infile):
-    """Read UTF-8 files (with an optional BOM), or already-decoded stdin/text."""
+    """Skip one initial BOM on UTF-8 files and decoded stdin. Keep inline text literal."""
     if infile == "-":
-        return sys.stdin.read()
+        return sys.stdin.read().removeprefix("\ufeff")
     if os.path.isfile(infile):
         with open(infile, encoding="utf-8-sig") as handle:
             return handle.read()
@@ -140,15 +139,6 @@ def _convert_paml_figtree_intervals(text):
     return transform_annotations(str(text), parser=True)
 
 
-def _extract_paml_main_output_tree(text):
-    from nwkit.tree_formats import MCMCTREE_MARKER, read_container, select_mcmctree_tree
-
-    if MCMCTREE_MARKER.search(text) is None:
-        return None
-    _, statements = read_container(text, "mcmctree-output")
-    return select_mcmctree_tree(statements)
-
-
 def normalize_phylogenetic_tree_text(tree_text, collection=False):
     """Normalize PAML tree containers while leaving ordinary Newick unchanged.
 
@@ -158,17 +148,22 @@ def normalize_phylogenetic_tree_text(tree_text, collection=False):
     properties, so downstream NWKIT commands do not need PAML-specific parsers.
     """
 
+    from nwkit.tree_formats import (
+        detect_container,
+        read_container,
+        select_mcmctree_tree,
+    )
+
     text = str(tree_text).strip()
     if text == "":
         return text
-    main_output_tree = _extract_paml_main_output_tree(text)
-    if main_output_tree is not None:
-        text = main_output_tree
-    elif re.search(r"(?im)^\s*(?:#NEXUS\b|(?:u?tree)\s+[^=]+?=)", text):
-        from nwkit.tree_formats import read_container
-
-        _, nexus_trees = read_container(text, "figtree")
-        text = "\n".join(nexus_trees if collection else nexus_trees[:1])
+    source = detect_container(text)
+    if source == "mcmctree-output":
+        _, statements = read_container(text, source)
+        text = select_mcmctree_tree(statements)
+    elif source == "figtree":
+        _, statements = read_container(text, source)
+        text = "\n".join(statements if collection else statements[:1])
     else:
         lines = text.splitlines()
         first_content_index = next(
@@ -199,14 +194,35 @@ def normalize_phylogenetic_tree_text(tree_text, collection=False):
 
 
 def read_tsv_frame(text, *, dtype, option_name, allow_unnamed_duplicates=False):
-    """Validate literal header names before pandas disambiguates duplicates."""
+    """Validate literal headers and row widths before accepting a TSV table."""
     import pandas as pd
 
+    # Older pandas C parsers silently truncate a label at a NUL byte.
+    engine = "python" if "\0" in text else "c"
+
+    def read(source, **kwargs):
+        try:
+            return pd.read_csv(
+                source,
+                sep="\t",
+                keep_default_na=False,
+                # With False, pandas 2's Python engine drops excess fields.
+                index_col=None if engine == "python" else False,
+                engine=engine,
+                **kwargs,
+            )
+        except pd.errors.ParserError as exc:
+            if "fields in line" in str(exc):
+                raise ValueError(
+                    f"{option_name} contains more fields than column headers. {exc}"
+                ) from exc
+            raise ValueError(f"{option_name} is not a valid TSV table.") from exc
+
     with StringIO(text.removeprefix("\ufeff")) as source:
-        # Blank lines are skipped by read_csv. A tab still denotes a field
-        # separator, and a quoted space is a literal header.
-        lines = dropwhile(lambda line: not line.strip(" \r\n"), source)
-        header = next(csv.reader(lines, delimiter="\t"), [])
+        # Reading the header as data preserves duplicates and fixes the width
+        # before pandas can interpret a wider first record as an implicit index
+        # or drop its last field. The full read checks subsequent records.
+        header = read(source, header=None, nrows=2, dtype=str).iloc[0]
         duplicates = sorted(
             name
             for name, count in Counter(header).items()
@@ -217,20 +233,12 @@ def read_tsv_frame(text, *, dtype, option_name, allow_unnamed_duplicates=False):
                 f"{option_name} contains duplicated column header(s): {', '.join(duplicates)}."
             )
         source.seek(0)
-        try:
-            # Older pandas C parsers silently truncate a label at a NUL byte.
-            frame = pd.read_csv(
-                source,
-                sep="\t",
-                dtype=dtype,
-                keep_default_na=False,
-                engine="python" if "\0" in text else "c",
-            )
-        except pd.errors.ParserError as exc:
-            raise ValueError(f"{option_name} is not a valid TSV table.") from exc
-    if not isinstance(frame.index, pd.RangeIndex):
-        raise ValueError(f"{option_name} contains more fields than column headers.")
-    return frame
+        frame = read(source, dtype=dtype)
+        # The Python engine can use a short first row as index names for
+        # a wider second row, even when the index values are 0, 1, ...
+        if engine == "python" and frame.index.names != [None]:
+            raise ValueError(f"{option_name} contains more fields than column headers.")
+        return frame
 
 
 def read_tsv_preserving_leaf_name(path, *, preserve_columns=()):
@@ -625,7 +633,7 @@ def _should_quote_node_name(name, is_internal=False):
 
 def _serialize_newick_node_name(name, is_internal=False, quote_style="auto"):
     name_text = str(name)
-    if quote_style == "single":
+    if quote_style == "single" or (quote_style == "none" and name_text == ""):
         return "'{}'".format(name_text.replace("'", "''"))
     if quote_style == "double":
         return '"{}"'.format(name_text.replace('"', '""'))
@@ -655,6 +663,30 @@ def _auto_format_ambiguity_message():
         "support values (format 0) or internal node names (format 1). "
         "Use --format 0, --format 1, or quote internal node names to disambiguate."
     )
+
+
+def _unsupported_tree_format(value, option):
+    modes = "auto, auto-strict," if option == "--format" else "auto"
+    numbers = sorted(key for key in PARSERS if isinstance(key, int))
+    choices = ", ".join(map(str, numbers))
+    return ValueError(
+        f"Unsupported {option} value {value!r}. "
+        f"Use {modes} or an ETE parser number ({choices})."
+    )
+
+
+def _tree_format_number(value, option):
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise _unsupported_tree_format(value, option) from exc
+
+
+def _explicit_tree_format(value, option):
+    number = _tree_format_number(value, option)
+    if number not in PARSERS:
+        raise _unsupported_tree_format(value, option)
+    return number
 
 
 def _read_tree_auto(infile):
@@ -694,23 +726,86 @@ def _assert_lock_path_is_regular_file(lock_path, lock_label="Lock"):
         )
 
 
+def _lock_record_matches(lock_path, created, expected):
+    try:
+        current = os.lstat(lock_path)
+        if not stat.S_ISREG(current.st_mode) or not os.path.samestat(current, created):
+            return False
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(lock_path, flags)
+        try:
+            if not os.path.samestat(os.fstat(fd), created):
+                return False
+            if os.read(fd, len(expected) + 1) != expected:
+                return False
+        finally:
+            os.close(fd)
+        after = os.lstat(lock_path)
+        return (
+            os.path.samestat(after, created)
+            and after.st_size == len(expected)
+            and after.st_mtime_ns == current.st_mtime_ns
+        )
+    except FileNotFoundError:
+        return False
+
+
+def _remove_failed_lock(lock_path, created, expected):
+    def unlink_if_unchanged():
+        if _lock_record_matches(lock_path, created, expected):
+            os.remove(lock_path)
+
+    try:
+        _retry_lock_removal(unlink_if_unchanged)
+    except OSError as exc:
+        # Keep the original initialization error visible to the caller.
+        sys.stderr.write(f"Warning: failed to clean up lock {lock_path}: {exc}\n")
+
+
 def _try_create_lock_file(lock_path):
     _assert_lock_path_is_regular_file(lock_path)
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     try:
         fd = os.open(lock_path, flags, 0o600)
     except FileExistsError:
         return None
-    token = secrets.token_hex(16)
+    created = None
+    record = b""
+    written = 0
     try:
-        os.write(fd, "{} {}\n".format(os.getpid(), token).encode("ascii"))
-        os.fsync(fd)
-        stat_result = os.fstat(fd)
-    finally:
+        try:
+            created = os.fstat(fd)
+            token = secrets.token_hex(16)
+            record = "{} {}\n".format(os.getpid(), token).encode("ascii")
+            while written < len(record):
+                count = os.write(fd, record[written:])
+                if count <= 0:
+                    raise OSError(errno.EIO, "Lock write made no progress", lock_path)
+                written += count
+            os.fsync(fd)
+        except BaseException:
+            # An interruption can precede assignment of the identity or write
+            # count. Only this descriptor's offset can confirm extra progress.
+            with suppress(OSError):
+                if created is None:
+                    created = os.fstat(fd)
+                written = max(written, os.lseek(fd, 0, os.SEEK_CUR))
+            # A secondary close failure must not replace the write/sync error.
+            with suppress(OSError):
+                os.close(fd)
+            raise
         os.close(fd)
-    return token, stat_result.st_dev, stat_result.st_ino
+        if not _lock_record_matches(lock_path, created, record):
+            raise OSError(errno.EIO, "Lock changed during initialization", lock_path)
+    except BaseException:
+        # Close before unlinking on Windows. A short write may leave only a PID.
+        if created is not None:
+            _remove_failed_lock(lock_path, created, record[:written])
+        raise
+    return token, created.st_dev, created.st_ino
 
 
 def _read_lock_owner_pid(lock_path):
@@ -834,11 +929,15 @@ def _break_stale_lock_if_needed(lock_path, lock_label="Lock"):
 
 
 def _remove_owned_lock(lock_path, owner_record, lock_label="Lock"):
+    _retry_lock_removal(lambda: _unlink_owned_lock(lock_path, owner_record, lock_label))
+
+
+def _retry_lock_removal(unlink):
     # Windows readers briefly deny deletion while checking the owner's PID.
     # Recheck ownership after each conflict so a replacement is preserved.
     for attempt in range(21):
         try:
-            return _unlink_owned_lock(lock_path, owner_record, lock_label)
+            return unlink()
         except PermissionError as exc:
             if getattr(exc, "winerror", None) not in (32, 33) or attempt == 20:
                 raise
@@ -1354,14 +1453,12 @@ def read_tree(
             if not quiet:
                 sys.stderr.write("Warning: {}\n".format(ambiguity_message))
     else:
-        format_original = format
-        format = int(format)
+        format = _explicit_tree_format(format, "--format")
         tree = Tree(infile, parser=format)
-    parser_format = int(format)
     apply_input_rooting(tree, rooted, rooting_declaration, warn=warn_rooting)
     # Keep per-node format metadata so writing a subtree keeps the original parser.
     for node in tree.traverse():
-        node.props[TREE_FORMAT_PROP] = parser_format
+        node.props[TREE_FORMAT_PROP] = format
     if format == 0:  # flexible with support values
         # ETE4 represents an omitted internal support as None.  Never infer
         # missingness from the numeric value: both 1% and a 1.0 proportion are
@@ -1420,31 +1517,77 @@ def _tree_output_properties(tree, args, props):
     return sorted(properties)
 
 
+def write_tree_with_roundtrip_lengths(tree, args, *, format=None, props=None):
+    """Write distances without ETE's six-digit rounding, which can break ultrametricity."""
+    if format is None:
+        format = args.outformat
+    tree, prefix, fmt, option = _prepare_tree_output(tree, args, format)
+    parser = {
+        key: [dict(item) for item in fields] for key, fields in PARSERS[fmt].items()
+    }
+    for fields in parser.values():
+        if fields[1]["pname"] == "dist":
+            fields[1]["write"] = lambda x: repr(float(x)).removesuffix(".0")
+    _write_tree(tree, args, fmt, prefix, option, props=props, parser=parser)
+
+
 def write_tree(
     tree, args, format, quiet=False, props=None, name_quote=None, parser=None
 ):
+    tree, prefix, fmt, option = _prepare_tree_output(tree, args, format)
+    _write_tree(tree, args, fmt, prefix, option, quiet, props, name_quote, parser)
+
+
+def _prepare_tree_output(tree, args, format):
     # Writing a descendant subtree must retain the input tree's interpretation.
     if ROOTED_PROP not in tree.props and tree.up is not None:
         tree = copy_tree_iteratively(tree)
+    option = "--outformat"
+    if hasattr(args, "tree_outformat") and format == args.tree_outformat:
+        option = "--tree-outformat"
     if format == "auto":
         format = tree.props.get(TREE_FORMAT_PROP, 0)
-        format = int(format)
-    else:
-        format = int(format)
+    number = _tree_format_number(format, option)
     prefix, nhx = rooting_output_policy(tree, **rooting_output_options(args))
     if nhx and ROOTED_PROP not in tree.props:
         info = get_rooting_info(tree)
         tree = copy_tree_iteratively(tree)
         set_rooting_info(tree, info.rooted, info.source, info.declared)
     _validate_finite_tree_values(tree)
+    # Preserve tree validation precedence even when the parser number is unknown.
+    if number not in PARSERS:
+        raise _unsupported_tree_format(format, option)
+    return tree, prefix, number, option
+
+
+def _write_tree(
+    tree,
+    args,
+    format,
+    prefix,
+    option,
+    quiet=False,
+    props=None,
+    name_quote=None,
+    parser=None,
+):
     if not quiet:
         num_leaves = len(list(tree.leaves()))
         txt = "Number of leaves in output tree = {:,}, Output tree format = {}\n"
         sys.stderr.write(txt.format(num_leaves, format))
     if name_quote is None:
         name_quote = getattr(args, "name_quote", "auto")
-    if name_quote == "none":
-        name_quote = "auto"
+    # Preserve explicit empty labels for sanitize. Other commands use "" to
+    # clear labels, and strict formats must let ETE reject missing names.
+    quote_empty = format in (0, 1) and name_quote in ("none", "single", "double")
+    # A leading one-tip name can be mistaken for a NEXUS header. A rooting
+    # token already protects automatic output. Keep sanitize's quoting policy.
+    if (
+        tree.is_leaf
+        and (name_quote == "none" or (not prefix and name_quote in ("auto", None)))
+        and re.match(r"(?i)#NEXUS\b", tree.name or "")
+    ):
+        name_quote = "single"
     node_name_dict = dict()
     original_node_names = list()
     original_support_values = list()
@@ -1462,7 +1605,7 @@ def write_tree(
     try:
         for node in tree.traverse():
             original_node_names.append((node, node.name))
-            if (node.name is not None) and (str(node.name) != ""):
+            if node.name is not None and (str(node.name) != "" or quote_empty):
                 placeholder_name = "{}{}".format(
                     placeholder_prefix,
                     str(i).zfill(10),
@@ -1484,7 +1627,20 @@ def write_tree(
         }
         if props:
             write_kwargs["props"] = props
-        tree_str = tree.write(**write_kwargs)
+        try:
+            tree_str = tree.write(**write_kwargs)
+        except AssertionError as exc:
+            # ETE includes all node properties, including temporary names and NHX
+            # values, in its required-field assertions. Leave other errors intact.
+            missing = re.fullmatch(
+                r"missing (name|support|dist) in node with: \{.*\}", str(exc), re.DOTALL
+            )
+            if not missing:
+                raise
+            field = "distance" if missing[1] == "dist" else missing[1]
+            raise AssertionError(
+                f"Cannot write Newick with {option} {format}. A node is missing {field}."
+            ) from None
     finally:
         for node, node_name in original_node_names:
             node.name = node_name
@@ -1612,14 +1768,18 @@ class _PrefixedTreeReader:
         return value
 
 
-def _iter_tree_handle(handle):
+def _iter_tree_handle(handle, *, strip_bom=False):
+    from nwkit.tree_formats import detect_container
+
     prefix = handle.read(4096)
+    if strip_bom and prefix.startswith("\ufeff"):
+        # Match the container detection window of a UTF-8-sig file.
+        prefix = prefix[1:] + handle.read(1)
     first_content_line = next(
         (line.strip() for line in prefix.splitlines() if line.strip()), ""
     )
-    if first_content_line.upper().startswith(
-        "#NEXUS"
-    ) or _PAML_TREEFILE_HEADER_PATTERN.fullmatch(first_content_line):
+    wrapped = detect_container(prefix, partial=True) in {"figtree", "mcmctree-output"}
+    if wrapped or _PAML_TREEFILE_HEADER_PATTERN.fullmatch(first_content_line):
         normalized = normalize_phylogenetic_tree_text(
             prefix + handle.read(), collection=True
         )
@@ -1630,7 +1790,7 @@ def _iter_tree_handle(handle):
 
 def iter_tree_strings(infile):
     if infile == "-":
-        yield from _iter_tree_handle(sys.stdin)
+        yield from _iter_tree_handle(sys.stdin, strip_bom=True)
     elif os.path.isfile(infile):
         with open(infile, encoding="utf-8-sig") as handle:
             yield from _iter_tree_handle(handle)
@@ -1712,8 +1872,8 @@ def inspect_tree_text(newick_text, format="auto", quoted_node_names=True):
                     "has_quoted_internal_node_names": has_quoted_internal_node_names,
                 }
         else:
-            parsed_tree = Tree(text, parser=int(format))
-            input_format = int(format)
+            input_format = _explicit_tree_format(format, "--format")
+            parsed_tree = Tree(text, parser=input_format)
             format_ambiguous = False
         apply_input_rooting(parsed_tree, declared=rooting_declaration, warn=False)
     except Exception as exc:
@@ -2102,6 +2262,7 @@ def get_species_group_records(
 ):
     leaf_name_to_species_label: dict[Any, str] = {}
     species_label_to_leaf_names: defaultdict[str, list[Any]] = defaultdict(list)
+    species_label_to_leaves: defaultdict[str, list[Tree]] = defaultdict(list)
     species_label_to_taxonomy_query: dict[str, str | None] = {}
     unresolved_leaf_names: list[str] = []
     parser = get_species_parser(
@@ -2118,6 +2279,9 @@ def get_species_group_records(
             continue
         leaf_name_to_species_label[leaf.name] = species_label
         species_label_to_leaf_names[species_label].append(leaf.name)
+        if require_monophyly:
+            # A tip name can also belong to another tip or an internal node.
+            species_label_to_leaves[species_label].append(leaf)
         taxonomy_query = parsed_species.taxonomy_query
         previous_query = species_label_to_taxonomy_query.get(species_label)
         if previous_query is None:
@@ -2138,19 +2302,18 @@ def get_species_group_records(
                 ", ".join(sorted(unresolved_leaf_names)),
             )
         )
-    if require_monophyly:
-        for species_label, leaf_names in species_label_to_leaf_names.items():
-            if len(leaf_names) <= 1:
-                continue
-            mrca = tree.common_ancestor(leaf_names)
-            if set(mrca.leaf_names()) != set(leaf_names):
-                raise ValueError(
-                    "Leaf labels for the same species are not monophyletic in '{}'{}: {}".format(
-                        option_name,
-                        context,
-                        species_label,
-                    )
+    for species_label, leaves in species_label_to_leaves.items():
+        if len(leaves) <= 1:
+            continue
+        mrca = tree.common_ancestor(leaves)
+        if set(mrca.leaves()) != set(leaves):
+            raise ValueError(
+                "Leaf labels for the same species are not monophyletic in '{}'{}: {}".format(
+                    option_name,
+                    context,
+                    species_label,
                 )
+            )
     for species_label in species_label_to_leaf_names.keys():
         if species_label_to_taxonomy_query.get(species_label) is None:
             species_label_to_taxonomy_query[species_label] = species_label.replace(
@@ -2416,6 +2579,15 @@ def is_all_leaf_names_identical(tree1, tree2, verbose=False):
                 "Unmatched leaf labels: {}\n".format(" ".join(unmatched_names))
             )
     return is_all_leaf_names_identical
+
+
+def compile_label_pattern(
+    pattern: str, *, option_name: str = "--pattern (-p)"
+) -> re.Pattern[str]:
+    try:
+        return re.compile(pattern)
+    except (re.error, OverflowError, RecursionError, ValueError) as exc:
+        raise ValueError(f"Invalid {option_name}: {exc}") from exc
 
 
 def get_target_nodes(tree, target):

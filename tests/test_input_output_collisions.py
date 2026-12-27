@@ -84,6 +84,37 @@ def test_cross_format_output_cannot_replace_primary_input(tmp_path, command):
     assert source.read_text() == "original input\n"
 
 
+_TREE = "((A:1,B:1):1,C:1);"
+
+
+@pytest.mark.parametrize(
+    ("options", "original"),
+    [
+        (["nwk2table", "-o", "~/data", "-i"], _TREE),
+        (["validate", "-o", "~/data", "-i"], _TREE),
+        (["cladefreq", "-i", _TREE, "-o", "~/data", "--reference"], _TREE),
+        (["diff", "-i", _TREE, "-o", "~/data", "--infile2"], _TREE),
+        (
+            ["monophyly", "-i", _TREE, "--group-by=g", "-o", "~/data", "--trait"],
+            "leaf_name\tg\nA\tx\nB\tx\nC\ty\n",
+        ),
+        (
+            ["table2nwk", "-i", "~/data", "-o"],
+            "branch_id\tparent\tname\n0\t-1\tR\n1\t0\tA\n2\t0\tB\n",
+        ),
+    ],
+)
+def test_table_home_path_cannot_replace_input(tmp_path, monkeypatch, options, original):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    data = tmp_path / "data"
+    data.write_bytes(original.encode())
+    with pytest.raises(ValueError, match="must not overwrite input"):
+        main([*options, str(data)])
+    assert data.read_bytes() == original.encode()
+
+
 def test_tree_editor_can_update_its_primary_tree(tmp_path):
     tree = tmp_path / "tree.nwk"
     tree.write_text("(A:1,B:1);")

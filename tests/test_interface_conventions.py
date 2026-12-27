@@ -148,7 +148,7 @@ def test_non_newick_outputs_do_not_expose_outformat():
 
 def test_preserve_properties_is_only_exposed_by_commands_that_implement_it():
     commands = _command_parsers()
-    supported = {"drop", "prune", "sanitize"}
+    supported = {"drop", "label", "prune", "rename", "sanitize"}
     for command, command_parser in commands.items():
         has_option = "--preserve-properties" in command_parser._option_string_actions
         assert has_option == (command in supported), command
@@ -416,6 +416,35 @@ def test_sample_uses_shared_report_option(tmp_path):
         "sample_order",
         "leaf_name",
     ]
+
+
+def test_sample_rejects_shifted_trait_labels_before_replacing_outputs(tmp_path):
+    trait = tmp_path / "traits.tsv"
+    trait.write_text("leaf_name\tscore\n0\tA\t3\n1\tB\t2\n")
+    tree = tmp_path / "sampled.nwk"
+    report = tmp_path / "sampled.tsv"
+    tree.write_bytes(b"old tree")
+    report.write_bytes(b"old report")
+
+    with pytest.raises(ValueError, match="more fields"):
+        main(
+            [
+                "sample",
+                "-i",
+                "(A:1,B:1);",
+                "-n",
+                "1",
+                "--trait",
+                str(trait),
+                "-o",
+                str(tree),
+                "--report",
+                str(report),
+            ]
+        )
+
+    assert tree.read_bytes() == b"old tree"
+    assert report.read_bytes() == b"old report"
 
 
 def test_skim_uses_explicit_group_table_prefix(tmp_path):
@@ -735,9 +764,58 @@ def test_tip_table_preserves_numeric_names_after_blank_lines(tmp_path):
     assert table["x"].tolist() == [1.5, 2.5]
 
 
-def test_tip_table_rejects_extra_fields_that_would_shift_the_leaf_name():
-    with pytest.raises(ValueError, match="more fields"):
-        read_tip_table("leaf_name\tx\n001\t2\t3\n")
+@pytest.mark.parametrize(
+    "rows",
+    [
+        "001\t2\t3\n",
+        "0\tA\t3\n1\tB\t2\n",
+        "001\tA\t3\n002\tB\t2\n",
+        "A\t3\t\nB\t2\t\n",
+        'A\t"two\nlines"\nB\t2\nC\t1\textra\n',
+        "0\tA\x00\t3\n1\tB\t2\n",
+        "0\tA\x00\t\n1\tB\t\n",
+        "0\tA\x00\n1\tB\n2\tD\tx\n",
+        "A\x00\n0\tB\t3\n1\tC\t4\n",
+    ],
+)
+def test_tip_table_rejects_extra_fields_that_would_shift_the_leaf_name(rows):
+    match = "more fields"
+    if "\x00" in rows and sys.version_info < (3, 11):
+        match = "valid TSV"
+    with pytest.raises(ValueError, match=match):
+        read_tip_table("leaf_name\tscore\n" + rows)
+
+
+def test_tip_table_preserves_quoted_fields_and_short_rows():
+    note = "x" * 150_000
+    text = (
+        '\ufeff \r\n"leaf_name"\tscore\tnote\r\n\r\n'
+        f'001\t0.10000000000000004\t"{note}\t""quoted""\n\nend"\r\n'
+        "002\t3e-2\r\n"
+    )
+    table, _, _ = read_tip_table(text)
+    assert table["leaf_name"].tolist() == ["001", "002"]
+    expected = pd.read_csv(io.StringIO(text), sep="\t", keep_default_na=False)
+    pd.testing.assert_series_equal(table["score"], expected["score"], check_exact=True)
+    assert table.at[0, "note"] == note + '\t"quoted"\n\nend'
+    assert pd.isna(table.at[1, "note"])
+
+
+def test_contrast_table_rejects_extra_fields_after_a_short_row():
+    from nwkit.regress import _read_tsv
+
+    with pytest.raises(ValueError, match="--response-contrasts.*more fields"):
+        _read_tsv("id\ttrait\n001\n002\tx\ty\n", "--response-contrasts")
+
+
+def test_unnamed_duplicates_are_allowed_only_for_tip_tables():
+    from nwkit.regress import _read_tsv
+
+    text = 'leaf_name\t""\t\n001\tA\t3\n'
+    table, _, _ = read_tip_table(text)
+    assert table.iloc[0].tolist() == ["001", "A", 3]
+    with pytest.raises(ValueError, match="duplicated column header"):
+        _read_tsv(text, "--response-contrasts")
 
 
 def test_tip_table_does_not_truncate_labels_at_nul(tmp_path):

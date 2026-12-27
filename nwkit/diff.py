@@ -11,6 +11,7 @@ from nwkit.clade_mapping import (
     projected_root_split,
 )
 from nwkit.rooting_state import get_rooting_info, is_rooted
+from nwkit.table_output import write_table_output
 from nwkit.transfer import _get_property, parse_property_specs
 from nwkit.util import (
     assign_branch_ids,
@@ -667,10 +668,7 @@ def diff_main(args):
         properties=properties,
     )
     dataframe = pd.DataFrame(rows, columns=DIFF_COLUMNS)
-    if args.outfile == "-":
-        print(dataframe.to_csv(sep="\t", index=False), end="")
-    else:
-        dataframe.to_csv(args.outfile, sep="\t", index=False)
+    write_table_output(dataframe, args.outfile)
     if getattr(args, "fail_on_difference", False) and _rows_have_differences(
         rows, comparison=getattr(args, "comparison", "rooted")
     ):

@@ -6,12 +6,17 @@ import stat
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
-from typing import Any
+from io import StringIO
+from pathlib import Path
+from typing import Any, Iterator
 
 from nwkit import __version__
 from nwkit.conventions import get_stdin_input_options, uses_primary_infile
+from nwkit.output_transaction import _track_committed_targets
 from nwkit.rooting_state import get_rooting_info
+from nwkit.tsv_records import _decode_tsv_fields, _raw_tsv_records
 from nwkit.util import (
     acquire_exclusive_lock,
     inspect_tree_text,
@@ -356,8 +361,9 @@ def _json_value(value):
 
 
 def _argument_dict(args):
+    original_paths = getattr(args, "_nwkit_original_output_paths", {})
     return {
-        key: _json_value(value)
+        key: _json_value(original_paths.get(key, value))
         for key, value in vars(args).items()
         if key != "handler" and not key.startswith("_nwkit_")
     }
@@ -383,6 +389,71 @@ def _skip_declared_input_argument(args, argument):
     )
 
 
+_TABLE_INPUT_COMMANDS = {"nj", "table2nwk"}
+_TABLE_OUTPUT_COMMANDS = {"validate", "diff", "monophyly", "nwk2table", "cladefreq"}
+_MCMCTREE_COMMANDS = {"mcmctree-tree", "mcmctree"}
+_TREE_TABLE_COMMANDS = {"annotate", "sample", "skim", "compose", "transfer"}
+_STAGED_TREE_COMMANDS = _TREE_TABLE_COMMANDS | _MCMCTREE_COMMANDS
+_ATOMIC_OUTPUT_COMMANDS = {
+    *_TABLE_OUTPUT_COMMANDS,
+    *_STAGED_TREE_COMMANDS,
+    "collapse",
+    "consensus",
+    "convert",
+    "dist",
+    "drop",
+    "info",
+    "label",
+    "mark",
+    "nhx2nwk",
+    "nj",
+    "printlabel",
+    "prune",
+    "rename",
+    "rescale",
+    "sanitize",
+    "shuffle",
+    "subtree",
+    "table2nwk",
+}
+
+
+def _effective_path(args, argument, path):
+    """Match file I/O without rewriting the original CLI arguments."""
+    if not isinstance(path, str) or path in ("", "-"):
+        return path
+    command = getattr(args, "command", None)
+    if (command, argument) in {
+        ("table2nwk", "infile"),
+        ("cladefreq", "weight_tsv"),
+        ("consensus", "weight_tsv"),
+    }:
+        # These readers pass the filename directly to pandas.
+        return os.path.expanduser(path)
+    if argument == "outfile" and command in _TABLE_OUTPUT_COMMANDS:
+        path = os.path.expanduser(path)
+    if command == "skim" and argument == "group_table_prefix":
+        # The suffix is appended to the last component, even if it is "..".
+        parent, name = os.path.split(path)
+        return os.path.join(os.path.abspath(parent), name)
+    if (argument == "outfile" and command in _ATOMIC_OUTPUT_COMMANDS) or (
+        argument == "report" and command in _STAGED_TREE_COMMANDS
+    ):
+        # Staged writes normalize ".." before following symlinks.
+        return os.path.abspath(path)
+    return path
+
+
+def _prepare_tree_table_handler_paths(args):
+    # Handlers repeat alias checks, including annotate's input checks. Pass
+    # them the staged destinations but keep the CLI spellings for the audit.
+    for argument in ("outfile", "report", "group_table_prefix"):
+        path = getattr(args, argument, None)
+        if isinstance(path, str) and os.pardir in Path(path).parts:
+            vars(args).setdefault("_nwkit_original_output_paths", {})[argument] = path
+            setattr(args, argument, _effective_path(args, argument, path))
+
+
 def _normalized_argument_path_values(args, argument):
     values = _path_candidates_from_value(getattr(args, argument))
     if argument == "property_source":
@@ -400,7 +471,9 @@ def _declared_input_path_candidates(args):
         if _skip_declared_input_argument(args, argument):
             continue
         values = _normalized_argument_path_values(args, argument)
-        candidates.extend((argument, value) for value in values)
+        candidates.extend(
+            (argument, _effective_path(args, argument, value)) for value in values
+        )
     return candidates
 
 
@@ -441,7 +514,7 @@ def _input_path_candidates(args):
         )
 
     if (
-        getattr(args, "command", None) in {"mcmctree-tree", "mcmctree"}
+        getattr(args, "command", None) in _MCMCTREE_COMMANDS
         and getattr(args, "angiocal", "no") == "v1.0"
         and not getattr(args, "angiocal_file", None)
     ):
@@ -609,10 +682,14 @@ def _prefix_output_values(args):
 
 
 def _declared_output_paths(args):
+    if getattr(args, "command", None) == "asr":
+        from nwkit.asr_output import effective_output_args
+
+        args = effective_output_args(args)
     for argument in OUTPUT_ARGUMENTS - {"audit", "group_table_prefix"}:
         for path in _path_candidates_from_value(getattr(args, argument, None)):
             if path not in ("", "-"):
-                yield argument, path
+                yield argument, _effective_path(args, argument, path)
     if getattr(args, "command", None) == "skim":
         prefix = getattr(args, "group_table_prefix", None)
         if (
@@ -622,6 +699,7 @@ def _declared_output_paths(args):
         ):
             prefix = args.outfile.removesuffix(".nwk")
         if prefix:
+            prefix = _effective_path(args, "group_table_prefix", prefix)
             for suffix in ("all", "sampled"):
                 yield "group_table_prefix", f"{prefix}.{suffix}.tsv"
     for key, path in _prefix_output_values(args).items():
@@ -648,10 +726,40 @@ def _planned_output_records(args):
     return sorted(records, key=lambda record: (record["argument"], record["path"]))
 
 
-def _output_file_records(planned):
+def _file_identity(path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _existing_outfile_identity(args):
+    if args.command not in _ATOMIC_OUTPUT_COMMANDS:
+        return None
+    outfile = getattr(args, "outfile", None)
+    if not isinstance(outfile, str) or outfile in ("", "-"):
+        return None
+    return _file_identity(_effective_path(args, "outfile", outfile))
+
+
+def _output_file_records(
+    planned, *, previous_outfile=None, committed_targets=None, uncommitted=frozenset()
+):
     records = []
     for record in planned:
+        if not uncommitted.isdisjoint(record["arguments"]):
+            continue
         path = record["path"]
+        if committed_targets is not None and path not in committed_targets:
+            continue
+        # Atomic replacement changes file identity even for identical bytes.
+        if (
+            previous_outfile is not None
+            and "outfile" in record["arguments"]
+            and _file_identity(path) == previous_outfile
+        ):
+            continue
         if os.path.isfile(path):
             digest, size = _sha256_file(path)
             records.append({**record, "type": "file", "sha256": digest, "bytes": size})
@@ -669,8 +777,26 @@ def _output_file_records(planned):
     return records
 
 
+def _table_input_prefix(path, command):
+    if not isinstance(path, str) or not os.path.isfile(path):
+        return None
+    try:
+        if command == "table2nwk":
+            from pandas.io.common import get_handle
+
+            with get_handle(path, "r", compression="infer") as handles:
+                return handles.handle.read(INPUT_SUMMARY_MAX_CHARS + 1)
+        with open(path, encoding="utf-8", newline="") as handle:
+            return handle.read(INPUT_SUMMARY_MAX_CHARS + 1)
+    except Exception:
+        # Decoders and archive readers raise different errors. Let the command
+        # report its own failure so the audit can still record it.
+        return None
+
+
 def _primary_input_text(args, stdin_text):
     primary_input = getattr(args, "infile", None) if uses_primary_infile(args) else None
+    primary_input = _effective_path(args, "infile", primary_input)
     if args.command == "regress":
         for name in ("tree", "gene_tree", "gene_tree_ensemble", "response_contrasts"):
             value = getattr(args, name, None)
@@ -680,13 +806,45 @@ def _primary_input_text(args, stdin_text):
     elif args.command == "regress-select":
         primary_input = getattr(args, "tree", None) or primary_input
     if primary_input == "-":
+        if stdin_text and args.command not in _TABLE_INPUT_COMMANDS:
+            return stdin_text.removeprefix("\ufeff")
         return stdin_text
+    if args.command in _TABLE_INPUT_COMMANDS:
+        return _table_input_prefix(primary_input, args.command)
     if isinstance(primary_input, str) and os.path.isfile(primary_input):
-        with open(primary_input, errors="replace") as handle:
+        with open(primary_input, encoding="utf-8-sig", errors="replace") as handle:
             return handle.read(INPUT_SUMMARY_MAX_CHARS + 1)
     if isinstance(primary_input, str):
         return primary_input[: INPUT_SUMMARY_MAX_CHARS + 1]
     return None
+
+
+def _table_input_summary(text, command, truncated):
+    if truncated:
+        # Discard a partial physical line. Both parsers also reject an open
+        # record if the last line break was inside a quoted field.
+        text = text[: max(text.rfind("\n"), text.rfind("\r")) + 1]
+    text = text.removeprefix("\ufeff")
+    columns: list[str] = []
+    row_count = 0
+    rows: Iterator[object]
+    try:
+        if command == "table2nwk":
+            rows = _raw_tsv_records(text)
+            _, header = next(rows, (0, []))
+            columns = _decode_tsv_fields(header)
+        else:
+            rows = csv.reader(StringIO(text, newline=""), delimiter="\t", strict=True)
+            columns = next(rows, [])
+        for _ in rows:
+            row_count += 1
+    except (csv.Error, ValueError):
+        # Keep records read before a malformed or unfinished quoted field.
+        pass
+    summary = {"kind": "table", "columns": columns, "row_count": row_count}
+    if truncated:
+        summary["truncated"] = True
+    return summary
 
 
 def _input_summary(text, args):
@@ -695,6 +853,8 @@ def _input_summary(text, args):
     truncated = len(text) > INPUT_SUMMARY_MAX_CHARS
     if truncated:
         text = text[:INPUT_SUMMARY_MAX_CHARS]
+    if getattr(args, "command", None) in _TABLE_INPUT_COMMANDS:
+        return _table_input_summary(text, args.command, truncated)
     try:
         tree_strings = split_newick_stream(
             normalize_phylogenetic_tree_text(text, collection=True)
@@ -924,10 +1084,7 @@ def validate_command_path_roles(args):
         # Regression already validates its raw, precomputed and bundle paths.
         # Keep its established input-overwrite diagnostics at the CLI boundary.
         return
-    if (
-        args.command in {"mcmctree-tree", "mcmctree"}
-        and getattr(args, "angiocal", "no") == "v1.0"
-    ):
+    if args.command in _MCMCTREE_COMMANDS and getattr(args, "angiocal", "no") == "v1.0":
         from nwkit.angiocal import angiocal_protected_paths
 
         validate_outputs_do_not_replace_inputs(
@@ -966,6 +1123,8 @@ def validate_command_path_roles(args):
             [("--" + input_name.replace("_", "-"), input_path)],
             protected_outputs,
         )
+    if args.command in _TREE_TABLE_COMMANDS:
+        _prepare_tree_table_handler_paths(args)
 
 
 def _validate_audit_input_collision(audit_path, input_candidates):
@@ -1017,6 +1176,8 @@ def _spool_stdin(stream):
     byte_count = 0
     summary_chunks = []
     summary_chars = 0
+    # Allow for one leading BOM and one character to detect truncation.
+    summary_limit = INPUT_SUMMARY_MAX_CHARS + 2
     try:
         while True:
             chunk = stream.read(STREAM_CHUNK_CHARS)
@@ -1028,12 +1189,10 @@ def _spool_stdin(stream):
             encoded = chunk.encode("utf-8")
             hasher.update(encoded)
             byte_count += len(encoded)
-            if summary_chars <= INPUT_SUMMARY_MAX_CHARS:
-                remaining = INPUT_SUMMARY_MAX_CHARS + 1 - summary_chars
-                if remaining > 0:
-                    captured = chunk[:remaining]
-                    summary_chunks.append(captured)
-                    summary_chars += len(captured)
+            if summary_chars < summary_limit:
+                captured = chunk[: summary_limit - summary_chars]
+                summary_chunks.append(captured)
+                summary_chars += len(captured)
     except Exception:
         spool.close()
         raise
@@ -1101,6 +1260,11 @@ def run_with_audit(args, argv, handler):
     _validate_audit_input_collision(audit_path, input_candidates)
     _validate_audit_directory_collision(args, audit_path)
     _prepare_audit(audit_path)
+    # Rollback can restore a backup with a new inode. For staged tree outputs
+    # use the transaction outcome for each destination, including both skim tables.
+    track_commits = args.command in _STAGED_TREE_COMMANDS
+    tracker = _track_committed_targets() if track_commits else nullcontext()
+    previous_outfile = None if track_commits else _existing_outfile_identity(args)
     original_stdin = sys.stdin
     original_stdout = sys.stdout
     original_stderr = sys.stderr
@@ -1132,9 +1296,18 @@ def run_with_audit(args, argv, handler):
     error = None
     handler_exception = None
     return_value = None
+    committed_targets = None
+    uncommitted: set[str] = set()
     try:
         try:
-            return_value = handler(args)
+            if args.command == "asr":
+                from nwkit.asr_output import pending_output_arguments
+
+                # ASR makes shallow copies for fitting and staging.
+                uncommitted = pending_output_arguments(args)
+                args._nwkit_uncommitted_outputs = uncommitted
+            with tracker as committed_targets:
+                return_value = handler(args)
         except BaseException as exc:
             handler_exception = exc
             status = "error"
@@ -1148,6 +1321,8 @@ def run_with_audit(args, argv, handler):
             sys.stdin = original_stdin
             sys.stdout = original_stdout
             sys.stderr = original_stderr
+            if args.command == "asr":
+                vars(args).pop("_nwkit_uncommitted_outputs", None)
             try:
                 stderr_lines = stderr_tee.captured_lines
                 runtime_records = _runtime_input_file_records(args)
@@ -1174,7 +1349,12 @@ def run_with_audit(args, argv, handler):
                         "bytes": stdin_bytes,
                     },
                     "planned_outputs": planned_outputs,
-                    "outputs": _output_file_records(planned_outputs),
+                    "outputs": _output_file_records(
+                        planned_outputs,
+                        previous_outfile=previous_outfile if error else None,
+                        committed_targets=committed_targets if error else None,
+                        uncommitted=uncommitted,
+                    ),
                     "stdout": {
                         "sha256": stdout_tee.sha256,
                         "bytes": stdout_tee.byte_count,

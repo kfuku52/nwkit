@@ -17,6 +17,23 @@ from nwkit.species_parser import (
     SUPPORTED_SPECIES_PARSERS,
 )
 
+_NODE_TARGET_HELP = (
+    'Select nodes (default=%(default)s). "all" selects every node, '
+    '"root" only the root, and "leaf" all leaves. "intnode" selects all '
+    "non-leaf nodes, including the root if it has children. "
+    'In a single-node tree, "root" and "leaf" both match and "intnode" matches nothing.'
+)
+_LABEL_PATTERN_HELP = (
+    "default=%(default)s: Match the whole {kind} label with a regular expression. "
+    "Use '.*cat.*' to match the substring 'cat'."
+)
+_TREE_FORMAT_HELP = (
+    'ETE input parser number (0-9 or 100). "auto" (default) detects the format. '
+    '"auto-strict" fails on ambiguous unquoted numeric internal labels. '
+    "See https://etetoolkit.github.io/ete/tutorial/tutorial_trees.html"
+)
+_TREE_OUTFORMAT_HELP = "ETE output parser number (0-9 or 100). "
+
 
 def _canonical_long_option(action):
     return next(
@@ -114,8 +131,7 @@ parser = NwkitArgumentParser(
     prog="nwkit",
     description=(
         "A toolkit for processing and visualizing phylogenetic trees and for "
-        "phylogeny-aware comparative analysis. See `nwkit SUBCOMMAND -h` for "
-        "usage (e.g., nwkit constrain -h)"
+        "phylogeny-aware comparative analysis."
     ),
 )
 parser.add_argument(
@@ -124,7 +140,12 @@ parser.add_argument(
 parser.add_argument(
     "--debug", action="store_true", help="Show a Python traceback when a command fails."
 )
-subparsers = parser.add_subparsers(dest="command")
+subparsers = parser.add_subparsers(
+    dest="command",
+    title="subcommands",
+    metavar="command",
+    help="Run '%(prog)s <command> --help' for details.",
+)
 
 # Parent parser for shared options
 p_audit = NwkitArgumentParser(add_help=False)
@@ -165,9 +186,7 @@ p_parent.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    help="default=%(default)s: ETE tree format. "
-    '"auto-strict" fails on ambiguous unquoted numeric internal labels. '
-    "See https://etetoolkit.github.io/ete/tutorial/tutorial_trees.html",
+    help=_TREE_FORMAT_HELP,
 )
 p_parent.add_argument(
     "-of",
@@ -175,7 +194,8 @@ p_parent.add_argument(
     metavar="auto|INT",
     default="auto",
     type=str,
-    help='ETE tree format for --outfile. "auto" indicates the same format as --format.',
+    help=_TREE_OUTFORMAT_HELP
+    + '"auto" (default) normally reuses the input format for --outfile.',
 )
 p_parent.add_argument(
     "--quoted-node-names",
@@ -255,9 +275,7 @@ p_tree_input.add_argument(
     metavar="auto|auto-strict|INT",
     default="auto",
     type=str,
-    help="default=%(default)s: ETE tree format. "
-    '"auto-strict" fails on ambiguous unquoted numeric internal labels. '
-    "See https://etetoolkit.github.io/ete/tutorial/tutorial_trees.html",
+    help=_TREE_FORMAT_HELP,
 )
 p_tree_input.add_argument(
     "--quoted-node-names",
@@ -312,7 +330,8 @@ p_table_input.add_argument(
     metavar="auto|INT",
     default="auto",
     type=str,
-    help='ETE tree format for --outfile. "auto" infers a suitable format from the input table.',
+    help=_TREE_OUTFORMAT_HELP
+    + '"auto" (default) infers a suitable format from the input table.',
 )
 
 p_species = NwkitArgumentParser(add_help=False)
@@ -438,6 +457,11 @@ pannotate.set_defaults(handler=command_annotate)
 def command_asr(args):
     from nwkit.asr import asr_main
 
+    # ASR can write its primary table before serializing the annotated tree.
+    if args.tree_out and args.tree_outformat != "auto":
+        from nwkit.util import _explicit_tree_format
+
+        _explicit_tree_format(args.tree_outformat, "--tree-outformat")
     asr_main(args)
 
 
@@ -612,14 +636,16 @@ pasr.add_argument(
     "--tip_likelihoods",
     metavar="PATH",
     default=None,
-    help="Discrete single-character CTMC: TSV leaf_name plus ordered state columns with P(data|state); supplied tips replace exact coding.",
+    help="Discrete single-character CTMC: TSV leaf_name plus ordered state columns with P(data|state); "
+    'supplied tips replace exact coding. Use "-" for STDIN.',
 )
 pasr.add_argument(
     "--misclassification-matrix",
     "--misclassification_matrix",
     metavar="PATH",
     default=None,
-    help="Discrete single-character CTMC: TSV state plus ordered state columns; rows are true states, columns observed states, each row sums to one.",
+    help="Discrete single-character CTMC: TSV state plus ordered state columns; rows are true states, "
+    'columns observed states, each row sums to one. Use "-" for STDIN.',
 )
 pasr.add_argument(
     "--thresholds",
@@ -915,13 +941,15 @@ pasr.add_argument(
     "--replicate-observations",
     "--replicate_observations",
     metavar="PATH",
-    help="Continuous replicate TSV: leaf_name, trait, value, standard_error. Known positive SEs; replaces supplied tip/trait cells with precision-weighted summaries.",
+    help="Continuous replicate TSV: leaf_name, trait, value, standard_error. Known positive SEs; "
+    'replaces supplied tip/trait cells with precision-weighted summaries. Use "-" for STDIN.',
 )
 pasr.add_argument(
     "--measurement-covariance",
     "--measurement_covariance",
     metavar="PATH",
-    help="Multivariate known error covariance TSV: leaf_name, trait, other_trait, covariance; all ordered matrix entries per observed tip.",
+    help="Multivariate known error covariance TSV: leaf_name, trait, other_trait, covariance; "
+    'all ordered matrix entries per observed tip. Use "-" for STDIN.',
 )
 pasr.add_argument(
     "--ci-level",
@@ -1081,7 +1109,8 @@ pasr.add_argument(
     metavar="auto|INT",
     default="auto",
     type=str,
-    help="default=%(default)s: ETE tree format for --tree-out.",
+    help=_TREE_OUTFORMAT_HELP
+    + '"auto" (default) reuses the input format for --tree-out.',
 )
 pasr.add_argument(
     "--tree-annotation",
@@ -3089,7 +3118,7 @@ pdrop.add_argument(
     default="all",
     type=str,
     choices=["all", "root", "leaf", "intnode"],
-    help="default=%(default)s: Nodes to be edited.",
+    help=_NODE_TARGET_HELP,
 )
 pdrop.add_argument(
     "--name",
@@ -3178,7 +3207,8 @@ pimage.add_argument(
     "--verified-images-tsv",
     "--verified_images_tsv",
     metavar="PATH",
-    help="Use one verified image per listed leaf, with source, attribution, and license metadata.",
+    help="Use one verified image per listed leaf, with source, attribution, and license metadata. "
+    "Requires a nonempty file path. Stdin ('-') is unsupported. Use './-' for a file named '-'.",
 )
 pimage.add_argument(
     "--synonyms",
@@ -3472,7 +3502,7 @@ def command_label(args):
 
 
 plabel = subparsers.add_parser(
-    "label", help="Add unique node labels", parents=[p_parent]
+    "label", help="Add unique node labels", parents=[p_parent, p_preserve_properties]
 )
 plabel.add_argument(
     "-t",
@@ -3481,7 +3511,7 @@ plabel.add_argument(
     default="all",
     type=str,
     choices=["all", "root", "leaf", "intnode"],
-    help="default=%(default)s: Nodes to be edited.",
+    help=_NODE_TARGET_HELP,
 )
 plabel.add_argument(
     "--prefix",
@@ -3516,7 +3546,7 @@ def command_rename(args):
 prename = subparsers.add_parser(
     "rename",
     help="Rename nodes using a TSV mapping or regular expression",
-    parents=[p_parent],
+    parents=[p_parent, p_preserve_properties],
 )
 prename.add_argument(
     "--name-tsv",
@@ -3532,7 +3562,8 @@ prename.add_argument(
     metavar="REGEX",
     default=None,
     type=str,
-    help="default=%(default)s: Optional regular expression used to rename target nodes.",
+    help="default=%(default)s: Replace every match of this regular expression "
+    "in each selected nonempty node label.",
 )
 prename.add_argument(
     "--replacement",
@@ -3548,7 +3579,7 @@ prename.add_argument(
     default="leaf",
     type=str,
     choices=["all", "root", "leaf", "intnode"],
-    help="default=%(default)s: Nodes to be renamed.",
+    help=_NODE_TARGET_HELP,
 )
 prename.add_argument(
     "--require-all-old-names",
@@ -4597,7 +4628,7 @@ pmark.add_argument(
     metavar="REGEX",
     default=".*",
     type=str,
-    help="default=%(default)s: Regular expression for label search.",
+    help=_LABEL_PATTERN_HELP.format(kind="leaf"),
 )
 pmark.add_argument(
     "-t",
@@ -4941,7 +4972,8 @@ pmcmctree.add_argument(
     metavar="PATH",
     default=None,
     type=str,
-    help="default=None: Summarize an MCMCtree mcmc.txt file on the input topology and emit a standard NHX dated tree instead of adding calibrations.",
+    help="default=None: Summarize an MCMCtree mcmc.txt file on the input topology and emit a standard NHX dated tree instead of adding calibrations. "
+    'Use "-" for STDIN when --infile is a path or inline tree.',
 )
 pmcmctree.add_argument(
     "--posterior-point",
@@ -5164,7 +5196,7 @@ pprintlabel.add_argument(
     metavar="REGEX",
     default=".*",
     type=str,
-    help="default=%(default)s: Regular expression for label search.",
+    help=_LABEL_PATTERN_HELP.format(kind="node"),
 )
 pprintlabel.add_argument(
     "-t",
@@ -5173,7 +5205,7 @@ pprintlabel.add_argument(
     default="all",
     type=str,
     choices=["all", "root", "leaf", "intnode"],
-    help="default=%(default)s: Nodes to be searched.",
+    help=_NODE_TARGET_HELP,
 )
 pprintlabel.add_argument(
     "--sister",
@@ -5200,7 +5232,7 @@ pprune.add_argument(
     metavar="REGEX",
     default=".*",
     type=str,
-    help="default=%(default)s: Regular expression for label search.",
+    help=_LABEL_PATTERN_HELP.format(kind="leaf"),
 )
 pprune.add_argument(
     "--invert-match",
@@ -5215,7 +5247,9 @@ pprune.add_argument(
     "--keep-file",
     "--keep_file",
     metavar="PATH",
-    help="Keep the literal leaf IDs in this one-ID-per-line file.",
+    help="Keep literal leaf IDs, one per line. "
+    'Use "-" for STDIN when --infile is a path or inline tree. '
+    'Use "./-" for a file named "-".',
 )
 pprune.add_argument(
     "--clean-root",
@@ -5244,7 +5278,7 @@ prescale.add_argument(
     default="all",
     type=str,
     choices=["all", "root", "leaf", "intnode"],
-    help="default=%(default)s: Nodes to be edited.",
+    help=_NODE_TARGET_HELP,
 )
 prescale.add_argument(
     "--factor",
@@ -5252,7 +5286,9 @@ prescale.add_argument(
     default=None,
     type=finite_float,
     required=True,
-    help="default=%(default)s: Rescaling factor of branch length.",
+    help="Required finite multiplier for branch lengths on selected nodes. "
+    "Selecting the root scales its stem length if present. "
+    "Missing lengths stay missing. Products must be finite.",
 )
 prescale.set_defaults(handler=command_rescale)
 
@@ -5643,8 +5679,11 @@ psanitize.add_argument(
     default="none",
     type=str,
     choices=["none", "single", "double"],
-    help="default=%(default)s: Quotation of node and leaf names."
-    "none = no quote, single = ', double = \" ",
+    help="Quote tip and internal names on output (default=%(default)s). "
+    '"none" uses single quotes only when needed. This includes empty names, '
+    "numeric internal names and names containing whitespace, quotes or Newick punctuation. "
+    '"single" and "double" quote every output name with the selected character. '
+    "Inside a name, matching quotes are doubled.",
 )
 psanitize.add_argument(
     "--clear-internal",
@@ -5671,8 +5710,10 @@ pshuffle.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    help="default=%(default)s: Randomize entire tree topology and branch length. "
-    "Without --label yes, new topology preserve the leaf label orders and is not completely randomized.",
+    help="default=%(default)s: Randomize topology, set the root length to zero, "
+    "and sample without replacement from two copies of the non-root branch lengths. "
+    "Keep leaf order unless --label yes. With --topology yes, --outformat auto "
+    "uses format 0 for input formats 2, 3, 4, 6, 7 and 8.",
 )
 pshuffle.add_argument(
     "--branch-length",
@@ -5681,7 +5722,8 @@ pshuffle.add_argument(
     metavar="yes|no",
     default="no",
     type=strtobool,
-    help="default=%(default)s: Shuffle branch length. Automatically activated when --topology yes.",
+    help="default=%(default)s: Permute non-root branch lengths on the existing tree. "
+    "--topology yes always resamples lengths.",
 )
 pshuffle.add_argument(
     "--label",
@@ -5990,7 +6032,7 @@ ptransfer.add_argument(
     default="all",
     type=str,
     choices=["all", "root", "leaf", "intnode"],
-    help="default=%(default)s: Nodes to be edited.",
+    help=_NODE_TARGET_HELP,
 )
 ptransfer.add_argument(
     "--name",
@@ -6497,6 +6539,11 @@ def main(argv=None):
         try:
             if getattr(args, "audit", None) == "-":
                 raise ValueError("'--audit' requires a file path, not '-'.")
+            if args.command == "image" and args.verified_images_tsv in ("", "-"):
+                raise ValueError(
+                    "--verified-images-tsv requires a nonempty file path. "
+                    "Stdin ('-') is unsupported. Use './-' for a file named '-'."
+                )
             if is_console_invocation and args.command in {
                 "convert",
                 "drop",

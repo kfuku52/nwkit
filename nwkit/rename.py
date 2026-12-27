@@ -1,21 +1,28 @@
-import csv
 import re
 import sys
+from contextlib import nullcontext
+from copy import copy
 from typing import Any
 
+from nwkit.tsv_records import _strict_tsv_reader
 from nwkit.util import (
+    compile_label_pattern,
     get_target_nodes,
+    get_tree_property_names,
     read_tree,
     support_is_missing,
     validate_unique_named_leaves,
-    write_tree,
+    write_tree_with_roundtrip_lengths,
 )
 
 
 def read_name_tsv(path):
-    handle = sys.stdin if path == "-" else open(path, encoding="utf-8-sig", newline="")
-    try:
-        reader = csv.DictReader(handle, delimiter="\t")
+    context = (
+        nullcontext(sys.stdin)
+        if path == "-"
+        else open(path, encoding="utf-8", newline="")
+    )
+    with context as handle, _strict_tsv_reader(handle, source="--name-tsv") as reader:
         fieldnames = reader.fieldnames or list()
         if any(not name.strip() for name in fieldnames) or len(fieldnames) != len(
             set(fieldnames)
@@ -49,9 +56,6 @@ def read_name_tsv(path):
                     )
                 )
             mapping[old_name] = new_name
-    finally:
-        if handle is not sys.stdin:
-            handle.close()
     if len(mapping) == 0:
         raise ValueError("--name-tsv is empty.")
     return mapping
@@ -82,9 +86,10 @@ def _rename_by_mapping(tree, args):
         matching_nodes = target_name_to_nodes.get(old_name, list())
         if len(matching_nodes) == 0:
             continue
-        matching_nodes[0].name = new_name
-        renamed_count += 1
         used_old_names.add(old_name)
+        if new_name != old_name:
+            matching_nodes[0].name = new_name
+            renamed_count += 1
     unused_old_names = sorted(set(mapping.keys()) - used_old_names)
     if args.require_all_old_names and unused_old_names:
         raise ValueError(
@@ -92,14 +97,21 @@ def _rename_by_mapping(tree, args):
                 ", ".join(unused_old_names)
             )
         )
-    return tree, renamed_count, len(mapping)
+    return tree, renamed_count, len(used_old_names)
 
 
 def _rename_by_regex(tree, args):
+    pattern = compile_label_pattern(args.pattern, option_name="--pattern")
+    if isinstance(args.replacement, str):
+        # Let re validate the template even when no named targets reach subn().
+        try:
+            pattern.sub(args.replacement, "")
+        except (re.error, IndexError, ValueError) as exc:
+            raise ValueError(f"Invalid --replacement: {exc}") from exc
+
     target_nodes = get_target_nodes(tree=tree, target=args.target)
     renamed_count = 0
     matched_count = 0
-    pattern = re.compile(args.pattern)
     for node in target_nodes:
         node_name = str(node.name or "")
         if node_name == "":
@@ -184,8 +196,12 @@ def rename_main(args):
         validate_unique_named_leaves(
             tree, option_name="--infile", context=" after 'rename'"
         )
+    output_args = copy(args)
+    output_args.outformat = _resolve_output_format(tree=tree, args=args)
+    props = None
+    if getattr(args, "preserve_properties", False):
+        props = get_tree_property_names(tree)
+    write_tree_with_roundtrip_lengths(tree, output_args, props=props)
     sys.stderr.write(
         "Renamed {} target node(s) using {}.\n".format(renamed_count, mapping_label)
     )
-    outformat = _resolve_output_format(tree=tree, args=args)
-    write_tree(tree, args, format=outformat)

@@ -168,7 +168,7 @@ def _stage_file(target, writer):
     staged_read_fd = None
     output_mode = None
     try:
-        with os.fdopen(initial_fd, "w+", newline="") as staged_handle:
+        with os.fdopen(initial_fd, "w+", encoding="utf-8", newline="") as staged_handle:
             fd = None
             writer(staged_handle)
             staged_handle.flush()
@@ -231,7 +231,7 @@ def _commit_staged_outputs(staged_outputs):
             if target != "-":
                 continue
             os.lseek(staged["read_fd"], 0, os.SEEK_SET)
-            with os.fdopen(os.dup(staged["read_fd"])) as handle:
+            with os.fdopen(os.dup(staged["read_fd"]), encoding="utf-8") as handle:
                 shutil.copyfileobj(handle, sys.stdout, length=1024 * 1024)
         sys.stdout.flush()
 
@@ -253,8 +253,8 @@ def _commit_staged_outputs(staged_outputs):
                 os.remove(staged["path"])
 
 
-def _write_fasta_stage(handle, target, records, seqformat):
-    if str(target).lower().endswith(".gz"):
+def _write_fasta_stage(handle, seqout, records, seqformat):
+    if str(seqout).lower().endswith(".gz"):
         import gzip
         import io
 
@@ -289,7 +289,7 @@ def _write_outputs_atomically(tree, args, new_seqs, seqout):
             staged_seq = _stage_file(
                 seq_target,
                 lambda handle: _write_fasta_stage(
-                    handle, seq_target, new_seqs, args.seqformat
+                    handle, seqout, new_seqs, args.seqformat
                 ),
             )
             staged_outputs.append((seq_target, staged_seq))

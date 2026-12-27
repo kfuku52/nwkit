@@ -1,4 +1,9 @@
-from nwkit.util import get_target_nodes, get_tree_property_names, read_tree, write_tree
+from nwkit.util import (
+    get_target_nodes,
+    get_tree_property_names,
+    read_tree,
+    write_tree_with_roundtrip_lengths,
+)
 
 
 def clear_internal(tree, *, names=True):
@@ -45,4 +50,4 @@ def drop_main(args):
         if getattr(args, "preserve_properties", False)
         else None
     )
-    write_tree(tree, args, format=args.outformat, props=output_properties)
+    write_tree_with_roundtrip_lengths(tree, args, props=output_properties)

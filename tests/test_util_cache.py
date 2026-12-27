@@ -1,5 +1,7 @@
+import errno
 import os
 import pickle
+import re
 from contextlib import contextmanager
 
 import pytest
@@ -62,6 +64,136 @@ class TestDownloadDirHelpers:
         with acquire_exclusive_lock(str(lock_path), timeout_seconds=1):
             assert lock_path.exists()
         assert not lock_path.exists()
+
+    def test_lock_short_writes_finish_before_sync_and_entry(
+        self, tmp_path, monkeypatch
+    ):
+        lock = tmp_path / ".lock"
+        write, fsync = os.write, os.fsync
+        synced = []
+
+        def short_write(fd, data):
+            return write(fd, data[:3])
+
+        def sync(fd):
+            fsync(fd)
+            synced.append(lock.read_bytes())
+
+        monkeypatch.setattr(util_mod.os, "write", short_write)
+        monkeypatch.setattr(util_mod.os, "fsync", sync)
+        with acquire_exclusive_lock(lock, timeout_seconds=1):
+            record = lock.read_bytes()
+            assert synced == [record]
+            assert re.fullmatch(rb"%d [0-9a-f]{32}\n" % os.getpid(), record)
+        assert not lock.exists()
+
+    @pytest.mark.parametrize(
+        "failure",
+        ["fstat", "write", "partial", "interrupted", "zero", "fsync", "close"],
+    )
+    def test_lock_initialization_failure_allows_immediate_retry(
+        self, tmp_path, monkeypatch, failure
+    ):
+        lock = tmp_path / ".lock"
+        write = os.write
+        error = OSError(errno.ENOSPC, "injected failure")
+        descriptors = []
+
+        def fail_write(fd, data):
+            descriptors.append(fd)
+            if failure != "write" and len(descriptors) == 1:
+                count = write(fd, data[: len(str(os.getpid()))])
+                if failure == "interrupted":
+                    raise error
+                return count
+            if failure == "zero" and len(descriptors) == 2:
+                return 0
+            raise error
+
+        def fail_once(fd):
+            if descriptors:
+                return original(fd)
+            descriptors.append(fd)
+            if failure == "close":
+                original(fd)
+            raise error
+
+        with monkeypatch.context() as patch:
+            if failure in ("fsync", "fstat", "close"):
+                original = getattr(os, failure)
+                patch.setattr(util_mod.os, failure, fail_once)
+            else:
+                patch.setattr(util_mod.os, "write", fail_write)
+            with pytest.raises(OSError) as caught:
+                with acquire_exclusive_lock(lock, timeout_seconds=1):
+                    pytest.fail("entered with uninitialized lock metadata")
+        if failure == "zero":
+            assert caught.value.errno == errno.EIO
+        else:
+            assert caught.value is error
+        with pytest.raises(OSError) as closed:
+            os.fstat(descriptors[0])
+        assert closed.value.errno == errno.EBADF
+        assert not lock.exists()
+        with acquire_exclusive_lock(lock, timeout_seconds=1):
+            assert lock.is_file()
+        assert not lock.exists()
+
+    @pytest.mark.parametrize("sync_failed", [True, False])
+    def test_lock_initialization_preserves_changed_content(
+        self, tmp_path, monkeypatch, sync_failed
+    ):
+        lock = tmp_path / ".lock"
+        fsync = os.fsync
+        error = OSError(errno.EIO, "injected sync failure")
+        changed = []
+
+        def change_owner(fd):
+            fsync(fd)
+            # Keep the inode, token and length, changing only the PID.
+            changed.append(b"0" + lock.read_bytes()[1:])
+            lock.write_bytes(changed[0])
+            if sync_failed:
+                raise error
+
+        monkeypatch.setattr(util_mod.os, "fsync", change_owner)
+        with pytest.raises(OSError) as caught:
+            with acquire_exclusive_lock(lock, timeout_seconds=1):
+                pytest.fail("entered after lock metadata changed")
+        if sync_failed:
+            assert caught.value is error
+        assert lock.read_bytes() == changed[0]
+
+    @pytest.mark.parametrize("replace_owner", [True, False])
+    def test_failed_lock_cleanup_rechecks_identity_after_sharing_conflict(
+        self, tmp_path, monkeypatch, replace_owner
+    ):
+        lock = tmp_path / ".lock"
+        unlink = os.remove
+        attempts = []
+
+        def fail_sync(fd):
+            raise OSError(errno.EIO, "injected sync failure")
+
+        def concurrent_reader(path):
+            attempts.append(path)
+            if len(attempts) == 1:
+                if replace_owner:
+                    replacement = tmp_path / "replacement"
+                    replacement.write_bytes(lock.read_bytes())
+                    replacement.replace(lock)
+                exc = PermissionError("sharing violation")
+                exc.winerror = 33
+                raise exc
+            unlink(path)
+
+        monkeypatch.setattr(util_mod.os, "fsync", fail_sync)
+        monkeypatch.setattr(util_mod.os, "remove", concurrent_reader)
+        with pytest.raises(OSError, match="injected sync failure"):
+            with acquire_exclusive_lock(lock, timeout_seconds=1):
+                pytest.fail("entered after sync failure")
+        assert len(attempts) == (1 if replace_owner else 2)
+        assert lock.exists() == replace_owner
 
     def test_acquire_exclusive_lock_breaks_stale_lock(self, tmp_path):
         lock_path = tmp_path / ".lock"

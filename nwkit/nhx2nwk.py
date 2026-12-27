@@ -1,4 +1,4 @@
-from nwkit.util import read_tree, write_tree
+from nwkit.util import read_tree, write_tree_with_roundtrip_lengths
 
 
 def nhx2nwk_main(args):
@@ -17,4 +17,4 @@ def nhx2nwk_main(args):
     outformat = args.outformat
     if (outformat == "auto") and (args.node_label != ""):
         outformat = 1
-    write_tree(tree, args, format=outformat)
+    write_tree_with_roundtrip_lengths(tree, args, format=outformat)

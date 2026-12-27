@@ -46,21 +46,24 @@ def new_output_mode(directory):
 
 def validate_output_targets(paths, *, follow_symlinks=True):
     """Validate every target and parent before staging or modifying any output."""
-    paths = list(paths)
-    validate_distinct_output_paths([(str(path), path) for path in paths])
-    targets = {}
+    targets = []
     for path in paths:
         target = os.path.abspath(os.fspath(path))
         if follow_symlinks:
             target = os.path.realpath(target)
+        targets.append((path, target))
+
+    # Staging collapses ".." before following links. Check those destinations
+    # before building the mapping so repeated arguments are still visible.
+    validate_distinct_output_paths(targets)
+    for _, target in targets:
         regular_output_mode(target)
         parent = os.path.dirname(target)
         while not os.path.exists(parent):
             parent = os.path.dirname(parent)
         if not os.path.isdir(parent):
             raise NotADirectoryError(f"Output parent is not a directory: '{parent}'.")
-        targets[path] = target
-    return targets
+    return dict(targets)
 
 
 def output_lock_path(path):
@@ -82,6 +85,20 @@ class _Stage:
 _ACTIVE_STAGES: ContextVar[dict[str, _Stage] | None] = ContextVar(
     "nwkit_output_stages", default=None
 )
+_COMMITTED_TARGETS: ContextVar[set[str] | None] = ContextVar(
+    "nwkit_committed_targets", default=None
+)
+
+
+@contextmanager
+def _track_committed_targets():
+    """Collect installed targets for one audit, isolated from enclosing calls."""
+    targets: set[str] = set()
+    restore_context = _COMMITTED_TARGETS.set(targets)
+    try:
+        yield targets
+    finally:
+        _COMMITTED_TARGETS.reset(restore_context)
 
 
 def _new_stage(target):
@@ -271,6 +288,10 @@ def commit_outputs(staged_outputs, *, after_install=None):
                 "Failed to restore outputs after a commit error; backup files were preserved."
             ) from exc
         raise
+    else:
+        # The callback can still trigger rollback. Backup cleanup cannot.
+        if (targets := _COMMITTED_TARGETS.get()) is not None:
+            targets.update(entry.target for entry in installations)
     finally:
         if cleanup_backups:
             for entry in installations:
