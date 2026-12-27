@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.20] - 2026-12-27
+
+- Update the project logo for the README and software listings with a five-dot
+  design inspired by Darwin’s branching tree sketch.
+
 ## [0.50.19] - 2026-12-27
 
 - Fix test fixtures for ASR output paths and quoted TSV newlines on Windows
