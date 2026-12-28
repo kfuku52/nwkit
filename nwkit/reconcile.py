@@ -212,6 +212,10 @@ def _mapped_species_nodes(
                     species_node_by_gene_node[node] = None
                     mapping_reason_by_node[node] = "nhx_S_conflicts_with_species_map"
                     continue
+                if not mapped_node.is_leaf:
+                    # A matching internal S label cannot resolve the missing
+                    # species tip. Keep the failed leaf lookup above.
+                    continue
             species_node_by_gene_node[node] = mapped_node
             mapping_reason_by_node[node] = ""
     return (
@@ -513,6 +517,7 @@ def _reconciliation_state(
     event_reason,
     species_mask_by_gene_node,
     species_clades,
+    has_unmapped_tip,
 ):
     mapping_status = "mapped" if mapped_species_node is not None else "unmapped"
     orientation = None
@@ -523,6 +528,8 @@ def _reconciliation_state(
         reason = event_reason
     elif event_type != "speciation" and not node.is_leaf:
         reason = "event_not_speciation"
+    elif has_unmapped_tip:
+        reason = "descendant_mapping_unresolved"
     elif not node.is_leaf:
         orientation, reason = _speciation_orientation(
             node,
@@ -741,6 +748,12 @@ def _iter_reconciliation_rows(
         return
     gene_branch_ids = assign_branch_ids(gene_tree)
     species_branch_ids = assign_branch_ids(species_tree)
+    # NHX can place an ancestor even when a tip below it has no reliable
+    # species assignment. The species mask alone cannot detect such a tip.
+    unmapped_tips = 0
+    for leaf in gene_tree.leaves():
+        if species_node_by_gene_node[leaf] is None:
+            unmapped_tips |= gene_clades.mask_by_node[leaf]
     # The same species masks occur in event, descendant and coverage fields.
     species_csv = cache(species_clades.csv_for_mask)
     lineage_root_by_node = _lineage_roots(gene_tree, event_type_by_node)
@@ -759,6 +772,7 @@ def _iter_reconciliation_rows(
             event_reason_by_node[node],
             species_mask_by_gene_node,
             species_clades,
+            has_unmapped_tip=bool(gene_clades.mask_by_node[node] & unmapped_tips),
         )
         row = _reconciliation_row(
             node,

@@ -215,6 +215,40 @@ def test_invalid_generax_S_annotation_is_not_replaced_by_lca_mapping():
     assert root["reason"] == "nhx_S_not_in_species_tree"
 
 
+@pytest.mark.parametrize(
+    "species,annotation,reason",
+    [
+        (None, "", "species_label_unresolved"),
+        ("absent", "", "species_not_in_species_tree"),
+        ("BC", "[&&NHX:S=BC]", "species_not_in_species_tree"),
+        ("A", "[&&NHX:S=B]", "nhx_S_conflicts_with_species_map"),
+    ],
+)
+def test_nhx_ancestor_cannot_orient_a_contrast_with_an_unmapped_tip(
+    species, annotation, reason
+):
+    gene = Tree(
+        f"((A1:1,X:1{annotation}):1[&&NHX:D=Y:S=A],"
+        "(C1:1,B1:1):1[&&NHX:D=N:S=BC])[&&NHX:D=N:S=R];",
+        parser=1,
+    )
+    table = build_reconciliation_table(
+        gene,
+        Tree("(A:2,(B:1,C:1)BC:1)R;", parser=1),
+        {"A1": "A", "B1": "B", "C1": "C", "X": species},
+        event_source="nhx",
+    ).set_index("descendant_taxa")
+    assert table.loc["X", "reason"] == reason
+    assert table.loc["B1,C1", "eligible"] == "yes"
+    root = table.loc["A1,B1,C1,X"]
+    assert root.mapping_status == "mapped"
+    assert root.event_type == "speciation"
+    assert root.eligible == "no"
+    assert root.reason == "descendant_mapping_unresolved"
+    assert root.coverage_status == "not-applicable"
+    assert root.contrast_numerator_gene_clade_id == ""
+
+
 def test_missing_generax_S_annotation_explicitly_falls_back_to_lca_mapping():
     gene_tree = Tree("(A_g1:1,B_g1:1)[&&NHX:D=N:H=N];", parser=1)
     species_tree = Tree("(A:1,B:1)AB;", parser=1)

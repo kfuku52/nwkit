@@ -84,6 +84,7 @@ from nwkit.regress import (
     RESULT_COLUMNS,
     SENSITIVITY_COLUMNS,
     _build_covariance_components,
+    _positive_semidefinite_factor,
     _profile_covariance_fit,
     fit_reconciled_pgls,
 )
@@ -92,6 +93,7 @@ from nwkit.rsc_diagnostics import (
     ORIGIN_DIAGNOSTIC_COLUMNS,
     build_categorical_origin_diagnostics,
 )
+from nwkit.rsc_matched import MatchedPredictor
 from nwkit.sparse_laplace import (
     ContinuousPredictorUncertainty,
     GmrfPredictorUncertainty,
@@ -684,7 +686,9 @@ def _build_gene_response_contrasts(
         reconciliation_by_id=reconciliation_by_id,
         event_type="speciation",
         eligible_only=False,
-        speciation_coverage=args.speciation_coverage,
+        speciation_coverage=(
+            "any" if args.speciation_coverage == "matched" else args.speciation_coverage
+        ),
         tree_id=args.tree_id,
         sampling_covariance_by_trait=(
             None
@@ -746,6 +750,8 @@ def _fit_candidate_reconciled_model(
         model=args.model,
         response_sampling_covariance=sampling_covariance,
         predictor_sampling_covariance=predictor_sampling_covariance,
+        predictor_metadata=getattr(args, "predictor_metadata", None),
+        predictor_groups=args.predictor_groups,
         predictor_group_uncertainties=predictor_group_uncertainties,
         inference="wald",
         bootstrap_replicates=2,
@@ -813,6 +819,7 @@ def _prepare_gene_parameter_profile(
             model=args.model,
             event_random_effect=args.event_random_effect,
             lineage_random_slope=args.lineage_random_slope,
+            predictor_groups=getattr(args, "predictor_groups", None),
         )
         # Event averaging changes the estimator, not the nuisance likelihood.
         fit = _profile_covariance_fit(
@@ -1616,28 +1623,6 @@ def _attach_evolution_diagnostics(
         ):
             updated.loc[row_index, "boundary_warning"] = "yes"
     return updated
-
-
-def _scaled_symmetric_sampling_covariance(matrix, label):
-    matrix = np.asarray(matrix, dtype=float)
-    if not np.isfinite(matrix).all():
-        raise ValueError("{} must contain finite values.".format(label))
-    _, exponent = math.frexp(float(np.max(np.abs(matrix), initial=0.0)))
-    scaled = np.ldexp(matrix, -exponent)
-    tolerance = np.finfo(float).eps * len(matrix) * 100.0
-    if float(np.max(np.abs(scaled - scaled.T), initial=0.0)) > tolerance:
-        raise ValueError("{} must be symmetric.".format(label))
-    return (scaled + scaled.T) * 0.5, exponent, tolerance
-
-
-def _positive_semidefinite_factor(matrix: np.ndarray, label: str) -> np.ndarray:
-    scaled, exponent, tolerance = _scaled_symmetric_sampling_covariance(matrix, label)
-    eigenvalues, eigenvectors = np.linalg.eigh(scaled)
-    if float(eigenvalues.min(initial=0.0)) < -tolerance:
-        raise ValueError("{} must be positive semidefinite.".format(label))
-    positive = eigenvalues > tolerance
-    roots = np.sqrt(np.ldexp(eigenvalues[positive], exponent % 2))
-    return eigenvectors[:, positive] * np.ldexp(roots, exponent // 2)
 
 
 def _prepare_response_tip_simulator(
@@ -3094,6 +3079,7 @@ def _fit_reconciled_gaussian_responses(
     encoded_predictors,
     predictor_diagnostics,
     sensitivity_omissions,
+    matched_predictor,
 ):
     if not continuous_responses:
         return (
@@ -3134,6 +3120,7 @@ def _fit_reconciled_gaussian_responses(
         confidence_level=raw_args.confidence_level,
         event_weighting=raw_args.event_weighting,
         coverage_policy=raw_args.speciation_coverage,
+        matched_predictor=matched_predictor,
         model=raw_args.model,
         response_sampling_covariance=sampling_covariance,
         predictor_sampling_covariance=predictor_sampling_covariance_for_fit,
@@ -3149,13 +3136,17 @@ def _fit_reconciled_gaussian_responses(
         lineage_leave_one_out=raw_args.lineage_leave_one_out,
         sensitivity_omissions=sensitivity_omissions,
         return_random_effects=True,
-        return_sensitivity=True,
+        return_sensitivity=matched_predictor is None,
         return_fit_state=refit_shape,
         predictor_metadata=encoded_predictors.metadata_by_term,
         predictor_groups=encoded_predictors.groups,
         allow_large_dense=raw_args.allow_large_dense,
     )
-    if refit_shape:
+    if matched_predictor is not None:
+        results, random_effects = fitted
+        sensitivity = None
+        fit_states = {}
+    elif refit_shape:
         results, random_effects, sensitivity, fit_states = fitted
     else:
         results, random_effects, sensitivity = fitted
@@ -3183,6 +3174,35 @@ def _merge_reconciled_result_frames(continuous, non_gaussian, columns):
     if not frames:
         return pd.DataFrame(columns=columns)
     return pd.concat(frames, ignore_index=True).reindex(columns=columns)
+
+
+def _validate_matched_inputs(args, predictors, non_gaussian):
+    if non_gaussian or args.multivariate_responses:
+        raise ValueError("Matched coverage requires univariate Gaussian responses.")
+    if (
+        len(predictors) != 1
+        or args.categorical_predictors
+        or args.ordered_predictors
+        or args.predictor_biological_id is not None
+        or args.predictor_within_variance == "known-se"
+    ):
+        raise ValueError("Matched coverage requires one exact continuous predictor.")
+    if (
+        args.species_evolution_model != "brownian"
+        or args.species_branch_length != "original"
+    ):
+        raise ValueError(
+            "Matched coverage requires Brownian species contrasts with original lengths."
+        )
+    gene_shape = evolution_model_spec(args.gene_evolution_model).parameter_name
+    if gene_shape is not None and args.gene_evolution_parameter in {None, "auto"}:
+        raise ValueError("Matched coverage requires a fixed gene evolution model.")
+    if (
+        args.lineage_leave_one_out
+        or args.origin_leave_one_out
+        or getattr(args, "sensitivity_out", None)
+    ):
+        raise ValueError("Matched coverage does not support sensitivity refits.")
 
 
 def build_regression_pipeline(
@@ -3326,6 +3346,8 @@ def build_regression_pipeline(
     continuous_responses, non_gaussian_response_names = (
         _validate_reconciled_response_modes(raw_args, responses, response_specs)
     )
+    if raw_args.speciation_coverage == "matched":
+        _validate_matched_inputs(raw_args, predictors, non_gaussian_response_names)
     if not continuous_responses and (
         raw_args.lineage_inference != "none" or raw_args.lineage_leave_one_out
     ):
@@ -3345,6 +3367,13 @@ def build_regression_pipeline(
         raw_args,
         species_tree,
         predictors,
+    )
+    matched_predictor = (
+        MatchedPredictor(
+            species_tree, raw_predictor_inputs.values_by_trait[predictors[0]]
+        )
+        if raw_args.speciation_coverage == "matched"
+        else None
     )
     categorical_predictors = parse_name_list(raw_args.categorical_predictors)
     ordered_predictors = parse_ordered_levels(raw_args.ordered_predictors)
@@ -3371,6 +3400,10 @@ def build_regression_pipeline(
         tip_summary=raw_predictor_inputs.tip_summary,
     )
     encoded_predictor_names = encoded_predictors.term_names
+    # Gene-shape candidates (including bootstrap refits) must use the same
+    # sampling model and lineage variance per factor as the final regression.
+    raw_args.predictor_metadata = encoded_predictors.metadata_by_term
+    raw_args.predictor_groups = encoded_predictors.groups
     (
         species_contrasts,
         predictor_sampling_covariance,
@@ -3498,6 +3531,7 @@ def build_regression_pipeline(
         encoded_predictors,
         predictor_diagnostics,
         origin_omissions if raw_args.origin_leave_one_out else [],
+        matched_predictor,
     )
     if non_gaussian_response_names:
         categorical_results, categorical_random_effects = (

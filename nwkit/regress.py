@@ -4,6 +4,7 @@ import math
 import os
 import sys
 import warnings
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -16,6 +17,7 @@ from scipy.stats import chi2
 from scipy.stats import t as student_t
 
 from nwkit.bootstrap_workers import bootstrap_map, validate_bootstrap_workers
+from nwkit.contrast import REPLICATE_CONTRAST_COLUMNS
 from nwkit.event_regression import (
     event_average_estimate,
     event_average_fit,
@@ -25,10 +27,13 @@ from nwkit.event_regression import (
 from nwkit.evolution import evolution_model_spec, validate_evolution_parameter
 from nwkit.gaussian import (
     DiagonalLowRankCovariance,
+    DiagonalSparsePrecisionCovariance,
+    ScaledCovarianceFactor,
     center_response,
     draw_from_factor,
     effective_likelihood_settings,
     factor_diagonal_low_rank_updates,
+    factor_diagonal_sparse_precision_updates,
     factor_logdet,
     finite_mean,
     gaussian_response_units,
@@ -42,6 +47,7 @@ from nwkit.gaussian import (
     restore_gaussian_response_units,
     sample_standard_errors,
     solve_factor,
+    symmetric_average,
     validate_psd_covariance,
 )
 from nwkit.measurement_error import (
@@ -53,6 +59,7 @@ from nwkit.measurement_error import (
 from nwkit.model_matrix import PredictorTerm
 from nwkit.optimization import FitResourceError
 from nwkit.regression_inference import objective_difference
+from nwkit.rsc_matched import MatchedPredictor, _coverage_sets
 from nwkit.sparse_laplace import (
     ContinuousPredictorUncertainty,
     GmrfPredictorUncertainty,
@@ -358,10 +365,14 @@ def _require_columns(dataframe, required, option_name):
         )
 
 
-def _numeric_column(dataframe, column, option_name, *, positive=False):
+def _numeric_column(dataframe, column, option_name, *, positive=False, precise=False):
     try:
-        values = pd.to_numeric(dataframe[column], errors="raise").to_numpy(dtype=float)
-    except (TypeError, ValueError) as exc:
+        series = dataframe[column]
+        # pd.to_numeric can round tiny fixed-point decimal strings to zero.
+        if not precise:
+            series = pd.to_numeric(series, errors="raise")
+        values = series.to_numpy(dtype=float)
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(
             "'{}' column '{}' must contain numeric values.".format(option_name, column)
         ) from exc
@@ -488,7 +499,9 @@ def _evolution_metadata_by_group(dataframe, group_columns):
     return metadata
 
 
-def _prepare_responses(dataframe, responses, coverage_policy):
+def _prepare_responses(dataframe, responses, coverage_policy, *, precise=False):
+    if dataframe is None:
+        raise ValueError("A response contrast table is required.")
     _require_columns(dataframe, RESPONSE_REQUIRED_COLUMNS, "--response-contrasts")
     _selected_traits(dataframe, responses, "--responses", "--response-contrasts")
     selected = dataframe[dataframe["trait"].isin(responses)].copy()
@@ -574,10 +587,17 @@ def _prepare_responses(dataframe, responses, coverage_policy):
             "'--response-contrasts' contains duplicated tree_id/trait/gene_clade_id rows."
         )
     selected["raw_contrast"] = _numeric_column(
-        selected, "raw_contrast", "--response-contrasts"
+        selected,
+        "raw_contrast",
+        "--response-contrasts",
+        precise=precise,
     )
     selected["contrast_variance"] = _numeric_column(
-        selected, "contrast_variance", "--response-contrasts", positive=True
+        selected,
+        "contrast_variance",
+        "--response-contrasts",
+        positive=True,
+        precise=precise,
     )
     selected = _prepare_evolution_metadata(
         selected,
@@ -586,12 +606,20 @@ def _prepare_responses(dataframe, responses, coverage_policy):
     )
     selected["_eligible_for_model"] = selected["eligible"] == "yes"
     selected["_coverage_for_model"] = (
-        True if coverage_policy == "any" else selected["coverage_status"] == "complete"
+        True
+        if coverage_policy in ("any", "matched")
+        else selected["coverage_status"] == "complete"
     )
     return selected
 
 
-def _prepare_predictors(dataframe, predictors):
+def _prepare_predictors(dataframe, predictors, *, matched_predictor=None, exact=False):
+    if dataframe is None:
+        raise ValueError("A predictor contrast table is required.")
+    if exact and set(REPLICATE_CONTRAST_COLUMNS).intersection(dataframe.columns):
+        raise ValueError(
+            "Only exact predictors are supported, without replicate metadata."
+        )
     _require_columns(dataframe, PREDICTOR_REQUIRED_COLUMNS, "--predictor-contrasts")
     _selected_traits(dataframe, predictors, "--predictors", "--predictor-contrasts")
     selected = dataframe[dataframe["trait"].isin(predictors)].copy()
@@ -630,13 +658,18 @@ def _prepare_predictors(dataframe, predictors):
             "'--predictor-contrasts' contains duplicated trait/branch_clade_id rows."
         )
     selected["raw_contrast"] = _numeric_column(
-        selected, "raw_contrast", "--predictor-contrasts"
+        selected,
+        "raw_contrast",
+        "--predictor-contrasts",
+        precise=exact,
     )
     selected = _prepare_evolution_metadata(
         selected,
         "--predictor-contrasts",
         ["tree_id", "trait"],
     )
+    if matched_predictor is not None:
+        matched_predictor._validate_predictors(selected)
     return selected
 
 
@@ -650,6 +683,8 @@ def _predictor_by_event(dataframe, predictors):
                 "descendant_taxa": record["descendant_taxa"],
                 "numerator_clade_id": record["numerator_clade_id"],
                 "denominator_clade_id": record["denominator_clade_id"],
+                "numerator_taxa": record.get("numerator_taxa"),
+                "denominator_taxa": record.get("denominator_taxa"),
                 "values": {},
             },
         )
@@ -683,6 +718,9 @@ def _validate_and_attach_predictors(
     predictor_events,
     predictors,
     predictor_posteriors=None,
+    *,
+    matched_predictor=None,
+    include_observed=False,
 ):
     missing_events = sorted(set(responses["species_event_id"]) - set(predictor_events))
     if missing_events:
@@ -692,6 +730,7 @@ def _validate_and_attach_predictors(
             )
         )
     predictor_values = []
+    observed_sets = []
     for record in responses.to_dict("records"):
         event = predictor_events[record["species_event_id"]]
         if record["species_event_taxa"] != event["descendant_taxa"]:
@@ -709,6 +748,15 @@ def _validate_and_attach_predictors(
                     record["species_event_id"]
                 )
             )
+        if matched_predictor is not None or include_observed:
+            observed, full = _coverage_sets(record, event)
+            if include_observed:
+                observed_sets.append(observed)
+            if matched_predictor is not None:
+                predictor_values.append(
+                    [matched_predictor._row_contrast(record, observed, full)]
+                )
+                continue
         predictor_values.append(
             [
                 (
@@ -725,6 +773,8 @@ def _validate_and_attach_predictors(
         )
     attached = responses.copy()
     attached["_predictor_values"] = predictor_values
+    if include_observed:
+        attached["_observed_sets"] = observed_sets
     return attached
 
 
@@ -877,6 +927,9 @@ def _sampling_factor_for_model(selected, contrast_ids, label, model_label):
     factor = sparse.csr_matrix(
         (values, (rows, columns)), shape=(len(contrast_ids), len(latent_ids))
     )
+    # Explicit zero rows certify coverage of the selected contrasts in the
+    # sidecar. They must not turn a zero covariance into a sampling effect.
+    factor.eliminate_zeros()
     return DiagonalLowRankCovariance(np.zeros(len(contrast_ids)), factor)
 
 
@@ -964,6 +1017,9 @@ def _prepare_predictor_posteriors(
     predictor_contrasts,
     predictors,
     sampling_covariance,
+    *,
+    predictor_metadata=None,
+    grouped_uncertainties=(),
 ):
     if sampling_covariance is None:
         return {}
@@ -981,7 +1037,22 @@ def _prepare_predictor_posteriors(
     )
     posteriors = {}
     available_traits = set(sampling_covariance["trait"])
-    missing_traits = sorted(set(predictors) - available_traits)
+    # Raw factor columns are either exact or have joint loadings. They do
+    # not require an additional scalar sampling table when another predictor
+    # has replicates. Precomputed scalar inputs still require full coverage.
+    grouped_terms = {
+        term for group in grouped_uncertainties for term in group["term_names"]
+    }
+    if available_traits & grouped_terms:
+        raise ValueError(
+            "A predictor cannot have both scalar and grouped sampling covariance."
+        )
+    missing_traits = sorted(
+        name
+        for name in set(predictors) - available_traits - grouped_terms
+        if predictor_metadata is None
+        or predictor_metadata[name].kind not in {"categorical", "ordered"}
+    )
     if missing_traits:
         raise ValueError(
             "Predictor sampling covariance is missing selected trait(s): {}.".format(
@@ -989,6 +1060,8 @@ def _prepare_predictor_posteriors(
             )
         )
     for predictor in predictors:
+        if predictor not in available_traits:
+            continue
         rows = prepared[prepared["trait"] == predictor].copy()
         rows = rows.sort_values("branch_clade_id", kind="stable")
         tree_id = str(rows.iloc[0]["tree_id"])
@@ -1005,6 +1078,17 @@ def _prepare_predictor_posteriors(
         )
         contrast_variance = rows["contrast_variance"].to_numpy(dtype=float)
         observed = rows["raw_contrast"].to_numpy(dtype=float)
+        if _covariance_is_zero(covariance):
+            # The conditioned predictor is observed exactly. Its marginal
+            # zero-mean ML rate still belongs in the diagnostics. Do not ask
+            # the sparse conditioner to factor an empty latent space.
+            with np.errstate(over="ignore", under="ignore"):
+                scaled = observed / np.sqrt(contrast_variance) / math.sqrt(len(rows))
+                rate = float(scaled @ scaled)
+            if not math.isfinite(rate) or (rate == 0.0 and np.any(observed)):
+                raise ValueError("Predictor evolutionary rate is out of range.")
+            posteriors[predictor] = {"posterior": None, "exact_rate": rate}
+            continue
         if isinstance(covariance, DiagonalLowRankCovariance):
             posterior = fit_factor_latent_predictor(
                 observed,
@@ -1050,8 +1134,30 @@ def _prepare_predictor_posteriors(
     return posteriors
 
 
+def _scaled_symmetric_sampling_covariance(matrix, label):
+    matrix = np.asarray(matrix, dtype=float)
+    if not np.isfinite(matrix).all():
+        raise ValueError("{} must contain finite values.".format(label))
+    _, exponent = math.frexp(float(np.max(np.abs(matrix), initial=0.0)))
+    scaled = np.ldexp(matrix, -exponent)
+    tolerance = np.finfo(float).eps * len(matrix) * 100.0
+    if float(np.max(np.abs(scaled - scaled.T), initial=0.0)) > tolerance:
+        raise ValueError("{} must be symmetric.".format(label))
+    return (scaled + scaled.T) * 0.5, exponent, tolerance
+
+
+def _positive_semidefinite_factor(matrix: np.ndarray, label: str) -> np.ndarray:
+    scaled, exponent, tolerance = _scaled_symmetric_sampling_covariance(matrix, label)
+    eigenvalues, eigenvectors = np.linalg.eigh(scaled)
+    if float(eigenvalues.min(initial=0.0)) < -tolerance:
+        raise ValueError("{} must be positive semidefinite.".format(label))
+    positive = eigenvalues > tolerance
+    roots = np.sqrt(np.ldexp(eigenvalues[positive], exponent % 2))
+    return eigenvectors[:, positive] * np.ldexp(roots, exponent // 2)
+
+
 def _covariance_factor(covariance):
-    symmetric = (np.asarray(covariance, dtype=float) + np.asarray(covariance).T) / 2.0
+    symmetric = symmetric_average(np.asarray(covariance, dtype=float))
     diagonal = np.diag(symmetric)
     if np.array_equal(symmetric, np.diag(diagonal)):
         if np.any(diagonal < 0.0):
@@ -1059,17 +1165,7 @@ def _covariance_factor(covariance):
                 "Predictor posterior covariance is not positive semidefinite."
             )
         return np.sqrt(diagonal)
-    eigenvalues, eigenvectors = np.linalg.eigh(symmetric)
-    tolerance = (
-        np.finfo(float).eps
-        * max(1.0, float(np.max(np.abs(symmetric))))
-        * max(1, len(symmetric))
-        * 100.0
-    )
-    if float(eigenvalues.min()) < -tolerance:
-        raise ValueError("Predictor posterior covariance is not positive semidefinite.")
-    positive = eigenvalues > tolerance
-    return eigenvectors[:, positive] * np.sqrt(eigenvalues[positive])
+    return _positive_semidefinite_factor(symmetric, "Predictor posterior covariance")
 
 
 def _predictor_uncertainties_for_rows(rows, predictors, posteriors):
@@ -1108,12 +1204,13 @@ def _grouped_predictor_uncertainties_for_rows(rows, states):
             )
         indices = [state["event_index"][event_id] for event_id in event_ids]
         uncertainty = state["uncertainty"]
+        factors = tuple(factor[indices] for factor in uncertainty.factors)
+        if not any(np.any(factor.data) for factor in factors):
+            continue
         selected.append(
             {
                 **state,
-                "uncertainty": JointPredictorUncertainty(
-                    factors=tuple(factor[indices] for factor in uncertainty.factors)
-                ),
+                "uncertainty": JointPredictorUncertainty(factors=factors),
             }
         )
     return selected
@@ -1441,7 +1538,11 @@ def _profile_component_representation(
             working_fixed_covariance = np.asarray(
                 fixed_covariance.diagonal, dtype=float
             ).copy()
-            fixed_updates = [fixed_covariance.low_rank]
+            fixed_updates = (
+                []
+                if _covariance_is_zero(fixed_covariance)
+                else [fixed_covariance.low_rank]
+            )
         else:
             working_fixed_covariance = (
                 fixed_covariance.copy()
@@ -1582,10 +1683,7 @@ def _whitened_regression(design, response, return_details):
     gram = design.T @ design
     sign, logdet = np.linalg.slogdet(gram)
     if sign <= 0.0 or _ill_conditioned_gram(gram):
-        basis, triangular, order = qr(
-            design, mode="economic", pivoting=True, check_finite=False
-        )
-        return _pivoted_regression(basis, triangular, order, response, return_details)
+        return _pivoted_regression(design, response, return_details)
     beta = np.linalg.solve(gram, design.T @ response)
     return beta, np.linalg.inv(gram) if return_details else None, logdet
 
@@ -1607,7 +1705,10 @@ def _ill_conditioned_gram(gram):
     return eigenvalues[0] <= math.sqrt(np.finfo(float).eps) * eigenvalues[-1]
 
 
-def _pivoted_regression(basis, triangular, order, response, return_details):
+def _pivoted_regression(design, response, return_details):
+    basis, triangular, order = qr(
+        design, mode="economic", pivoting=True, check_finite=False
+    )
     diagonal = np.abs(np.diag(triangular))
     if len(diagonal) != len(order) or diagonal[-1] <= (
         np.finfo(float).eps * max(basis.shape) * diagonal[0]
@@ -1626,6 +1727,16 @@ def _pivoted_regression(basis, triangular, order, response, return_details):
 def _structured_gls_coefficients(cholesky, design, response, inverse_design, details):
     gram = design.T @ inverse_design
     sign, logdet = np.linalg.slogdet(gram)
+    # A very short contrast can dominate X'V^-1 X and hide an estimable
+    # direction. Whiten by row, without constructing a dense covariance.
+    if (
+        isinstance(cholesky, np.ndarray)
+        and cholesky.ndim == 1
+        and (sign <= 0.0 or _ill_conditioned_gram(gram))
+    ):
+        return _pivoted_regression(
+            design / cholesky[:, None], response / cholesky, details
+        )
     if sign <= 0.0:
         raise np.linalg.LinAlgError("The weighted regression design is singular.")
     beta = np.linalg.solve(
@@ -1673,6 +1784,26 @@ def _profile_response(working_response, design, sampling_diagonal, *, structured
         response_scale,
         (lower_variance, upper_variance),
     )
+
+
+def _short_branch_scale_start(residual, design, component, upper_variance, count):
+    """Check whether the ordinary scale range covers a diagonal GLS fit."""
+    if component is None or (component.ndim == 2 and not is_diagonal(component)):
+        return None
+    diagonal = component if component.ndim == 1 else np.diag(component)
+    if np.any(diagonal <= 0.0):
+        return None
+    sd = np.sqrt(diagonal)
+    weighted = residual / sd
+    # Fitting the slopes can only decrease this sum of squares. Avoid a
+    # second solve when the ordinary range already covers it.
+    if weighted @ weighted <= upper_variance:
+        return None
+    whitened = design / sd[:, None]
+    beta = np.linalg.lstsq(whitened, weighted, rcond=None)[0]
+    error = weighted - whitened @ beta
+    rss = float(error @ error)
+    return rss / count if rss > upper_variance else None
 
 
 def _profile_covariance_fit(
@@ -1731,7 +1862,7 @@ def _profile_covariance_fit(
         )
         fixed_updates = (
             [rescale_gaussian_covariance(fixed_covariance, -response_exponent).low_rank]
-            if isinstance(fixed_covariance, DiagonalLowRankCovariance)
+            if fixed_updates
             else []
         )
     ordinary_residual, ordinary_beta, beta_offset, response_scale, variance_bounds = (
@@ -1747,10 +1878,6 @@ def _profile_covariance_fit(
         None if structured_model else np.column_stack((design, ordinary_residual))
     )
     need_grouped_covariance = likelihood_groups is not None
-    bounds = [(math.log(lower_variance), math.log(upper_variance))] * len(
-        normalized_components
-    )
-
     factor_updates = (
         prepare_grouped_profile_factor(list(normalized_factors.values()))
         if structured_model and not fixed_updates
@@ -1859,8 +1986,12 @@ def _profile_covariance_fit(
             raise ValueError(
                 "Variance-component closed-form fit produced an invalid covariance."
             )
-        optimum = float(unit_fit["quadratic"]) / effective_likelihood_count
-        optimum = float(np.clip(optimum, lower_variance, upper_variance))
+        # The exact scale uses the *whitened* residual sum of squares. A
+        # search ceiling based on ordinary residuals can be arbitrarily low
+        # for short branches. Keep the limiting floor for an exact fit.
+        optimum = max(
+            float(unit_fit["quadratic"]) / effective_likelihood_count, lower_variance
+        )
         details = evaluate(np.log(np.asarray([optimum])), return_details=True)
         if not isinstance(details, dict):
             raise ValueError(
@@ -1869,9 +2000,8 @@ def _profile_covariance_fit(
         details["optimizer_converged"] = True
         details["optimizer_message"] = "closed-form single-scale covariance fit"
         details["reml"] = bool(reml)
-        details["boundary_warning"] = bool(
-            optimum <= lower_variance * 10.0 or optimum >= upper_variance / 10.0
-        )
+        details["upper_variance"] = np.finfo(float).max
+        details["boundary_warning"] = bool(optimum <= lower_variance * 10.0)
         return restore_gaussian_response_units(
             details, response_exponent, effective_likelihood_count
         )
@@ -1888,6 +2018,32 @@ def _profile_covariance_fit(
         ),
         np.log(np.repeat(max(response_scale, lower_variance), len(components))),
     ]
+    # Short branches can require much more evolutionary variance than
+    # ordinary residuals suggest, even with sampling or random effects.
+    # Keep all ordinary starts and compare under the full likelihood.
+    diagonal_start = _short_branch_scale_start(
+        ordinary_residual,
+        design,
+        normalized_components[0][1],
+        upper_variance,
+        effective_likelihood_count,
+    )
+    if diagonal_start is not None:
+        extra_start = starts[0].copy()
+        extra_start[0] = math.log(diagonal_start)
+        starts.append(extra_start)
+        if len(extra_start) > 1:
+            # The diagonal fit itself can be optimal. An interior start
+            # alone need not reach the zero random-effect boundary.
+            boundary_start = extra_start.copy()
+            boundary_start[1:] = math.log(lower_variance)
+            starts.append(boundary_start)
+        upper_variance = max(
+            upper_variance, min(diagonal_start * 1e6, np.finfo(float).max)
+        )
+    bounds = [(math.log(lower_variance), math.log(upper_variance))] * len(
+        normalized_components
+    )
     if starting_log_variances is not None:
         starts.insert(0, np.asarray(starting_log_variances, dtype=float))
     candidates = []
@@ -2120,6 +2276,199 @@ def _studentized_bootstrap_coefficients(
     )
 
 
+def _scale_loading_rows(loading, scale):
+    if sparse.issparse(loading):
+        return loading.multiply(scale[:, None]).tocsr()
+    return loading * (scale if loading.ndim == 1 else scale[:, None])
+
+
+def _scale_contrast_covariance(covariance, scale):
+    """Apply D C D without expanding a diagonal or a sparse factor."""
+    if isinstance(covariance, DiagonalLowRankCovariance):
+        return DiagonalLowRankCovariance(
+            covariance.diagonal * scale * scale,
+            _scale_loading_rows(covariance.low_rank, scale),
+        )
+    return _scale_loading_rows(covariance, scale) * scale
+
+
+def _restore_eiv_rows(covariance, factor, inverse_scale):
+    """Restore the covariance and its solve/draw factor to raw contrast units."""
+    if isinstance(factor, ScaledCovarianceFactor):
+        working = rescale_gaussian_covariance(covariance, -factor.exponent)
+        restored, inner = _restore_eiv_rows(working, factor.factor, inverse_scale)
+        return rescale_gaussian_covariance(restored, factor.exponent), replace(
+            factor, factor=inner
+        )
+    if isinstance(covariance, DiagonalSparsePrecisionCovariance):
+        marginal = covariance.marginal_diagonal
+        restored = replace(
+            covariance,
+            diagonal=covariance.diagonal * inverse_scale * inverse_scale,
+            loading=_scale_loading_rows(covariance.loading, inverse_scale),
+            marginal_diagonal=(
+                None if marginal is None else marginal * inverse_scale * inverse_scale
+            ),
+        )
+        return restored, factor_diagonal_sparse_precision_updates(
+            restored.diagonal,
+            [(restored.loading, restored.precision, factor.prior_precision_factor)],
+        )
+    restored = _scale_contrast_covariance(covariance, inverse_scale)
+    if isinstance(factor, np.ndarray):
+        return restored, _scale_loading_rows(factor, inverse_scale)
+    return restored, factor_diagonal_low_rank_updates(
+        restored.diagonal, [restored.low_rank]
+    )
+
+
+def _eiv_predictor_units(state, columns, powers):
+    """Apply the design's column units to the latent predictor loadings."""
+    if isinstance(state, JointPredictorUncertainty):
+        factors = tuple(
+            factor * math.ldexp(1.0, int(powers[column]))
+            for factor, column in zip(state.factors, columns, strict=True)
+        )
+        return replace(state, factors=factors)
+    if isinstance(state, (ContinuousPredictorUncertainty, GmrfPredictorUncertainty)):
+        scale = state.row_scale
+        if scale is None:
+            scale = np.ones(len(state.observation_index))
+        return replace(state, row_scale=np.ldexp(scale, powers[columns]))
+    return np.ldexp(state, 2 * powers[columns])
+
+
+def _fit_eiv_in_predictor_units(
+    response, design, uncertainties, columns, fixed, components, **options
+):
+    # The conditional information uses a finite-difference step of
+    # h * max(1, |beta|), h = eps**(1/4). Balance coefficient units outside
+    # [sqrt(h), 1/sqrt(h)] to avoid both coarse steps and flat gradients.
+    y, sampling, _ = gaussian_response_units(response, _covariance_diagonal(fixed))
+    magnitude = max(np.max(np.abs(y)), math.sqrt(np.max(sampling)))
+    _, response_power = math.frexp(magnitude)
+    _, design_powers = np.frexp(np.max(np.abs(design), axis=0))
+    powers = response_power - design_powers
+    powers[np.abs(powers) <= -math.log2(np.finfo(float).eps) / 8] = 0
+    if not np.any(powers):
+        return fit_conditional_eiv_gaussian(
+            response, design, uncertainties, columns, fixed, components, **options
+        )
+    scaled = [
+        _eiv_predictor_units(state, terms, powers)
+        for state, terms in zip(uncertainties, columns, strict=True)
+    ]
+    # Only the slopes change units. The log variance parameters do not.
+    shifts = np.pad(powers, (0, len(components)))
+    if options.get("starting_parameters") is not None:
+        options["starting_parameters"] = np.ldexp(
+            options["starting_parameters"], -shifts
+        )
+    fit = fit_conditional_eiv_gaussian(
+        response,
+        np.ldexp(design, powers),
+        scaled,
+        columns,
+        fixed,
+        components,
+        **options,
+    )
+    try:
+        with np.errstate(over="raise", under="ignore"):
+            fit["parameters"] = np.ldexp(fit["parameters"], shifts)
+            fit["parameter_covariance"] = np.ldexp(
+                fit["parameter_covariance"], shifts[:, None] + shifts
+            )
+            fit["beta"] = np.ldexp(fit["beta"], powers)
+            fit["beta_covariance"] = np.ldexp(
+                fit["beta_covariance"], powers[:, None] + powers
+            )
+    except FloatingPointError as exc:
+        raise ValueError(
+            "EIV estimates exceed the range of the predictor units."
+        ) from exc
+    covariance_for_beta = fit["covariance_for_beta"]
+    fit["covariance_for_beta"] = lambda beta: covariance_for_beta(
+        np.ldexp(beta, -powers)
+    )
+    return fit
+
+
+def _fit_reconciled_eiv(
+    response, design, uncertainties, columns, fixed, components, **options
+):
+    # A lineage null model numbers a single retained column with an integer.
+    # Joint loadings need a sequence of coefficients even for a binary factor.
+    columns = [
+        (term,)
+        if isinstance(state, JointPredictorUncertainty) and isinstance(term, int)
+        else term
+        for state, term in zip(uncertainties, columns, strict=True)
+    ]
+    # The conditional ML search spans 1e6 times the ordinary residual scale.
+    # The ratio of diagonal GLS to ordinary residual scales is bounded by
+    # mean(q)/min(q). When this can exceed the range, work in units with a
+    # constant evolutionary diagonal, including in all null/bootstrap fits.
+    name, q = components[0]
+    if name != "evolutionary_rate" or np.min(q) >= finite_mean(q) / 1e6:
+        return _fit_eiv_in_predictor_units(
+            response, design, uncertainties, columns, fixed, components, **options
+        )
+    scale = math.sqrt(float(np.min(q))) / np.sqrt(q)
+    scaled_components = [
+        (key, None if matrix is None else _scale_contrast_covariance(matrix, scale))
+        for key, matrix in components
+    ]
+    options["component_factors"] = {
+        key: _scale_loading_rows(loading, scale)
+        for key, loading in (options.get("component_factors") or {}).items()
+    }
+    scaled_uncertainties = [
+        replace(
+            state,
+            row_scale=scale if state.row_scale is None else scale * state.row_scale,
+        )
+        if isinstance(
+            state,
+            (
+                ContinuousPredictorUncertainty,
+                JointPredictorUncertainty,
+                GmrfPredictorUncertainty,
+            ),
+        )
+        else _scale_contrast_covariance(state, scale)
+        for state in uncertainties
+    ]
+    # log |D C D| = log |C| + 2 log |D|. The design, covariance and
+    # response all receive D, so beta and the component rates are unchanged.
+    options["likelihood_logdet_offset"] = options.get(
+        "likelihood_logdet_offset", 0.0
+    ) + 2.0 * float(np.sum(np.log(scale)))
+    fit = _fit_eiv_in_predictor_units(
+        response * scale,
+        design * scale[:, None],
+        scaled_uncertainties,
+        columns,
+        _scale_contrast_covariance(fixed, scale),
+        scaled_components,
+        **options,
+    )
+    inverse_scale = 1.0 / scale
+    fit["residual"] *= inverse_scale
+    fit["inverse_residual"] *= scale
+    fit["covariance"], fit["cholesky"] = _restore_eiv_rows(
+        fit["covariance"], fit["cholesky"], inverse_scale
+    )
+    covariance_for_beta = fit["covariance_for_beta"]
+
+    def raw_covariance_for_beta(beta):
+        covariance, factor = covariance_for_beta(beta)
+        return _restore_eiv_rows(covariance, factor, inverse_scale)
+
+    fit["covariance_for_beta"] = raw_covariance_for_beta
+    return fit
+
+
 def _fit_profile_or_eiv(
     response,
     design,
@@ -2142,7 +2491,7 @@ def _fit_profile_or_eiv(
             starting_parameters = np.concatenate(
                 [starting_fit["beta"], starting_fit["log_variances"]]
             )
-        return fit_conditional_eiv_gaussian(
+        return _fit_reconciled_eiv(
             response,
             design,
             predictor_uncertainties,
@@ -2398,6 +2747,27 @@ def _parametric_bootstrap_likelihood_ratio(
     return _empirical_tail_probability(statistics, observed_statistic)
 
 
+def _lineage_whitening(design, weights):
+    """Return W with W W' equal to the inverse event second moment."""
+    maxima = np.max(np.abs(design), axis=0)
+    if np.any(maxima == 0.0):
+        return None
+    _, exponents = np.frexp(maxima)
+    # Keep the symmetric inverse root when possible. If the units of
+    # different columns obscure rank, equilibrate them before testing it.
+    for powers in (np.full_like(exponents, exponents.max()), exponents):
+        scaled = np.ldexp(design, -powers)
+        moment = scaled.T @ (weights[:, None] * scaled) / float(np.sum(weights))
+        eigenvalues, eigenvectors = np.linalg.eigh((moment + moment.T) / 2.0)
+        tolerance = (
+            np.finfo(float).eps * np.max(np.abs(moment)) * len(exponents) * 1000.0
+        )
+        if eigenvalues.min() > tolerance:
+            root = (eigenvectors * (1.0 / np.sqrt(eigenvalues))) @ eigenvectors.T
+            return np.ldexp(root, -powers[:, None])
+    return None
+
+
 def _build_covariance_components(
     design,
     evolutionary_variances,
@@ -2419,9 +2789,6 @@ def _build_covariance_components(
     predictor_groups=None,
 ):
     n_observations = len(design)
-    balance = np.ones(n_observations, dtype=float)
-    if event_weighting == "event":
-        balance = np.sqrt(event_counts[event_inverse].astype(float))
     fixed_covariance = (
         DiagonalLowRankCovariance(
             np.asarray(sampling_covariance.diagonal, dtype=float).copy(),
@@ -2488,35 +2855,20 @@ def _build_covariance_components(
                 ),
                 shape=(n_observations, len(unique_lineages)),
             )
-            information_weights = 1.0 / np.square(balance)
+            # The auxiliary likelihood is common to both estimands. Every
+            # species event contributes once to the predictor second moment.
+            information_weights = 1.0 / event_counts[event_inverse]
             predictor_index = {
                 predictor: index for index, predictor in enumerate(predictors)
             }
             for source, terms in predictor_groups.items():
                 indices = [predictor_index[term] for term in terms]
                 group_design = design[:, indices]
-                second_moment = (
-                    group_design.T
-                    @ (information_weights[:, None] * group_design)
-                    / float(np.sum(information_weights))
-                )
-                eigenvalues, eigenvectors = np.linalg.eigh(
-                    (second_moment + second_moment.T) / 2.0
-                )
-                tolerance = (
-                    np.finfo(float).eps
-                    * max(1.0, float(np.max(np.abs(second_moment))))
-                    * max(1, len(indices))
-                    * 1000.0
-                )
-                if float(eigenvalues.min()) <= tolerance:
+                whitening = _lineage_whitening(group_design, information_weights)
+                if whitening is None:
                     identifiable = False
-                    whitening = None
                     lineage_factor = sparse.csr_matrix((n_observations, 0))
                 else:
-                    whitening = (
-                        eigenvectors * (1.0 / np.sqrt(eigenvalues))
-                    ) @ eigenvectors.T
                     normalized_design = group_design @ whitening
                     latent_designs = [
                         base_lineage_design.multiply(
@@ -2603,21 +2955,25 @@ def _predictor_measurement_result_fields(
             "predictor_rate_boundary_warning": "not-applicable",
             "measurement_error_model": "latent-predictor",
         }
-    if predictor not in predictor_posteriors:
+    state = predictor_posteriors.get(predictor, {})
+    posterior = state.get("posterior")
+    if posterior is None:
+        rate = state.get("exact_rate")
+        exact = rate is not None
         return {
-            "mean_predictor_sampling_variance": "",
-            "mean_latent_predictor_variance": "",
-            "predictor_uncertainty_fraction": "",
-            "predictor_evolutionary_rate": "",
-            "predictor_rate_optimizer_converged": "",
-            "predictor_rate_optimizer_message": "",
-            "predictor_rate_boundary_warning": "",
+            "mean_predictor_sampling_variance": 0.0 if exact else "",
+            "mean_latent_predictor_variance": 0.0 if exact else "",
+            "predictor_uncertainty_fraction": 0.0 if exact else "",
+            "predictor_evolutionary_rate": rate if exact else "",
+            "predictor_rate_optimizer_converged": "yes" if exact else "",
+            "predictor_rate_optimizer_message": "closed-form exact predictor"
+            if exact
+            else "",
+            "predictor_rate_boundary_warning": "no" if exact else "",
             "measurement_error_model": (
                 "response-only" if mean_response_sampling_variance > 0.0 else "none"
             ),
         }
-    state = predictor_posteriors[predictor]
-    posterior = state["posterior"]
     uncertainty = predictor_uncertainties[predictor]
     if isinstance(uncertainty, ContinuousPredictorUncertainty):
         selected_factor = uncertainty.factor[uncertainty.observation_index]
@@ -3119,6 +3475,88 @@ def _summarize_gaussian_coefficient(
     return statistic, p_value, lower, upper, inference_status
 
 
+def _n_contributing_lineages(rows):
+    """Count lineages with nonzero raw x in a validated single-predictor design."""
+    x = rows["_predictor_values"].str[0]
+    return rows.loc[x != 0.0, "lineage_clade_id"].nunique()
+
+
+def _warn_matched_reml_single_lineage(
+    rows, model_id, coverage_policy, reml, use_lineage
+):
+    if (
+        coverage_policy == "matched"
+        and reml
+        and use_lineage
+        and _n_contributing_lineages(rows) == 1
+    ):
+        warnings.warn(
+            f"Model '{model_id}' has nonzero x in only one lineage. REML projects "
+            "out the only nonzero random slope column along with the fixed predictor, "
+            "leaving the lineage slope variance unidentified.",
+            RuntimeWarning,
+            stacklevel=4,
+        )
+
+
+def _matched_fit_units(design, coverage_policy):
+    """Keep the design and its inverse safe to square for a single slope."""
+    if coverage_policy != "matched":
+        return design, 0
+    _, power = math.frexp(float(np.max(np.abs(design))))
+    if 2 * abs(power) < sys.float_info.max_exp - 2:
+        return design, 0
+    return np.ldexp(design, -power), power
+
+
+def _restore_matched_units(rows, effects, state, design, power, reml):
+    if not power:
+        return
+
+    def restore(row, key, exponent):
+        try:
+            value = math.ldexp(row[key], -exponent)
+        except OverflowError as exc:
+            raise ValueError(
+                f"{key} exceeds the range of the supplied predictor units."
+            ) from exc
+        if value == 0 and row[key] != 0:
+            raise ValueError(f"{key} underflows in the supplied predictor units.")
+        row[key] = value
+
+    for row in rows:
+        restore(row, "lineage_slope_variance", 2 * power)
+        if row["coefficient"] == "":  # Lineage tests have their own ML objective.
+            continue
+        for key in (
+            "coefficient",
+            "standard_error",
+            "confidence_interval_lower",
+            "confidence_interval_upper",
+        ):
+            restore(row, key, power)
+        if reml:
+            # REML includes half the log determinant of X' C^-1 X.
+            row["log_likelihood"] -= power * math.log(2)
+    for row in effects:
+        if row["effect_type"] == "lineage_slope":
+            restore(row, "variance_component", 2 * power)
+            for key in (
+                "conditional_mode",
+                "conditional_standard_error",
+                "conditional_interval_lower",
+                "conditional_interval_upper",
+                "total_coefficient",
+                "total_standard_error",
+                "total_interval_lower",
+                "total_interval_upper",
+            ):
+                restore(row, key, power)
+    if state is not None:
+        state["design"] = design
+        state["beta"] = np.ldexp(state["beta"], -power)
+
+
 def _fit_covariance_model(
     dataframe,
     predictors,
@@ -3150,7 +3588,8 @@ def _fit_covariance_model(
     response = str(dataframe.iloc[0]["trait"])
     model_id = _model_id(tree_id, response)
     response_values = dataframe["raw_contrast"].to_numpy(dtype=float)
-    design = np.asarray(dataframe["_predictor_values"].tolist(), dtype=float)
+    raw_design = np.asarray(dataframe["_predictor_values"].tolist(), dtype=float)
+    design, design_power = _matched_fit_units(raw_design, coverage_policy)
     evolutionary_variances = dataframe["contrast_variance"].to_numpy(dtype=float)
     event_ids = dataframe["species_event_id"].to_numpy(dtype=str)
     lineage_ids = dataframe["lineage_clade_id"].to_numpy(dtype=str)
@@ -3207,6 +3646,9 @@ def _fit_covariance_model(
             "Lineage inference was requested but lineage random slopes are not "
             "identifiable for model '{}'.".format(model_id)
         )
+    _warn_matched_reml_single_lineage(
+        dataframe, model_id, coverage_policy, reml, use_lineage
+    )
     likelihood_observations = n_observations
     likelihood_groups = None
     likelihood_logdet_offset = 0.0
@@ -3226,7 +3668,7 @@ def _fit_covariance_model(
     if balanced_predictor_uncertainties:
         eiv_components = components
         eiv_fixed_covariance = fixed_covariance
-        fit = fit_conditional_eiv_gaussian(
+        fit = _fit_reconciled_eiv(
             response_values,
             design,
             balanced_predictor_uncertainties,
@@ -3559,7 +4001,24 @@ def _fit_covariance_model(
         }
     else:
         fit_state = None
+    _restore_matched_units(
+        rows, random_effect_rows, fit_state, raw_design, design_power, effective_reml
+    )
     return rows, random_effect_rows, fit_state
+
+
+def _validate_rsc_coverage(coverage_policy, matched_predictor):
+    if coverage_policy == "matched":
+        if not isinstance(matched_predictor, MatchedPredictor):
+            raise ValueError(
+                "Matched coverage requires matched_predictor=MatchedPredictor(tree, values)."
+            )
+    elif coverage_policy not in ("complete", "any"):
+        raise ValueError(
+            f"Unsupported coverage policy (coverage_policy): {coverage_policy}."
+        )
+    elif matched_predictor is not None:
+        raise ValueError("matched_predictor requires coverage_policy='matched'.")
 
 
 def _validate_reconciled_pgls_options(
@@ -3567,6 +4026,7 @@ def _validate_reconciled_pgls_options(
     confidence_level=0.95,
     event_weighting="event",
     coverage_policy="complete",
+    matched_predictor=None,
     model="hierarchical",
     response_sampling_covariance=None,
     predictor_sampling_covariance=None,
@@ -3584,8 +4044,7 @@ def _validate_reconciled_pgls_options(
         raise ValueError("confidence_level must be between zero and one.")
     if event_weighting not in {"event", "contrast"}:
         raise ValueError("Unsupported event weighting: {}.".format(event_weighting))
-    if coverage_policy not in {"complete", "any"}:
-        raise ValueError("Unsupported coverage policy: {}.".format(coverage_policy))
+    _validate_rsc_coverage(coverage_policy, matched_predictor)
     if model not in {"hierarchical", "cluster-hc1", "replicate-reml"}:
         raise ValueError("Unsupported PGLS model: {}.".format(model))
     if inference not in {"parametric-bootstrap", "studentized-bootstrap", "wald"}:
@@ -3815,6 +4274,7 @@ def _reconciled_return_value(
     random_effects,
     sensitivity,
     fit_states,
+    support_rows,
     *,
     return_random_effects,
     return_sensitivity,
@@ -3827,6 +4287,8 @@ def _reconciled_return_value(
         outputs.append(sensitivity)
     if return_fit_state:
         outputs.append(fit_states)
+    if support_rows is not None:
+        outputs.append(pd.DataFrame(support_rows))
     return outputs[0] if len(outputs) == 1 else tuple(outputs)
 
 
@@ -4030,6 +4492,7 @@ def fit_reconciled_pgls(
     event_weighting=None,
     regression_estimand=None,
     coverage_policy="complete",
+    matched_predictor=None,
     model="hierarchical",
     response_sampling_covariance=None,
     predictor_sampling_covariance=None,
@@ -4046,17 +4509,25 @@ def fit_reconciled_pgls(
     return_random_effects=False,
     return_sensitivity=False,
     return_fit_state=False,
+    return_support=False,
     predictor_metadata=None,
     predictor_groups=None,
     predictor_group_uncertainties=None,
     allow_large_dense=False,
 ):
+    """Fit reconciled contrasts, optionally matching one exact species predictor.
+
+    For coverage_policy="matched" supply a MatchedPredictor and full Brownian
+    species contrasts. return_support appends a detailed event-average support
+    DataFrame after any other requested outputs. See RSC_EVENT_SUPPORT.md.
+    """
     validate_bootstrap_workers(bootstrap_workers)
     event_weighting = resolve_event_weighting(event_weighting, regression_estimand)
     _validate_reconciled_pgls_options(
         confidence_level=confidence_level,
         event_weighting=event_weighting,
         coverage_policy=coverage_policy,
+        matched_predictor=matched_predictor,
         model=model,
         response_sampling_covariance=response_sampling_covariance,
         predictor_sampling_covariance=predictor_sampling_covariance,
@@ -4074,13 +4545,39 @@ def fit_reconciled_pgls(
     predictors = _unique_trait_names(predictors, "predictors")
     predictor_metadata = _normalize_predictor_metadata(predictors, predictor_metadata)
     predictor_groups = _normalize_predictor_groups(predictors, predictor_groups)
+    exact_design = matched_predictor is not None or return_support
+    if exact_design:
+        if model == "cluster-hc1" or event_weighting != "event":
+            raise ValueError(
+                "Matched coverage and support require event-average hierarchical or replicate-reml fits."
+            )
+        if (
+            len(predictors) != 1
+            or predictor_metadata[predictors[0]].kind != "continuous"
+            or predictor_sampling_covariance is not None
+            or predictor_group_uncertainties
+        ):
+            raise ValueError(
+                "Matched coverage and support require one exact continuous predictor without replicate metadata or EIV."
+            )
+    if matched_predictor is not None and (
+        lineage_leave_one_out or sensitivity_omissions or return_sensitivity
+    ):
+        raise ValueError(
+            "Matched coverage does not support sensitivity refits. Use return_support for event deletions."
+        )
     predictor_group_uncertainties = _normalize_grouped_uncertainties(
         predictor_group_uncertainties, predictors, model, predictor_groups
     )
     prepared_responses = _prepare_responses(
-        response_contrasts, responses, coverage_policy
+        response_contrasts, responses, coverage_policy, precise=exact_design
     )
-    prepared_predictors = _prepare_predictors(predictor_contrasts, predictors)
+    prepared_predictors = _prepare_predictors(
+        predictor_contrasts,
+        predictors,
+        matched_predictor=matched_predictor,
+        exact=exact_design,
+    )
     response_evolution_metadata = _evolution_metadata_by_group(
         prepared_responses,
         ["tree_id", "trait"],
@@ -4107,8 +4604,17 @@ def fit_reconciled_pgls(
         prepared_predictors,
         predictors,
         prepared_predictor_sampling,
+        predictor_metadata=predictor_metadata,
+        grouped_uncertainties=predictor_group_uncertainties,
     )
+    # Only uncertain predictors change the design or require conditional ML.
+    uncertain_posteriors = {
+        name: state
+        for name, state in predictor_posteriors.items()
+        if state["posterior"] is not None
+    }
     predictor_events = _predictor_by_event(prepared_predictors, predictors)
+    support_rows: list[dict] | None = [] if return_support else None
     rows = []
     random_effect_rows = []
     fit_states = {}
@@ -4133,8 +4639,21 @@ def fit_reconciled_pgls(
             filtered,
             predictor_events,
             predictors,
-            predictor_posteriors,
+            uncertain_posteriors,
+            matched_predictor=matched_predictor,
         )
+        if support_rows is not None:
+            from nwkit.speciation_support import _support_record
+
+            support_rows.append(
+                _support_record(
+                    filtered,
+                    predictor_tree_id,
+                    predictors[0],
+                    coverage_policy,
+                    include_details=True,
+                )
+            )
         if model == "cluster-hc1":
             model_rows = _fit_model(
                 filtered,
@@ -4176,7 +4695,7 @@ def fit_reconciled_pgls(
                 _predictor_uncertainties_for_rows(
                     filtered,
                     predictors,
-                    predictor_posteriors,
+                    uncertain_posteriors,
                 ),
                 predictor_posteriors,
                 _grouped_predictor_uncertainties_for_rows(
@@ -4217,8 +4736,13 @@ def fit_reconciled_pgls(
     result = pd.DataFrame(rows, columns=RESULT_COLUMNS)
     random_effects = pd.DataFrame(random_effect_rows, columns=RANDOM_EFFECT_COLUMNS)
     if lineage_leave_one_out or sensitivity_omissions:
+        # Omission groups and counts must describe the same observations
+        # that entered each fit, including the selected coverage policy.
         sensitivity = _compute_reconciled_sensitivity(
-            prepared_responses,
+            prepared_responses[
+                prepared_responses["_eligible_for_model"]
+                & prepared_responses["_coverage_for_model"]
+            ],
             prepared_predictors,
             responses,
             predictors,
@@ -4250,6 +4774,7 @@ def fit_reconciled_pgls(
         random_effects,
         sensitivity,
         fit_states,
+        support_rows,
         return_random_effects=return_random_effects,
         return_sensitivity=return_sensitivity,
         return_fit_state=return_fit_state,

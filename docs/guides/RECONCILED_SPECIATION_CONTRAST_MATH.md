@@ -55,6 +55,15 @@ $$
 `coverage_status=partial` となる。既定の `--speciation-coverage complete` はこれを
 除外し、`any` は明示的な感度分析として含める。
 
+例えば娘クレードが $\{A,Z\}$ と $\{B,C\}$ で、遺伝子木に $A$ がなければ、
+観測種が $Z$ だけの側が引き続きnumeratorになる。`any` でも種形質contrastは
+完全な種木上で計算する。各パラログの観測種に合わせて種木を刈り込む操作は行わない。
+一方、遺伝子木に残ったtipの種が不明な場合や、そのtipのNHXの `S` と種対応表が
+矛盾する場合は、祖先の `S` が既知でも、そのtipを含む比較の向きを保証できない。
+この比較は `eligible=no` となり、`any` でも採用されない。
+遺伝子木のtipには種木のtipを1つ対応させる必要がある。種木の内部ノード名を
+種対応表と `S` の両方で指定しても、tipの種対応には使えない。
+
 種木ノード $s$ の子孫種集合から作られる安定IDが `species_event_id` である。
 $S_N,S_D$ のIDも `species_numerator_event_id` と
 `species_denominator_event_id` として保存される。`species_event_id` が遺伝子木と
@@ -66,6 +75,11 @@ $S_N,S_D$ のIDも `species_numerator_event_id` と
 で変換した枝 $e$ の分散長を $b_e$ とする。Brownian model なら $b_e$ は入力枝長
 そのものである。kappa、delta、OUなどでは、まず等価な $b_e$ に変換してから
 同じrecursionを使う。
+
+入力枝長を使う場合、root以外の枝長はすべて有限かつ正でなければならない。
+長さ0の枝を微小な正数で置換する処理はない。`--branch-length unit`
+（raw入力の回帰では `--gene-branch-length unit` または
+`--species-branch-length unit`）は該当する木の**全枝**を単位長として扱う。
 
 ### Tip
 
@@ -195,10 +209,14 @@ $s$ は元の説明変数（カテゴリカルなら、そのfactorから生成�
 まとめた群）を表す。各群のdesignのevent-weighted second momentを $S_s$ とし、
 $Z_s$ は $X_sS_s^{-1/2}$ をlineage indicatorへ掛けて作る。このwhiteningにより、
 連続変数の単位変更や同じカテゴリカルfactorの可逆なcoding変更で尤度が変わらない。
-また $\tau_s^2$ は群ごとに別々に推定するため、無関係な説明変数の単位や
-lineage heterogeneityが他の群の分散成分を変えない。出力時には
+各群に固有の $\tau_s^2$ を置くため、群間でlineage heterogeneityの大きさが
+等しいとは仮定しない。各分散成分は同じ尤度から同時に推定する。出力時には
 $\tau_s^2S_s^{-1}$ を元の係数単位へ戻して、各termの
 `lineage_slope_variance` と区間を報告する。
+
+両方の係数推定法で、$S_s$ は各種分化イベントの重みの合計を1として計算する。
+遺伝子木の進化パラメータを自動推定するときも、候補の尤度評価から最終fit、
+bootstrapでの再推定まで、同じfactorのcoding列を一群として扱う。
 
 ### 3.1 説明変数にもreplicateがある場合
 
@@ -244,6 +262,9 @@ $$
 同じ種分化を通るパラログは同一の潜在値と共分散を共有するため、ここでも
 pseudoreplicateにはならない。説明変数にsampling covarianceがない場合は
 $M_{x,j}=0,\ \mathbf m_j=\hat{\mathbf x}_j,\ S_j=0$ となり、従来の式へ戻る。
+明示した共分散や因子の全要素が0の場合も同じで、ほかに説明変数誤差がなければ
+応答側で指定したMLまたはREMLを使う。連続形質の共分散表を与えたときは、
+誤差が0でも種木contrastの周辺MLによる進化速度を報告する。
 
 この条件付きcovarianceは $\beta_j$ に依存するため、標準的なREMLの導出条件を
 満たさない。したがって説明変数誤差を含むモデルはMLで当てはめる。カテゴリカル
@@ -251,6 +272,12 @@ $M_{x,j}=0,\ \mathbf m_j=\hat{\mathbf x}_j,\ S_j=0$ となり、従来の式へ�
 $\Omega_i$、独立なreplicate数を $n_i$ として、平均coding値の共分散
 $\Omega_i/n_i$ を全cross-column項ごと伝播する。これは離散状態の全組合せを
 厳密に周辺化するものではなく、linear predictor上のGaussian moment近似である。
+
+raw入力で連続形質とカテゴリカル形質を併用するときは、連続形質のsampling
+covarianceとfactorの列間共分散を別々に扱う。二値のfactorでも、ほかの形質の
+固定効果とlineage効果を除いた帰無モデルには、そのfactorの不確実性が残る。
+factorの列間共分散を含む出力表は監査用である。計算済みcontrastのスカラー
+共分散入力には、従来どおり選択した全形質のデータが必要である。
 
 ## 4. 同じ種分化を通る複数パラログ
 
@@ -294,6 +321,41 @@ Wald推論は原則として漸近正規近似を用いる。共通係数・単�
 誤差なしのREMLという厳密な場合には $n-p$ のt分布を用いる。イベント数から
 機械的に $m-p$ を推論自由度にしない。イベント平均行の `reml` は
 `not-applicable` とし、補助共分散推定法と尤度の帰属を別列に記録する。
+
+このt分布が厳密なのは、相対分散 $q_i$ と説明変数を固定したモデルである。
+同じ応答から枝長変換パラメータも推定した場合、`exact-t` は選択した変換を
+固定した参照分布であり、変換の推定に伴う不確実性を含まない。raw入力で
+bootstrapを使う場合は、各反復で変換を再推定したかどうかを
+`response_evolution_parameter_bootstrap_refit` で確認できる。
+
+単一scaleで $C=\sigma^2G$ なら、共通係数GLSの残差を $r_i$ として
+
+$$
+\widehat{\sigma}^2=\frac{1}{d}\sum_i\frac{r_i^2}{q_i},
+\qquad d=\begin{cases}
+n & \text{ML}\\
+n-p & \text{REML}.
+\end{cases}
+$$
+
+ここで $n$ は採用した遺伝子contrastの行数、$p$ は説明変数の列数である。
+短い枝で $q_i$ が小さいと、同じ大きさの残差でもrate推定への寄与が大きい。
+このため、通常の最小二乗残差から定めた探索上限で上式の推定値を切り詰めない。
+残差が0の境界では、計算可能な正の下限を用いて `boundary_warning` を出す。
+sampling covarianceがすべて0の場合、疎な因子表で行の存在を示す0も分散を加えない。
+複数の分散成分や測定誤差がある場合は一般に数値最適化が必要で、上式だけでは
+推定できない。枝長の比や説明変数の単位が極端な場合、数値最適化が収束しても
+大域的な最大値を得た保証はない。特に説明変数誤差を含むモデルでは、説明変数の
+単位だけを変えて再解析し、元の単位に戻した係数・標準誤差やML対数尤度が
+安定かを確認する。
+
+説明変数誤差を含む条件付きMLでは、$\bar q/\min_i q_i$ が分散探索の倍率
+（$10^6$）を超える場合、$D_{ii}=\sqrt{\min_j q_j/q_i}$ として
+$(D\mathbf y,DX,DCD)$ で最適化する。$C$ には同一イベント内で共有する誤差も
+含む。$\log|DCD|=\log|C|+2\log|D|$ の補正を行い、元の単位の尤度を報告する。
+係数の数値微分に不向きな単位の説明変数は、その誤差とともに列ごとに換算し、
+係数とその共分散を元の単位に戻す。これらは計算上の単位換算であり、
+イベント平均推定量の $L$ は引き続きraw contrastで計算する。
 
 parametric bootstrapは生物学的な $C$ から生成して選択された係数推定法を再fitする。
 lineage検定とrandom effectの出力は補助共通係数モデルに属する。EIVでは共有された
@@ -365,9 +427,8 @@ PGLSへ渡る最小表を、人が読めるIDに略記すると次のように�
 | copy 1 speciation | $E_{AB}$ | -4 | 2 | -4 |
 | copy 2 speciation | $E_{AB}$ | -4 | 2 | -4 |
 
-形式的には両行とも $-4=\beta(-4)$ なので $\hat\beta=1$ である。しかし、これは
-独立な種分化が1個しかない例である。2行を独立な $n=2$ と数えてはいけない。
-このデータ集合のカウントは、fit成立時の次の診断列に対応する。
+形式的には両行とも $-4=\beta(-4)$ なので $\hat\beta=1$ である。遺伝子contrastは
+$n=2$ 行だが、同じ1回の種分化に由来する。回帰の診断列に対応する数は次のとおりである。
 
 ```text
 n_gene_contrasts = 2
@@ -375,9 +436,8 @@ n_species_events = 1
 n_repeated_gene_contrasts = 1
 ```
 
-となる。また説明変数が1個なら $\mathrm{df}=1-1=0$ なので、NWKITはこの例だけで
-PGLS推論を行うことを拒否する。この例はcontrast演算を示すための最小例であり、
-実際の推論には、説明変数の数より多い**独立な種分化イベント**が必要である。
+この例はcontrast演算を示すための最小例である。NWKITは**種分化イベント数**が
+説明変数の列数を超えることを要求するため、この例ではPGLSの推論結果を出力しない。
 
 ## 6. 最小例を低レベルコマンドで再現する
 
@@ -467,6 +527,12 @@ nwkit contrast \
 - `n_gene_contrasts` ではなく `n_species_events` を独立な比較数として見ているか。
 - 同一イベントのパラログが多い場合、`--event-weighting event` とevent random
   effectの診断を確認したか。
+- `--lineage-leave-one-out yes` で特定の系統を除くと、係数の大きさや符号が
+  どれだけ変わるか。除外数・残存数はeligibilityとcoverageを適用した後の行を
+  数える。同じ種分化を通る別のコピーが残れば、そのイベントは残存数に入る。
+  この診断は既に計算したcontrastから該当行を除いた条件付きの再fitであり、
+  木の刈り込みや枝長変換パラメータの再推定は行わない。
+  再fitが成立しない場合は `inference_status` と `message` を確認する。
 
 この構成により、パラログごとの発現差を潰さずに保持しつつ、同じ種分化contrastを
 繰り返し割り当てたことによるpseudoreplicationを最終モデルで明示的に扱える。

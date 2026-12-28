@@ -18,6 +18,7 @@ from nwkit.gaussian import (
     DiagonalLowRankCovariance,
     draw_from_factor,
     factor_logdet,
+    materialize_covariance,
     solve_factor,
 )
 from nwkit.measurement_error import (
@@ -45,7 +46,11 @@ from nwkit.phylogenetic_glmm import (
     _zero_truncation_terms,
 )
 from nwkit.regression_pipeline import _positive_semidefinite_loading
-from nwkit.sparse_laplace import JointPredictorUncertainty
+from nwkit.sparse_laplace import (
+    GmrfPredictorUncertainty,
+    JointPredictorUncertainty,
+    SparseCovarianceModel,
+)
 
 pytestmark = pytest.mark.filterwarnings(r"error::RuntimeWarning:nwkit\.")
 
@@ -83,6 +88,37 @@ def test_dense_pgls_preserves_nearly_collinear_coefficient_direction():
     np.testing.assert_allclose(actual["beta"], transform @ beta, atol=2e-6, rtol=2e-7)
     np.testing.assert_allclose(actual["beta_covariance"], uncertainty, rtol=2e-6)
     assert actual["component_variances"]["evolutionary_rate"] == pytest.approx(variance)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_diagonal_pgls_resolves_two_slopes_with_one_short_contrast(reverse):
+    # One very precise event determines the sum, not the difference, of the
+    # slopes. In this basis the small eigenvalue of X'V^-1 X is lost.
+    design = np.array([[1, 1], [1, 0], [0, 1], [2, -1], [0.5, 0.25]])
+    response = np.array([4.0, 2.0, 3.0, 1.0, 0.75])
+    variances = np.array([1e-18, 1.0, 1.0, 1.0, 1.0])
+    # Solve independently in sum/difference coordinates.
+    transform = np.array([[0.5, 0.5], [0.5, -0.5]])
+    basis = design @ transform
+    precision_design = basis / variances[:, None]
+    information = basis.T @ precision_design
+    coordinates = np.linalg.solve(information, precision_design.T @ response)
+    expected = transform @ coordinates
+    residual = response - basis @ coordinates
+    rate = (residual / variances) @ residual / 3
+    covariance = rate * transform @ np.linalg.inv(information) @ transform.T
+
+    order = slice(None, None, -1 if reverse else 1)
+    fit = regress._profile_covariance_fit(
+        response[order],
+        design[order],
+        np.zeros(5),
+        [("rate", variances[order])],
+        reml=True,
+    )
+    np.testing.assert_allclose(fit["beta"], expected, rtol=2e-7)
+    np.testing.assert_allclose(fit["beta_covariance"], covariance, rtol=2e-6)
+    assert fit["component_variances"]["rate"] == pytest.approx(rate)
 
 
 def _data():
@@ -133,6 +169,76 @@ def test_categorical_sampling_loading_preserves_covariance_units(exponent):
         np.ldexp(loading @ loading.T, -exponent),
         [[1.0, 0.5], [0.5, 0.25]],
     )
+
+
+@pytest.mark.parametrize("exponent", [-1060, -52, 1023])
+def test_correlated_predictor_posterior_retains_shared_event_variance(exponent):
+    covariance = np.array([[1.0, 0.5], [0.5, 0.25]])
+    repeated = np.array([1, 0, 0, 1])
+    with np.errstate(over="raise", invalid="raise"):
+        factor = regress._covariance_factor(np.ldexp(covariance, exponent))
+        projected = factor[repeated] @ factor[repeated].T
+    np.testing.assert_allclose(
+        np.ldexp(projected, -exponent), covariance[np.ix_(repeated, repeated)]
+    )
+
+
+@pytest.mark.parametrize("backend", ["precision", "joint"])
+def test_short_branch_eiv_restores_raw_sparse_covariance_and_solves(backend):
+    rng = np.random.default_rng(4422)
+    # More than 64 rows exercises the sparse solver instead of small-fit QR.
+    n = 72
+    events = np.arange(n) // 2
+    x = rng.normal(size=n // 2)[events]
+    y = 1.3 * x + rng.normal(size=n)
+    q = np.ones(n)
+    q[:4] = 1e-9
+    x_unit = 2.0**-26
+    y_unit = 2.0**300 if backend == "joint" else 1.0
+    identity = sparse.eye(n // 2, format="csr")
+    loading = identity * (0.05 * x_unit)
+    if backend == "precision":
+        model = SparseCovarianceModel(
+            precision=identity.tocsc(),
+            tip_loading=loading,
+            logdet_covariance=0.0,
+            sampling_parent=np.empty(0, dtype=int),
+            sampling_transition=np.empty(0),
+            sampling_variance=np.empty(0),
+            sampling_precision_factor=identity,
+        )
+        uncertainty = GmrfPredictorUncertainty(model, events)
+        column = 0
+    else:
+        uncertainty = JointPredictorUncertainty((loading[events],))
+        column = (0,)
+    sampling = np.eye(n) * 0.01 + 0.002
+    fit = regress._fit_profile_or_eiv(
+        y * y_unit,
+        x[:, None] * x_unit,
+        DiagonalLowRankCovariance(np.zeros(n), sparse.csr_matrix(sampling * y_unit)),
+        [("evolutionary_rate", q)],
+        [uncertainty],
+        [column],
+        reml=False,
+        component_factors={},
+        allow_large_dense=False,
+    )
+    rate = fit["component_variances"]["evolutionary_rate"] / y_unit**2
+    base = np.diag(rate * q) + sampling @ sampling.T
+    for slope in (fit["beta"][0] * x_unit / y_unit, 0.8):
+        cov, factor = fit["covariance_for_beta"](np.array([slope * y_unit / x_unit]))
+        expected = base + (0.05 * slope) ** 2 * np.equal.outer(events, events)
+        np.testing.assert_allclose(materialize_covariance(cov) / y_unit**2, expected)
+        np.testing.assert_allclose(
+            solve_factor(factor, y * y_unit) * y_unit,
+            np.linalg.solve(expected, y),
+            rtol=1e-7,
+            atol=1e-12,
+        )
+        assert factor_logdet(factor) == pytest.approx(
+            np.linalg.slogdet(expected)[1] + 2 * n * np.log(y_unit), rel=1e-10
+        )
 
 
 @pytest.mark.parametrize("exponent", [-530, 530])

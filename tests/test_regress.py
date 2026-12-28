@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 from ete4 import Tree
 from scipy import sparse
-from scipy.optimize import OptimizeResult
+from scipy.optimize import OptimizeResult, minimize
 
 import nwkit.output_transaction as output_transaction_mod
 from nwkit import regress as regression_mod
@@ -259,6 +259,42 @@ def test_hierarchical_gaussian_components_remain_unmaterialized():
     assert use_event
 
 
+@pytest.mark.parametrize("weighting", ["event", "contrast"])
+@pytest.mark.parametrize("scale", [1.0, 1e-8])
+def test_lineage_whitening_uses_each_species_event_once(weighting, scale):
+    # A three-level factor, with different numbers of copies per event.
+    per_event = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, -1.0], [-1.0, 0.0]])
+    per_event[:, 1] *= scale
+    events = np.array([0, 0, 0, 1, 1, 2, 3])
+    lineages = np.array([0, 1, 2, 0, 1, 0, 1])
+    design = per_event[events]
+    _, _, factors, _, random_designs, *_ = regression_mod._build_covariance_components(
+        design,
+        np.ones(len(events)),
+        np.zeros(len(events)),
+        events,
+        np.bincount(events),
+        lineages,
+        np.bincount(lineages),
+        np.unique(events),
+        np.unique(lineages),
+        ["b", "c"],
+        n_events=len(per_event),
+        num_parameters=2,
+        event_weighting=weighting,
+        model="hierarchical",
+        event_random_effect="no",
+        lineage_random_slope="yes",
+        predictor_groups={"state": ("b", "c")},
+    )
+    (state,) = random_designs["lineage"]
+    loading = factors[state["component_name"]]
+    moment = per_event.T @ per_event / len(per_event)
+    reference = design @ np.linalg.solve(moment, design.T)
+    reference *= np.equal.outer(lineages, lineages)
+    np.testing.assert_allclose((loading @ loading.T).toarray(), reference, atol=1e-13)
+
+
 def test_collinear_hierarchical_covariance_components_are_not_both_fitted():
     design = np.ones((6, 1))
     grouping = np.asarray([0, 0, 1, 1, 2, 2])
@@ -456,6 +492,163 @@ def test_diagonal_profile_fit_matches_dense_reference(reml):
     )
     assert optimized["objective"] == pytest.approx(expected_objective)
     assert optimized["cholesky"].ndim == 1
+
+
+@pytest.mark.parametrize("model", ["replicate-reml", "hierarchical"])
+@pytest.mark.parametrize("reml", [False, True])
+def test_short_paralogs_do_not_cap_the_iterative_likelihood(model, reml):
+    predictors = np.array([1, 0.5, 2, -1, 4, -3])
+    x = np.repeat(predictors, 2)
+    y = 1.3 * x + [1, -1, -1, 1, 0.1, 0.2, 0.5, 0.3, 0.7, 0.2, 0.6, 0.4]
+    q = np.array([1e-10] * 4 + [1.0] * 8)
+    response = pd.DataFrame(
+        [
+            _response_row(i // 2 + 1, value, gene_index=i % 2)
+            for i, value in enumerate(y)
+        ]
+    )
+    response["contrast_variance"] = q
+    sampling = np.zeros_like(q)
+    sidecar = None
+    if model == "replicate-reml":
+        sampling[4:] = 0.02
+        sidecar = _sampling_covariance_table(response, np.diag(sampling))
+    fitted = fit_reconciled_pgls(
+        response,
+        _predictor_table(predictors),
+        ["expression"],
+        ["body_size"],
+        model=model,
+        reml=reml,
+        response_sampling_covariance=sidecar,
+        regression_estimand="common",
+    ).iloc[0]
+
+    def log_likelihood(rate, event=0.0, lineage=0.0):
+        covariance = np.diag(rate * q + sampling)
+        covariance += event * np.equal.outer(np.arange(12) // 2, np.arange(12) // 2)
+        covariance += (
+            lineage
+            * np.outer(x, x)
+            * np.equal.outer(np.arange(12) % 2, np.arange(12) % 2)
+        )
+        precision_x = np.linalg.solve(covariance, x)
+        information = x @ precision_x
+        residual = y - x * (precision_x @ y / information)
+        return -0.5 * (
+            (len(y) - int(reml)) * np.log(2 * np.pi)
+            + np.linalg.slogdet(covariance)[1]
+            + residual @ np.linalg.solve(covariance, residual)
+            + int(reml) * np.log(information)
+        )
+
+    # Even a model with zero random effects and the evolutionary-only
+    # rate is a feasible competitor for the full likelihood.
+    residual = y - x * ((x / q) @ y / ((x / q) @ x))
+    rate = np.sum(residual**2 / q) / (len(y) - int(reml))
+    assert fitted.log_likelihood >= log_likelihood(rate) - 1e-6
+    assert fitted.log_likelihood == pytest.approx(
+        log_likelihood(
+            fitted.evolutionary_rate,
+            fitted.species_event_variance,
+            fitted.lineage_slope_variance,
+        ),
+        abs=1e-7,
+    )
+
+
+@pytest.mark.parametrize("estimand", ["common", "event-average"])
+@pytest.mark.parametrize("unit", [1.0, 1e-8, 1e8])
+def test_short_paralogs_with_shared_predictor_error_match_paired_likelihood(
+    estimand, unit
+):
+    x = np.array([1, 0.5, 2, -1, 4, -3])
+    y = 1.3 * np.repeat(x, 2) + [1, -1, -1, 1, 0.1, 0.2, 0.5, 0.3, 0.7, 0.2, 0.6, 0.4]
+    q = np.array([1e-10, 1e-10, 1, 1, 1, 1])
+    response = pd.DataFrame(
+        [
+            _response_row(i // 2 + 1, value, gene_index=i % 2)
+            for i, value in enumerate(y)
+        ]
+    ).assign(contrast_variance=np.repeat(q, 2))
+    predictor = _predictor_table(x * unit).assign(contrast_variance=1.0)
+    noise = 0.005
+    sampling = _sampling_covariance_table(
+        predictor.rename(columns={"branch_clade_id": "gene_clade_id"}),
+        noise * unit**2 * np.eye(len(x)),
+    )
+    result, states = fit_reconciled_pgls(
+        response,
+        predictor,
+        ["expression"],
+        ["body_size"],
+        predictor_sampling_covariance=sampling,
+        model="replicate-reml",
+        regression_estimand=estimand,
+        return_fit_state=True,
+    )
+    row = result.iloc[0]
+    # The latent marginal ML fit has total variance mean(x**2). Rotate
+    # each pair into its sum and difference. Only the sum shares x error.
+    gain = 1 - noise / np.mean(x**2)
+    m = x * gain
+    pair_sum = (y[::2] + y[1::2]) / np.sqrt(2)
+    pair_diff = (y[::2] - y[1::2]) / np.sqrt(2)
+
+    def nll(parameters):
+        beta, log_rate = parameters
+        d = np.exp(log_rate) * q
+        a = d + 2 * beta**2 * noise * gain
+        return 0.5 * np.sum(
+            np.log(2 * np.pi * d)
+            + pair_diff**2 / d
+            + np.log(2 * np.pi * a)
+            + (pair_sum - np.sqrt(2) * beta * m) ** 2 / a
+        )
+
+    reference = minimize(
+        nll,
+        [1, np.log(1e9)],
+        method="Nelder-Mead",
+        options={"xatol": 1e-9, "fatol": 1e-10},
+    )
+    assert reference.success
+    assert row.log_likelihood == pytest.approx(-reference.fun, abs=1e-7)
+    assert row.evolutionary_rate == pytest.approx(np.exp(reference.x[1]), rel=1e-5)
+    assert row.nuisance_estimator == "gaussian-ML"
+    z = np.repeat(m, 2)
+    slope = reference.x[0] if estimand == "common" else z @ y / (z @ z)
+    assert row.coefficient * unit == pytest.approx(slope, rel=1e-5)
+    covariance = np.diag(row.evolutionary_rate * np.repeat(q, 2))
+    covariance += (
+        (row.coefficient * unit) ** 2
+        * noise
+        * gain
+        * np.kron(np.eye(6), np.ones((2, 2)))
+    )
+    if estimand == "event-average":
+        operator = z / (z @ z)
+        assert row.standard_error * unit == pytest.approx(
+            np.sqrt(operator @ covariance @ operator)
+        )
+    else:
+        # Independent observed information in (slope, log rate) coordinates.
+        b, s = np.eye(2) * 1e-4
+        point = reference.x
+        bb = nll(point + b) + nll(point - b) - 2 * reference.fun
+        ss = nll(point + s) + nll(point - s) - 2 * reference.fun
+        bs = (
+            nll(point + b + s)
+            - nll(point + b - s)
+            - nll(point - b + s)
+            + nll(point - b - s)
+        ) / 4
+        variance = 1e-8 * ss / (bb * ss - bs**2)
+        assert row.standard_error * unit == pytest.approx(np.sqrt(variance), rel=1e-5)
+    factor = states[("OG1", "expression")]["fitted_covariance_factor"]
+    np.testing.assert_allclose(
+        solve_factor(factor, y), np.linalg.solve(covariance, y), rtol=1e-7, atol=1e-14
+    )
 
 
 def test_grouped_low_rank_factor_matches_dense_linear_algebra():
@@ -854,6 +1047,53 @@ def test_cluster_hc1_keeps_cancelling_score_reduction_order():
         meat += np.outer(score, score)
     expected = float(np.sqrt(1.5 * meat[0, 0] / len(y) ** 2))
     assert result["standard_error"] == pytest.approx(expected, rel=1e-14, abs=1e-14)
+
+
+@pytest.mark.parametrize("coverage", ["complete", "any"])
+def test_leave_one_out_counts_only_contrasts_in_the_fitted_model(coverage):
+    rows = [
+        _response_row(1, 1),
+        _response_row(2, 4),
+        _response_row(1, 5, gene_index=2),
+        _response_row(3, 7, gene_index=2),
+        {**_response_row(2, 11, gene_index=3), "coverage_status": "partial"},
+        {
+            **_response_row(4, 40, gene_index=4),
+            "eligible": "no",
+            "coverage_status": "not-applicable",
+        },
+    ]
+    result, sensitivity = fit_reconciled_pgls(
+        pd.DataFrame(rows),
+        _predictor_table(),
+        ["expression"],
+        ["body_size"],
+        model="replicate-reml",
+        coverage_policy=coverage,
+        lineage_leave_one_out=True,
+        sensitivity_omissions=[
+            {"analysis_type": "origin", "group_id": event, "event_ids": {event}}
+            for event in ("event1", "event4")
+        ],
+        return_sensitivity=True,
+    )
+    omitted = sensitivity.set_index("group_id")
+    partial = int(coverage == "any")
+    expected = {"lineage1", "lineage2", "event1"}
+    if partial:
+        expected.add("lineage3")
+    assert set(omitted.index) == expected
+    assert set(omitted["inference_status"]) == {"ok"}
+    for unit in ("gene_contrasts", "species_events"):
+        counted = omitted[f"n_omitted_{unit}"] + omitted[f"n_retained_{unit}"]
+        assert (counted == result.iloc[0][f"n_{unit}"]).all()
+    # Omitting lineage 1 leaves event 1 represented by its other copy.
+    assert omitted.loc["lineage1", "n_omitted_species_events"] == 1 - partial
+    assert omitted.loc["event1", "n_omitted_gene_contrasts"] == 2
+    mean_y2 = (4 + 11 * partial) / (1 + partial)
+    assert omitted.loc["event1", "omitted_coefficient"] == pytest.approx(
+        (2 * mean_y2 + 3 * 7) / (2**2 + 3**2)
+    )
 
 
 def test_pgls_fits_each_tree_and_response_separately():
@@ -1281,6 +1521,36 @@ def test_hierarchical_model_partially_pools_lineage_slopes():
     assert random_effects["reliability"].between(0.0, 1.0).all()
 
 
+def test_small_predictor_units_preserve_the_lineage_model():
+    x = np.array([1.0, 2.0, 3.0, 1.5, 1.2, 1.8, 2.7, 3.1])
+    response = pd.DataFrame(
+        [
+            _response_row(i, slope * value + (-1) ** i * 0.1, gene_index=copy)
+            for i, value in enumerate(x, 1)
+            for copy, slope in ((1, 1.0), (2, 3.0))
+        ]
+    )
+
+    def fit(scale):
+        return fit_reconciled_pgls(
+            response,
+            _predictor_table(x * scale),
+            ["expression"],
+            ["body_size"],
+            event_random_effect="no",
+            reml=False,
+        ).iloc[0]
+
+    scale = 2.0**-26
+    original, scaled = fit(1.0), fit(scale)
+    assert original.lineage_random_slope == scaled.lineage_random_slope == "yes"
+    assert scaled.log_likelihood == pytest.approx(original.log_likelihood)
+    assert scaled.lineage_slope_variance * scale**2 == pytest.approx(
+        original.lineage_slope_variance
+    )
+    assert scaled.standard_error * scale == pytest.approx(original.standard_error)
+
+
 def test_lineage_slope_groups_are_invariant_to_predictor_units_and_basis():
     event_values = np.arange(1.0, 9.0)
     first_values = event_values
@@ -1414,6 +1684,56 @@ def test_grouped_lineage_joint_test_uses_fixed_terms_plus_its_variance_df():
     tests = result.set_index("term_test")
     assert tests.loc["lineage-heterogeneity", "degrees_of_freedom"] == 1
     assert tests.loc["average-and-lineage-joint", "degrees_of_freedom"] == 3
+
+
+def test_lineage_joint_null_retains_uncertain_binary_factor():
+    x = np.arange(1.0, 9.0) / 4
+    z = np.array([0.4, -0.6, 0.5, -0.7, 0.2, -0.3, 0.9, -0.2])
+    response = [
+        _response_row(
+            event,
+            (1.7 + 0.47 * sign) * size
+            + (0.9 + 0.31 * sign) * state
+            + 0.14 * np.cos(event * copy),
+            gene_index=copy,
+        )
+        for event, (size, state) in enumerate(zip(x, z, strict=True), 1)
+        for copy, sign in [(1, 1), (2, -1)]
+    ]
+    binary = _predictor_table(z).assign(trait="state[b]")
+    uncertainty = {
+        "term_names": ("state[b]",),
+        "event_ids": binary["branch_clade_id"].tolist(),
+        "uncertainty": JointPredictorUncertainty(
+            factors=(0.07 * sparse.eye(len(z), format="csr"),)
+        ),
+    }
+    options = dict(
+        response_contrasts=pd.DataFrame(response),
+        responses=["expression"],
+        predictor_group_uncertainties=[uncertainty],
+        reml=False,
+        event_random_effect="no",
+        lineage_random_slope="yes",
+        regression_estimand="common",
+    )
+    full = fit_reconciled_pgls(
+        predictor_contrasts=pd.concat([_predictor_table(x), binary], ignore_index=True),
+        predictors=["body_size", "state[b]"],
+        lineage_inference="likelihood-ratio",
+        **options,
+    )
+    joint = full.set_index(["term", "term_test"]).loc[
+        ("body_size", "average-and-lineage-joint")
+    ]
+    # Fitting the remaining binary predictor on its own must give the same
+    # likelihood as removing both the fixed and random body-size slopes.
+    reduced = fit_reconciled_pgls(
+        predictor_contrasts=binary, predictors=["state[b]"], **options
+    )
+    assert joint["statistic"] == pytest.approx(
+        2 * (joint["log_likelihood"] - reduced.iloc[0]["log_likelihood"])
+    )
 
 
 def test_lineage_random_intervals_include_predictor_dependent_eiv_covariance():
@@ -2587,6 +2907,70 @@ def test_pgls_raw_mode_propagates_response_and_predictor_replicates_together(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_reconciled_mixed_predictor_replicates_use_separate_covariances(
+    tmp_path, uncertain
+):
+    gene, species, expression, traits = _write_raw_regression_inputs(tmp_path)
+    original = pd.read_csv(traits, sep="\t")
+    rows = []
+    for index, record in original.iterrows():
+        for replicate, offset in [(1, -0.2), (2, 0.2)]:
+            water = index in (0, 3) or (uncertain and index == 2 and replicate == 2)
+            rows.append(
+                {
+                    "leaf_name": record["leaf_name"],
+                    "sample": f"{index}_{replicate}",
+                    "body_size": record["body_size"] + offset,
+                    "habitat": "water" if water else "land",
+                }
+            )
+    pd.DataFrame(rows).to_csv(traits, sep="\t", index=False)
+    main(
+        [
+            "regress",
+            "--gene-tree",
+            str(gene),
+            "--species-tree",
+            str(species),
+            "--expression",
+            str(expression),
+            "--species-traits",
+            str(traits),
+            "--tree-id",
+            "mixed",
+            "--responses",
+            "expression",
+            "--predictors",
+            "body_size,habitat",
+            "--categorical-predictors",
+            "habitat",
+            "--predictor-biological-id",
+            "sample",
+            "--predictor-categorical-replicate-policy",
+            "latent",
+            "--out-prefix",
+            str(tmp_path / "mixed"),
+        ]
+    )
+    result = pd.read_csv(tmp_path / "mixed.regression.tsv", sep="\t")
+    coefficients = result[result["term_test"] == "coefficient"].set_index(
+        "predictor_type"
+    )
+    assert np.isfinite(coefficients["standard_error"]).all()
+    assert coefficients.loc["continuous", "mean_predictor_sampling_variance"] > 0
+    category = coefficients.loc["categorical"]
+    if uncertain:
+        assert category["measurement_error_model"] == "latent-predictor"
+        assert category["mean_predictor_sampling_variance"] > 0
+    else:
+        assert category["measurement_error_model"] == "none"
+    audit = pd.read_csv(tmp_path / "mixed.predictor-sampling-covariance.tsv", sep="\t")
+    expected = {"body_size", "habitat[water]"} if uncertain else {"body_size"}
+    assert set(audit["trait"]) == expected
+
+
+@pytest.mark.integration
 def test_reconciled_poisson_conditions_replicated_predictor_on_species_model(
     tmp_path,
 ):
@@ -2720,6 +3104,19 @@ def test_grouped_predictor_uncertainty_validation_is_explicit_and_lossless():
         [state], ["state[a]", "state[b]"], "hierarchical", groups
     )
 
+    predictor = _predictor_table((1.0, 2.0)).assign(
+        trait="state[a]", contrast_variance=1.0
+    )
+    with pytest.raises(ValueError, match="both scalar and grouped"):
+        regression_mod._prepare_predictor_posteriors(
+            predictor,
+            ["state[a]", "state[b]"],
+            _sampling_covariance_table(
+                predictor.rename(columns={"branch_clade_id": "gene_clade_id"}),
+                np.eye(2),
+            ),
+            grouped_uncertainties=normalized,
+        )
     with pytest.raises(ValueError, match="missing species event.*event3"):
         regression_mod._grouped_predictor_uncertainties_for_rows(
             pd.DataFrame({"species_event_id": ["event1", "event3"]}), normalized
@@ -2751,6 +3148,44 @@ def test_grouped_predictor_uncertainty_validation_is_explicit_and_lossless():
     )
     assert columns == [0]
     np.testing.assert_array_equal(selected[0].row_scale, row_scale)
+
+
+def test_zero_response_factor_rows_recover_exact_common_slope_inference():
+    response = pd.DataFrame(
+        [
+            _response_row(event, event / 100 + (-1) ** copy, gene_index=copy)
+            for event in range(1, 5)
+            for copy in range(1, 128)
+        ]
+    )
+    options = dict(
+        predictor_contrasts=_predictor_table((1.0, 2.0, 3.0, 4.0)),
+        responses=["expression"],
+        predictors=["body_size"],
+        model="replicate-reml",
+        regression_estimand="common",
+    )
+    exact = fit_reconciled_pgls(response, **options).iloc[0]
+    # Large contrast tables require an explicit zero for every empty row.
+    sidecar = pd.DataFrame(
+        {
+            "tree_id": response.tree_id,
+            "trait": response.trait,
+            "contrast_id_1": response.gene_clade_id,
+            "contrast_id_2": "latent:zero",
+            "sampling_covariance": 0.0,
+            "covariance_representation": "factor-loading",
+        }
+    )
+    fitted = fit_reconciled_pgls(
+        response.assign(sampling_variance=0.0, replicate_model="known-se"),
+        response_sampling_covariance=sidecar,
+        **options,
+    ).iloc[0]
+    assert fitted.degrees_of_freedom == len(response) - 1
+    assert fitted.p_value_method == fitted.interval_method == "exact-t"
+    assert fitted.standard_error == pytest.approx(exact.standard_error, rel=1e-12)
+    assert fitted.p_value == pytest.approx(exact.p_value, rel=1e-12)
 
 
 def test_predictor_factor_loading_sidecar_matches_explicit_covariance(monkeypatch):
@@ -2953,6 +3388,61 @@ def test_zero_predictor_sampling_covariance_recovers_exact_reconciled_pgls():
     assert latent.iloc[0]["standard_error"] == pytest.approx(
         exact.iloc[0]["standard_error"], rel=5e-4
     )
+
+
+@pytest.mark.parametrize("representation", ["covariance", "factor-loading", "group"])
+def test_zero_predictor_error_keeps_requested_reml_and_t_reference(representation):
+    predictor = _predictor_table().assign(contrast_variance=[2.0, 0.5, 1.0])
+    rows = [_response_row(i, y) for i, y in enumerate([2, 5, 4], 1)]
+    rows.append(_response_row(1, 3, gene_index=2))
+    options = dict(
+        response_contrasts=pd.DataFrame(rows),
+        predictor_contrasts=predictor,
+        responses=["expression"],
+        predictors=["body_size"],
+        model="replicate-reml",
+        regression_estimand="common",
+        reml=True,
+    )
+    reference = fit_reconciled_pgls(**options).iloc[0]
+    if representation == "group":
+        options["predictor_group_uncertainties"] = [
+            {
+                "term_names": ("body_size",),
+                "event_ids": predictor.branch_clade_id,
+                "uncertainty": JointPredictorUncertainty(
+                    factors=(sparse.csr_matrix((3, 1)),)
+                ),
+            }
+        ]
+    else:
+        sidecar = _sampling_covariance_table(
+            predictor.rename(columns={"branch_clade_id": "gene_clade_id"}),
+            np.zeros((3, 3)),
+        )
+        if representation == "factor-loading":
+            sidecar = sidecar[sidecar.contrast_id_1 == sidecar.contrast_id_2].assign(
+                contrast_id_2="zero", covariance_representation=representation
+            )
+            with pytest.raises(ValueError, match="factor is incomplete"):
+                fit_reconciled_pgls(
+                    **options, predictor_sampling_covariance=sidecar.iloc[1:]
+                )
+        options["predictor_sampling_covariance"] = sidecar
+    actual = fit_reconciled_pgls(**options).iloc[0]
+    assert actual.nuisance_estimator == "gaussian-REML"
+    assert actual.p_value_method == actual.interval_method == "exact-t"
+    assert actual.degrees_of_freedom == 3
+    for field in (
+        "coefficient",
+        "standard_error",
+        "evolutionary_rate",
+        "log_likelihood",
+    ):
+        assert actual[field] == reference[field]
+    if representation != "group":
+        assert actual.mean_latent_predictor_variance == 0.0
+        assert actual.predictor_evolutionary_rate == pytest.approx((0.5 + 8 + 9) / 3)
 
 
 def test_cluster_hc1_reconciled_pgls_rejects_predictor_sampling_covariance():
@@ -3855,8 +4345,13 @@ def test_expected_scipy_numdiff_warning_is_suppressed_without_hiding_others(
     assert len(caught) == 1
 
 
-@pytest.mark.parametrize("reml,weighting", [(True, "event"), (False, "contrast")])
-def test_gene_parameter_profile_preserves_full_reconciled_likelihood(reml, weighting):
+@pytest.mark.parametrize(
+    "reml,weighting,grouped",
+    [(True, "event", False), (False, "contrast", False), (False, "event", True)],
+)
+def test_gene_parameter_profile_preserves_full_reconciled_likelihood(
+    reml, weighting, grouped
+):
     species = Tree("(((A:1,B:1):1,C:2):1,(D:1,E:1):2);", parser=1)
     gene = Tree(
         "((((A1:1,B1:2):1,C1:2):1,(E1:3,D1:1):2):1,((D2:2,E2:1):1,(C2:2,(B2:1,A2:1):1):1):1);",
@@ -3867,9 +4362,14 @@ def test_gene_parameter_profile_preserves_full_reconciled_likelihood(reml, weigh
     )
     by_id = {r["gene_clade_id"]: r for r in records.to_dict("records")}
     values = dict(zip(gene.leaf_names(), [1, 2, 4, 6, 3, 8, 1, 0, 3, 5], strict=True))
-    predictor = build_contrast_table(
-        species, {"x": {"A": 1, "B": 2, "C": 4, "D": 3, "E": 7}}, tree_id="species"
-    )
+    traits = {"x": {"A": 1, "B": 2, "C": 4, "D": 3, "E": 7}}
+    if grouped:
+        traits = {
+            "state[b]": {"A": 0, "B": 1, "C": 0, "D": 1, "E": 0},
+            "state[c]": {"A": 0, "B": 0, "C": 1, "D": 0, "E": 1},
+        }
+    predictor = build_contrast_table(species, traits, tree_id="species")
+    groups = {"state": tuple(traits)} if grouped else None
     args = SimpleNamespace(
         gene_evolution_model="kappa",
         gene_branch_length="original",
@@ -3879,6 +4379,10 @@ def test_gene_parameter_profile_preserves_full_reconciled_likelihood(reml, weigh
         event_random_effect="auto",
         lineage_random_slope="auto",
         allow_large_dense=False,
+        predictor_groups=groups,
+        confidence_level=0.95,
+        speciation_coverage="complete",
+        seed=1,
     )
 
     def full_fit(parameter):
@@ -3892,19 +4396,34 @@ def test_gene_parameter_profile_preserves_full_reconciled_likelihood(reml, weigh
             eligible_only=False,
             tree_id="OG1",
         )
-        return fit_reconciled_pgls(
+        result, states = fit_reconciled_pgls(
             contrasts,
             predictor,
             ["y"],
-            ["x"],
+            list(traits),
+            predictor_groups=groups,
             event_weighting=weighting,
             reml=reml,
             return_fit_state=True,
         )
+        if grouped:
+            candidate = regression_pipeline_mod._fit_candidate_reconciled_model(
+                args,
+                contrasts,
+                predictor,
+                "y",
+                list(traits),
+                None,
+                None,
+                (),
+                return_fit_state=False,
+            )
+            assert candidate.iloc[0].log_likelihood == result.iloc[0].log_likelihood
+        return result, states
 
     _, states = full_fit(1.0)
     profile = regression_pipeline_mod._prepare_gene_parameter_profile(
-        args, gene, by_id, values, ["x"], states[("OG1", "y")]
+        args, gene, by_id, values, list(traits), states[("OG1", "y")]
     )
     for parameter in (0.0, 0.73, 2.0):
         result, _ = full_fit(parameter)

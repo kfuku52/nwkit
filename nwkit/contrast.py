@@ -837,6 +837,44 @@ def _validate_reconciliation_coverage(dataframe):
             )
 
 
+def _validate_reconciliation_orientation(
+    row, node, clades, record_by_id, unmapped_tips
+):
+    numerator_id = row["contrast_numerator_gene_clade_id"]
+    denominator_id = row["contrast_denominator_gene_clade_id"]
+    if (numerator_id == "") != (denominator_id == ""):
+        raise ValueError(
+            "'--reconciliation' contrast orientation must define both child clade IDs."
+        )
+    if (numerator_id != "") != (row["eligible"] == "yes"):
+        raise ValueError(
+            "'--reconciliation' contrast orientation and eligible values are inconsistent."
+        )
+    if not numerator_id:
+        return
+    child_ids = {clades.clade_id_for_node(child) for child in node.children}
+    if {numerator_id, denominator_id} != child_ids:
+        raise ValueError(
+            "'--reconciliation' contrast orientation must reference immediate children."
+        )
+    if clades.mask_by_node[node] & unmapped_tips:
+        raise ValueError(
+            "'--reconciliation' eligible contrast contains an unmapped gene tip."
+        )
+    # Compare the observed taxa on each side, not the full species clade:
+    # missing species can change the lexical order of the observed subsets.
+    for side, child_id in (
+        ("numerator", numerator_id),
+        ("denominator", denominator_id),
+    ):
+        observed = _csv_items(row[f"{side}_observed_species_taxa"])
+        child_taxa = _csv_items(record_by_id[child_id]["descendant_species_taxa"])
+        if set(observed) != set(child_taxa):
+            raise ValueError(
+                "'--reconciliation' contrast orientation disagrees with observed species."
+            )
+
+
 def _validate_reconciliation_structure(dataframe, clades):
     branch_ids = [
         _validated_int(value, "gene_branch_id") for value in dataframe["gene_branch_id"]
@@ -871,6 +909,19 @@ def _validate_reconciliation_structure(dataframe, clades):
             "'--reconciliation' gene_clade_id values do not exactly cover --infile."
         )
     record_by_id = dataframe.set_index("gene_clade_id", drop=False).to_dict("index")
+    unmapped_tips = 0
+    for clade_id, node in node_by_id.items():
+        if not node.is_leaf:
+            continue
+        tip = record_by_id[clade_id]
+        if tip["mapping_status"] == "unmapped":
+            unmapped_tips |= clades.mask_by_node[node]
+        else:
+            species = _csv_items(tip["descendant_species_taxa"])
+            if len(species) != 1 or species != _csv_items(tip["species_event_taxa"]):
+                raise ValueError(
+                    "'--reconciliation' a mapped gene tip must identify one species tip."
+                )
     for row_number, (_, row) in enumerate(dataframe.iterrows()):
         clade_id = row["gene_clade_id"]
         node = node_by_id[clade_id]
@@ -878,23 +929,9 @@ def _validate_reconciliation_structure(dataframe, clades):
             raise ValueError(
                 "'--reconciliation' event_type=leaf does not match --infile topology."
             )
-        numerator_id = row["contrast_numerator_gene_clade_id"]
-        denominator_id = row["contrast_denominator_gene_clade_id"]
-        orientation_present = numerator_id != "" and denominator_id != ""
-        if (numerator_id == "") != (denominator_id == ""):
-            raise ValueError(
-                "'--reconciliation' contrast orientation must define both child clade IDs."
-            )
-        if orientation_present != (row["eligible"] == "yes"):
-            raise ValueError(
-                "'--reconciliation' contrast orientation and eligible values are inconsistent."
-            )
-        if orientation_present:
-            child_ids = {clades.clade_id_for_node(child) for child in node.children}
-            if {numerator_id, denominator_id} != child_ids:
-                raise ValueError(
-                    "'--reconciliation' contrast orientation must reference immediate children."
-                )
+        _validate_reconciliation_orientation(
+            row, node, clades, record_by_id, unmapped_tips
+        )
         lineage_clade_id = row["lineage_clade_id"]
         if lineage_clade_id not in node_by_id:
             raise ValueError(

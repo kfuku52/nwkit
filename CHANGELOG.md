@@ -4,6 +4,19 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.21] - 2026-12-28
+
+- Add [RSC event diagnostics and matched coverage](docs/guides/RSC_EVENT_SUPPORT.md)
+  to identify influential species splits and match each predictor contrast
+  to the species observed on each side of the gene split.
+- Add [group deletion sensitivity, exploratory family pooling and optional
+  slope tests](docs/guides/RSC_INFERENCE.md). Speed up opt-in
+  [cross-fitted covariance calibration](docs/guides/RSC_CALIBRATION.md)
+  and reduce memory use for families of different sizes.
+- Keep PICs exactly zero for constant traits. Exclude reconciliation events
+  with unmapped descendant tips from contrasts and avoid capping variance
+  estimates on very short branches.
+
 ## [0.50.20] - 2026-12-27
 
 - Update the project logo for the README and software listings with a five-dot

@@ -18,6 +18,18 @@ from nwkit.tree_features import patristic_distances
 from nwkit.wgd_count_model import birth_death_transition
 
 
+def test_equal_daughter_estimates_bypass_tiny_weight():
+    def unexpected_weight(*args):
+        pytest.fail("Equal daughter estimates should not need weighting")
+
+    children = np.array([[0, 1]], dtype=np.intp)
+    parameters = _kernels.contrast_parameters(children, np.array([1e-310, 1.0, 0.0]))
+    rows = _kernels.independent_contrasts(
+        np.array([3.0, 3.0]), children, parameters, unexpected_weight
+    )
+    np.testing.assert_array_equal(rows, [[0.0, 1.0, 0.0, 3.0]])
+
+
 def test_patristic_traversal_keeps_each_direction_and_row_order():
     tree = Tree("((A:1e16):1,B:1,C:0);", parser=1)
     distances = patristic_distances(tree)

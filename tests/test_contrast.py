@@ -572,6 +572,65 @@ def test_reconciliation_orientation_and_coverage_are_validated(tmp_path):
         _read_reconciliation(str(path), CladeIndex(tree))
 
 
+def test_partial_orientation_tracks_full_daughter_and_mapped_gene_children(tmp_path):
+    gene = Tree("((Z1:1,Z2:1):1,(B1:1,C1:1):1);", parser=1)
+    species = Tree("((B:1,C:1):1,(Z:1,A:1):1);", parser=1)
+    table = build_reconciliation_table(
+        gene, species, {name: name[0] for name in gene.leaf_names()}
+    )
+    path = tmp_path / "partial.tsv"
+    table.to_csv(path, sep="\t", index=False)
+    gene.reverse_children()
+    records, _ = _read_reconciliation(path, CladeIndex(gene))
+    result = build_contrast_table(
+        gene,
+        {"y": {"Z1": 4, "Z2": 10, "B1": 1, "C1": 3}},
+        reconciliation_by_id=records,
+        event_type="speciation",
+        speciation_coverage="any",
+    )
+    # A is missing, but its daughter clade A,Z still precedes B,C.
+    root = result[result.node_class == "root"].iloc[0]
+    assert root.coverage_status == "partial"
+    assert root.numerator_observed_species_taxa == "Z"
+    assert root.raw_contrast == 5.0
+
+    swapped = table.copy()
+    first = "contrast_numerator_gene_clade_id"
+    second = "contrast_denominator_gene_clade_id"
+    swapped.loc[0, first], swapped.loc[0, second] = (
+        table.loc[0, second],
+        table.loc[0, first],
+    )
+    swapped.to_csv(path, sep="\t", index=False)
+    with pytest.raises(ValueError, match="orientation.*observed species"):
+        _read_reconciliation(path, CladeIndex(gene))
+
+    stale = table.astype(object)
+    stale.loc[
+        stale.descendant_taxa == "Z2",
+        ["mapping_status", "species_event_id", "species_branch_id"],
+    ] = ["unmapped", "", ""]
+    stale.to_csv(path, sep="\t", index=False)
+    with pytest.raises(ValueError, match="unmapped gene tip"):
+        _read_reconciliation(path, CladeIndex(gene))
+
+    # Older NHX exports could place a gene tip at an internal species node.
+    internal = table.astype(object)
+    internal.loc[
+        internal.descendant_taxa == "Z2",
+        [
+            "descendant_species_taxa",
+            "num_descendant_species_taxa",
+            "species_event_taxa",
+            "num_species_event_taxa",
+        ],
+    ] = ["", 0, "A,Z", 2]
+    internal.to_csv(path, sep="\t", index=False)
+    with pytest.raises(ValueError, match="one species tip"):
+        _read_reconciliation(path, CladeIndex(gene))
+
+
 @pytest.mark.parametrize("sparse_coefficients", [False, True])
 def test_tip_loadings_follow_reversed_children_and_unequal_variances(
     sparse_coefficients,

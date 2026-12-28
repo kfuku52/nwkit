@@ -4414,11 +4414,11 @@ pregress_reconciled.add_argument(
 pregress_reconciled.add_argument(
     "--speciation-coverage",
     dest="speciation_coverage",
-    metavar="complete|any",
+    metavar="complete|any|matched",
     default=None,
     type=str,
-    choices=["complete", "any"],
-    help="default=complete: Require complete daughter-clade sampling or include explicitly reported partial coverage.",
+    choices=["complete", "any", "matched"],
+    help="default=complete: Require complete daughter sampling. any includes partial rows with full-tree predictors. matched recomputes one exact Brownian predictor on observed species per row (raw Gaussian event-average regression only).",
 )
 pregress_inference.add_argument(
     "--confidence-level",

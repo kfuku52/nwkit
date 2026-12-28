@@ -55,7 +55,10 @@ def independent_contrasts(
                 raise ValueError("A contrast produced a non-finite raw contrast.")
             variance = parameters[i, 0]
             wa, wb = parameters[i, 1], parameters[i, 2]
-            if wa >= DBL_MIN and wb >= DBL_MIN:
+            if a == b:
+                # Separate weighted terms can round away equality or overflow.
+                mean = a
+            elif wa >= DBL_MIN and wb >= DBL_MIN:
                 mean = a * wa + b * wb
             else:
                 # A subnormal weight can still give a normal contribution.
