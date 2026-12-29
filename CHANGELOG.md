@@ -4,6 +4,26 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.22] - 2026-12-29
+
+- Add [`regress-scan`](docs/guides/REGRESSION_SCAN.md) and the Python
+  `regress_scan` API to test directional association across foreground
+  clades. Compare joint clade effects or conditional stem changes with
+  pooled Brownian PGLS. Calibrate the search over both signs and support
+  sizes by conditional CTMC randomization or parametric bootstrap, with
+  BH and BY adjustments across responses. Report summaries, directional
+  components and descriptive clade selections.
+- Add optional [partial-conjunction tests](docs/guides/REGRESSION_SCAN.md#fixed-design-partial-conjunction)
+  for a prespecified number of same-sign joint coefficients. Choose
+  Bonferroni or hybrid tests and report simultaneous Holm lower bounds.
+- Support [reconciled scans](docs/guides/REGRESSION_SCAN.md#reconciled-sister-contrasts)
+  of oriented gene contrasts at mapped speciation events. Test each family
+  and trait pair using conditional species-label draws and adjust across
+  the full catalog.
+- Speed up large conditional scans by reusing compact SVD factors across
+  response batches, sharing ordered scores between signs and computing
+  inclusive rank probabilities at the required thresholds.
+
 ## [0.50.21] - 2026-12-28
 
 - Add [RSC event diagnostics and matched coverage](docs/guides/RSC_EVENT_SUPPORT.md)

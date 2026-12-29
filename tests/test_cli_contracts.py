@@ -57,6 +57,18 @@ CASES = {
         "--max-states",
         "64",
     ],
+    "regress-scan": [
+        "--tree",
+        "{tree}",
+        "--data",
+        "{data}",
+        "--responses",
+        "x,y",
+        "--foreground",
+        "foreground",
+        "--replicates",
+        "19",
+    ],
     "regress-select": [
         "--input-rooted",
         "yes",
@@ -204,6 +216,7 @@ TABLE_COLUMNS = {
     "dist": "metric",
     "reconcile": "event_type",
     "regress": "coefficient",
+    "regress-scan": "p_global",
     "monophyly": "status",
     "nwk2table": "branch_id",
     "rootcompare": "method",
@@ -247,6 +260,10 @@ def test_command_parser_reaches_its_real_handler(
     pd.DataFrame(
         {"family_id": ["f1", "f2", "f3"], **{name: [1, 2, 1] for name in names}}
     ).to_csv(counts, sep="\t", index=False)
+    if command == "regress-scan":
+        table = pd.read_csv(data, sep="\t")
+        table["foreground"] = [1, 1, 0, 1, 0]
+        table.to_csv(data, sep="\t", index=False)
     if command == "regress-select":
         names = [f"Genus_{i}" for i in range(12)]
         tree.write_text("(" + ",".join(f"{name}:1" for name in names) + ");")
@@ -348,7 +365,7 @@ def test_command_parser_reaches_its_real_handler(
         arguments += ["-i", str(table)]
     elif command == "wgd-detection":
         arguments += ["-i", str(counts)]
-    elif command != "regress":
+    elif command not in {"regress", "regress-scan"}:
         arguments += ["-i", str(tree)]
     arguments += ["-o", str(output)]
     main(arguments)
@@ -367,7 +384,13 @@ def test_command_parser_reaches_its_real_handler(
 
 @pytest.mark.parametrize(
     "arguments",
-    [["--version"], ["--help"], ["regress", "--help"], ["regress-select", "--help"]],
+    [
+        ["--version"],
+        ["--help"],
+        ["regress", "--help"],
+        ["regress-select", "--help"],
+        ["regress-scan", "--help"],
+    ],
 )
 def test_help_and_version_do_not_import_numerical_libraries(arguments):
     import subprocess

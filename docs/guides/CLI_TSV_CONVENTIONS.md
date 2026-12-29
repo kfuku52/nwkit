@@ -953,6 +953,38 @@ shared-age IDs identify rows; missing estimates are `NA`, never zero.
 with its PDF and hash manifest. See
 [species-age uncertainty](RADTE_SPECIES_UNCERTAINTY.md) for semantics and schemas.
 
+## Directional foreground scans
+
+[`regress-scan`](REGRESSION_SCAN.md) takes one rooted bifurcating `--tree`
+and a complete `--data` TSV with one exact `leaf_name` per tip. Selected
+response and covariate fields must be finite numbers. Each foreground and
+optional CTMC stratum value must equal 0 or 1 exactly. Both states must
+occur in each binary column. Decimal strings are checked before
+floating-point conversion. The primary table has one row per response.
+`--partial-conjunction K` requires `--mode clade-effect` and adds `pc_`
+columns only to the primary table, including `pc_method`. The optional
+`--partial-method bonferroni|hybrid` requires a count. Bonferroni is
+the default. `--components-out` lists the tested
+directions and sizes. `--clades-out` uses stable `branch_clade_id` and sorted
+`descendant_taxa`. Both auxiliary options require files.
+
+With [`--mode reconciled`](REGRESSION_SCAN.md#reconciled-sister-contrasts),
+`--data` supplies species labels and optional binary strata. Specify
+`--response-contrasts` as a direct Brownian `contrast` TSV of complete,
+eligible speciation events using original lengths and exact traits.
+Keep one header, nonempty `tree_id` values, canonical orientations and
+all original columns. `--responses` lists trait names. The three outputs
+carry `tree_id` and `response`. A joint catalog covers all family and
+trait pairs. Summary rows add `num_covered_clades`. Clade rows give the
+parent `species_event_id`, coverage, candidate count, tie flag and paired
+winning gene and lineage IDs. Regression estimates and degrees of freedom
+are empty. Only the conditional CTMC label null is available.
+
+The scan stages the three TSVs together, collapsing `..` before following
+symlinks. Inputs, outputs and `--audit` must be distinct. Audit records
+separate planned files from committed files after rollback. At most one
+input can use stdin, and stdout is reserved for the primary result.
+
 ## Exploratory regression selection
 
 `regress-select --data` requires unique `leaf_name` rows, a finite numeric

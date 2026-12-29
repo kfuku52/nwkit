@@ -55,6 +55,7 @@ OUTPUT_ARGUMENTS = frozenset(
         "individual_out",
         "summary_out",
         "clades_out",
+        "components_out",
         "simulations_out",
         "map_history_out",
         "map_summary_out",
@@ -393,7 +394,7 @@ _TABLE_INPUT_COMMANDS = {"nj", "table2nwk"}
 _TABLE_OUTPUT_COMMANDS = {"validate", "diff", "monophyly", "nwk2table", "cladefreq"}
 _MCMCTREE_COMMANDS = {"mcmctree-tree", "mcmctree"}
 _TREE_TABLE_COMMANDS = {"annotate", "sample", "skim", "compose", "transfer"}
-_STAGED_TREE_COMMANDS = _TREE_TABLE_COMMANDS | _MCMCTREE_COMMANDS
+_STAGED_TREE_COMMANDS = _TREE_TABLE_COMMANDS | _MCMCTREE_COMMANDS | {"regress-scan"}
 _ATOMIC_OUTPUT_COMMANDS = {
     *_TABLE_OUTPUT_COMMANDS,
     *_STAGED_TREE_COMMANDS,
@@ -432,6 +433,8 @@ def _effective_path(args, argument, path):
         return os.path.expanduser(path)
     if argument == "outfile" and command in _TABLE_OUTPUT_COMMANDS:
         path = os.path.expanduser(path)
+    if command == "regress-scan" and argument in {"components_out", "clades_out"}:
+        return os.path.abspath(path)
     if command == "skim" and argument == "group_table_prefix":
         # The suffix is appended to the last component, even if it is "..".
         parent, name = os.path.split(path)
@@ -803,7 +806,7 @@ def _primary_input_text(args, stdin_text):
             if value:
                 primary_input = value
                 break
-    elif args.command == "regress-select":
+    elif args.command in {"regress-select", "regress-scan"}:
         primary_input = getattr(args, "tree", None) or primary_input
     if primary_input == "-":
         if stdin_text and args.command not in _TABLE_INPUT_COMMANDS:

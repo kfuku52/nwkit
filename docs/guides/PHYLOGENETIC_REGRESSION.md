@@ -22,6 +22,20 @@ family and model support them.
 
 ## Conventional tip-level regression
 
+For one binary foreground and continuous responses, the separate
+[`regress-scan` command](REGRESSION_SCAN.md) compares the common Brownian
+PGLS effect with a directional scan over unknown subsets of foreground clades.
+It tests global association. Reported clade membership is descriptive, and
+several positive subtrees can arise from a single ancestral gain with losses.
+With `--mode clade-effect`, the optional
+[partial-conjunction test](REGRESSION_SCAN.md#fixed-design-partial-conjunction)
+addresses a separate question under a fixed Gaussian design. It tests
+whether at least a prespecified number of joint coefficients share a sign.
+Choose Bonferroni or the hybrid method before fitting. Strong foreground
+stem volatility can mimic mean shifts and distort the fixed-label scan
+and count test. Both need externally justified Brownian variance lengths.
+The scan is opt-in and leaves the `regress` workflows unchanged.
+
 Supply one rooted species tree and one table containing the response and
 predictor values:
 
@@ -564,6 +578,14 @@ requested `--random-effects-out`, `--sensitivity-out`, and
 that do not need retained intermediates.
 
 ### Inspecting or reusing individual stages
+
+For a binary species foreground, the separate
+[`regress-scan --mode reconciled` example](REGRESSION_SCAN.md#reconciled-sister-contrasts)
+uses direct, complete speciation contrasts from exact quantitative gene
+traits with original Brownian lengths. It randomizes labels and keeps
+one oriented extreme per parent split for each family and trait.
+Replicate and measurement-error workflows below require their own
+covariance treatment and are outside that scan.
 
 `reconcile` and `contrast` remain available as low-level commands. Use them to
 inspect event assignments, reuse one reconciliation across several expression

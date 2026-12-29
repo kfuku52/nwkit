@@ -34,6 +34,7 @@ in [`guides/`](guides/):
 - [Native MUL-tree reconciliation](guides/MUL_RECONCILE.md)
 - [Phylogenetic PCA](guides/PCA.md)
 - [Phylogenetic regression](guides/PHYLOGENETIC_REGRESSION.md)
+- [Directional regression scans over foreground clades](guides/REGRESSION_SCAN.md)
 - [Phylogenetic signal](guides/SIGNAL.md)
 - [RADTE dating](guides/RADTE.md)
 - [SHIFT inference](guides/SHIFT.md)
@@ -52,6 +53,7 @@ the evidence and limits for experimental features; they are not a replacement
 for the corresponding user guide.
 
 - [Branch dN/dS reference checks, recovery and timing](validation/MAPDNDS.md)
+- [Ten-clade directional scans, pooled PGLS and Monte Carlo resolution](validation/REGRESSION_SCAN.md)
 - [Generic reconciliation contract and N1/N2 validation](validation/RECONCILIATION_N1_N2.md)
 - [Native WGD and Ks scientific audit](validation/WGD_SCIENTIFIC_VALIDATION.md)
 - [MUL-tree exact and original-GRAMPA validation](validation/MUL_RECONCILE_VALIDATION.md)

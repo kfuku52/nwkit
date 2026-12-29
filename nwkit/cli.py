@@ -6391,6 +6391,9 @@ register_gene_tree_search(subparsers, p_tree_input, p_table_output, p_species)
 from nwkit.regression_selection_cli import register_regression_selection  # noqa: E402
 
 register_regression_selection(subparsers, p_audit)
+from nwkit.regression_scan_cli import register_regression_scan  # noqa: E402
+
+register_regression_scan(subparsers, p_audit, p_table_output, strtobool, finite_float)
 from nwkit.branch_gaussian_options import register_branch_gaussian_options  # noqa: E402
 
 register_branch_gaussian_options(pasr)
