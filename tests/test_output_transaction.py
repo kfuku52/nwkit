@@ -81,6 +81,32 @@ def test_missing_symlink_component_cannot_overwrite_file(tmp_path):
     assert set(tmp_path.iterdir()) == {storage, link}
 
 
+def test_gzip_output_checks_directory_before_dotdot(tmp_path, monkeypatch):
+    marker = tmp_path / "marker"
+    marker.write_bytes(b"regular")
+    directory = tmp_path / "directory"
+    directory.mkdir()
+    tree = tmp_path / "tree.gz"
+    tree.write_bytes(b"previous")
+    invalid = marker / ".." / tree.name
+    valid = directory / ".." / tree.name
+    original_stat = os.stat
+
+    def windows_stat(path, *args, **kwargs):
+        # Windows can collapse ".." before checking the preceding component.
+        if path in (str(invalid), str(valid)):
+            path = os.path.normpath(path)
+        return original_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", windows_stat)
+        with pytest.raises(NotADirectoryError, match="directory"):
+            output_module.write_tree_text(invalid, "(A,B);")
+        assert tree.read_bytes() == b"previous"
+        output_module.write_tree_text(valid, "(A,B);")
+    assert gzip.decompress(tree.read_bytes()) == b"(A,B);"
+
+
 def test_committed_targets_are_scoped_to_each_audit(tmp_path):
     def publish(name):
         path = tmp_path / name

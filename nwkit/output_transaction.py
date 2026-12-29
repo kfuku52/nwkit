@@ -170,6 +170,13 @@ def _check_tree_destination(path):
     path = _requested_path(path)
     if os.path.basename(path) in ("", os.curdir, os.pardir):
         raise IsADirectoryError(f"Output requires a filename: '{path}'.")
+    # On Windows even stat() can collapse "file/.." without checking "file".
+    for parent in reversed(Path(path).parents):
+        if parent.name != os.pardir:
+            continue
+        prefix = parent.parent
+        if not stat.S_ISDIR(prefix.stat().st_mode):
+            raise NotADirectoryError(f"Output parent is not a directory: '{prefix}'.")
     target = os.path.realpath(active.stage.target if active else os.path.abspath(path))
     if os.path.realpath(path) != target:
         raise ValueError(f"Output path is ambiguous through a symlink: '{path}'.")

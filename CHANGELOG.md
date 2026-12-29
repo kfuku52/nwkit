@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.24] - 2026-12-29
+
+- Reject a regular file before `..` in gzip tree and companion output paths
+  on Windows to prevent overwriting an unintended file.
+
 ## [0.50.23] - 2026-12-29
 
 - Support a final `.gz` suffix in the shared Newick and NHX readers and
