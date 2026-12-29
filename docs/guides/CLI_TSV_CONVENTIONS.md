@@ -1211,6 +1211,12 @@ See [locus DL + ILS](MUL_LOCUS_MC.md) for the complete observation contract.
   The first minimum wins. Each tree must contain all seed leaves.
   Parsing and selection errors identify the candidate by its one-based position
   in the collection.
+  With `--infile2`, `--tree-out`, `--seqin`, `--seqout` and a
+  named `--outfile`, NWKIT first intersects the selected subtree with the
+  FASTA by exact ID, then intersects the second tree with those retained
+  records. The first tree keeps its first-pass matches. The second tree
+  and final FASTA share the second-pass matches, in original sequence order.
+  Use distinct files. All three outputs commit together and support `.gz`.
 - `prune --keep-file FILE` reads one literal leaf ID per line from a UTF-8 file.
   For `--keep-file -`, pipe the list to standard input and supply `--infile`
   as a path or inline Newick. Use `./-` for a file named `-`. Both sources

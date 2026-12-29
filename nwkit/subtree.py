@@ -41,7 +41,19 @@ def subtree_main(args):
         sys.stderr.write(
             f"Candidate trees: {len(inputs)}, smallest: {minimum}, largest: {maximum}, selected: {winner}\n"
         )
-    write_tree_with_roundtrip_lengths(best, args)
+    bundle = ("infile2", "tree_out", "seqin", "seqout")
+    if any(getattr(args, key, None) is not None for key in bundle):
+        if any(
+            getattr(args, key, None) in (None, "", "-") for key in (*bundle, "outfile")
+        ):
+            raise ValueError(
+                "Provide named files for --infile2, --tree-out, --seqin, --seqout and --outfile together."
+            )
+        from nwkit.intersection import write_subtree_bundle
+
+        write_subtree_bundle(best, args)
+    else:
+        write_tree_with_roundtrip_lengths(best, args)
 
 
 def _select_subtree(tree, args):

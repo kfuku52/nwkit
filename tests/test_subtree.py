@@ -262,3 +262,118 @@ class TestSubtreeMain:
         # a-b pairwise distance should be 2+3 = 5
         ab_dist = tree.get_distance("a", "b")
         assert abs(ab_dist - 5.0) < 1e-6
+
+
+@pytest.mark.parametrize("orthogroup", [False, True])
+def test_subtree_bundle_matches_separate_intersections(tmp_path, orthogroup):
+    import gzip
+
+    trees = tmp_path / "roots.nwk"
+    trees.write_text("((a:1,d:2)80:3,(b:2,c:1)91:1);\n(((a:1,b:2)87:1,c:1)92:2,d:4);\n")
+    other = tmp_path / "other.nwk.gz"
+    other.write_bytes(gzip.compress(b"[&U]((b:1,a:1)95:0.333333333333,d:1,x:1);"))
+    fasta = tmp_path / "seq.fa.gz"
+    fasta.write_bytes(
+        gzip.compress(b">b description\nTT\n>a\nCC\n")
+        + gzip.compress(b">c\nGG\n>d\nAA\n")
+    )
+    old = [
+        tmp_path / name
+        for name in ("sel.nwk", "root.nwk", "seed.fa", "other.nwk", "final.fa")
+    ]
+    cmd = ["subtree", "-i", str(trees), "--smallest", "yes", "--leaves", "a,b"]
+    if orthogroup:
+        # The first intersection retains a tip absent from the companion tree.
+        # A duplicate species outside the clade limits its extension.
+        trees.write_text(
+            "[&R]((((A_a_x:1.1234567891,B_b_x:2)85:1,C_c_x:1)95:2,"
+            "A_a_y:2)70:1,D_d_x:3);\n"
+        )
+        other.write_bytes(
+            gzip.compress(b"[&U]((A_a_x:4,B_b_x:3)98:1,A_a_y:2,D_d_x:2);")
+        )
+        fasta.write_bytes(
+            gzip.compress(b">B_b_x note\nGG\n>C_c_x\nAC\n>A_a_x\nTT\n>A_a_y\nTA\n")
+        )
+        cmd[-1] = "A_a_x,B_b_x"
+        cmd += ["--orthogroup", "yes", "--dup-conf-score-threshold", "0"]
+    main([*cmd, "-o", str(old[0])])
+    for src, seq, dst, out in [
+        (old[0], fasta, old[1], old[2]),
+        (other, old[2], old[3], old[4]),
+    ]:
+        main(
+            [
+                "intersection",
+                "-i",
+                str(src),
+                "--seqin",
+                str(seq),
+                "--match",
+                "complete",
+                "-o",
+                str(dst),
+                "--seqout",
+                str(out),
+            ]
+        )
+    targets = [
+        tmp_path / name for name in ("rooted.nwk.gz", "unrooted.nwk.gz", "result.fa.gz")
+    ]
+    main(
+        [
+            *cmd,
+            "-o",
+            str(targets[0]),
+            "--infile2",
+            str(other),
+            "--tree-out",
+            str(targets[1]),
+            "--seqin",
+            str(fasta),
+            "--seqout",
+            str(targets[2]),
+        ]
+    )
+    if orthogroup:
+        assert b"C_c_x" in old[1].read_bytes() and b"C_c_x" not in old[4].read_bytes()
+        assert b"A_a_y" not in old[1].read_bytes()
+    for target, original in zip(targets, [old[1], old[3], old[4]], strict=True):
+        assert gzip.decompress(target.read_bytes()) == original.read_bytes()
+
+
+def test_subtree_bundle_rolls_back_and_protects_inputs(tmp_path, monkeypatch):
+    from nwkit import intersection
+
+    fasta = tmp_path / "in.fa"
+    fasta.write_text(">a\nTT\n>b\nGG\n")
+    outputs = [tmp_path / name for name in ("root.nwk", "other.nwk", "out.fa")]
+    for path in outputs:
+        path.write_text("original")
+    cmd = [
+        "subtree",
+        "-i",
+        "(a,b,c);",
+        "--leaves",
+        "a,b",
+        "-o",
+        str(outputs[0]),
+        "--infile2",
+        "(a,b,c);",
+        "--tree-out",
+        str(outputs[1]),
+        "--seqin",
+        str(fasta),
+    ]
+    for extra in ([], ["--seqout", str(fasta)], ["--seqout", str(outputs[0])]):
+        with pytest.raises((ValueError, SystemExit)):
+            main([*cmd, *extra])
+
+    def fail(*args, **kwargs):
+        raise OSError("failed sequence write")
+
+    monkeypatch.setattr(intersection, "write_seqs", fail)
+    with pytest.raises((OSError, SystemExit)):
+        main([*cmd, "--seqout", str(outputs[2])])
+    assert all(p.read_text() == "original" for p in outputs)
+    assert fasta.read_text() == ">a\nTT\n>b\nGG\n"

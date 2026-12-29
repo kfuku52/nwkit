@@ -5994,6 +5994,25 @@ psubtree.add_argument(
     metavar="yes|no",
     help="Select the first smallest subtree across a collection of trees.",
 )
+psubtree.add_argument(
+    "--infile2",
+    dest="infile2",
+    metavar="PATH",
+    help="Second tree to restrict to the selected subtree's FASTA records. Supply --tree-out, --seqin, --seqout and --outfile together.",
+)
+psubtree.add_argument(
+    "--tree-out",
+    "--tree_out",
+    dest="tree_out",
+    metavar="PATH",
+    help="Write the restricted companion tree to this file.",
+)
+psubtree.add_argument(
+    "--seqin", metavar="PATH", help="FASTA input for complete leaf-name matching."
+)
+psubtree.add_argument(
+    "--seqout", metavar="PATH", help="Write the matched FASTA records in input order."
+)
 psubtree.set_defaults(handler=command_subtree)
 
 

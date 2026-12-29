@@ -7,13 +7,16 @@ import tempfile
 from bisect import bisect_left
 from typing import Any
 
+from nwkit.file_paths import validate_outputs_do_not_replace_inputs
 from nwkit.output_transaction import (
     commit_outputs,
     new_output_mode,
+    output_transaction,
     tree_output_stream,
     validate_gzip_tree_paths,
 )
 from nwkit.util import (
+    copy_tree_iteratively,
     read_seqs,
     read_tree,
     remove_singleton,
@@ -379,6 +382,11 @@ def intersection_main(args):
         leaves_to_remove = set(
             get_remove_names(leaf_names, seq_names + leaf_names2, match=args.match)
         )
+    tree = _restrict_tree(tree, leaf_names, leaves_to_remove)
+    _write_outputs_atomically(tree, args, new_seqs, seqout_path)
+
+
+def _restrict_tree(tree, leaf_names, leaves_to_remove):
     if len(leaves_to_remove) == len(leaf_names):
         raise ValueError(
             "No overlap was found. Check tree and sequence labels in the input files."
@@ -388,5 +396,43 @@ def intersection_main(args):
             leaf.delete(preserve_branch_length=True)
     # Restricting tips can leave unary internal nodes, including a singleton
     # root. They do not represent splits in the restricted tree.
-    tree = remove_singleton(tree, verbose=False, preserve_branch_length=True)
-    _write_outputs_atomically(tree, args, new_seqs, seqout_path)
+    return remove_singleton(tree, verbose=False, preserve_branch_length=True)
+
+
+def write_subtree_bundle(selected, args):
+    """Run two exact intersections without serializing the intermediate inputs."""
+    outputs = [
+        ("--outfile", args.outfile),
+        ("--tree-out", args.tree_out),
+        ("--seqout", args.seqout),
+    ]
+    validate_distinct_output_paths(outputs)
+    validate_outputs_do_not_replace_inputs(
+        [
+            ("--infile", args.infile),
+            ("--infile2", args.infile2),
+            ("--seqin", args.seqin),
+            ("--species-map-tsv", getattr(args, "species_map_tsv", None)),
+        ],
+        outputs,
+    )
+    # The MRCA may still be attached to a larger tree. Prune only its descendants.
+    tree = copy_tree_iteratively(selected)
+    companion = read_tree(args.infile2, "auto", args.quoted_node_names)
+    records = read_seqs(seqfile=args.seqin, seqformat="fasta", quiet=False)
+    names = set(get_seq_names(records))
+    tips = set(get_leaf_names(tree, "--infile"))
+    other = set(get_leaf_names(companion, "--infile2"))
+    retained = tips & names
+    tree = _restrict_tree(tree, tips, tips - retained)
+    companion = _restrict_tree(companion, other, other - retained)
+    final = get_new_seqs(records, names - (retained & other))
+    with output_transaction([path for _, path in outputs]) as staged:
+        for target, result in ((args.outfile, tree), (args.tree_out, companion)):
+            tree_args = copy.copy(args)
+            tree_args.outfile = staged[target]
+            write_tree(result, tree_args, format=args.outformat)
+        staged.write_text(
+            args.seqout,
+            lambda handle: _write_fasta_stage(handle, args.seqout, final, "fasta"),
+        )
