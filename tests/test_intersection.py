@@ -19,6 +19,33 @@ from nwkit.util import read_tree
 from tests.helpers import make_args
 
 
+def test_gzip_tree_in_place_with_staged_handle(tmp_path):
+    tree = tmp_path / "tree.nwk.GZ"
+    tree.write_bytes(gzip.compress(b"((A,B),C);"))
+    main(["intersection", "-i", str(tree), "-i2", "(A,B);", "-o", str(tree)])
+    assert list(read_tree(tree, "auto", True).leaf_names()) == ["A", "B"]
+    assert set(tmp_path.iterdir()) == {tree}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation may need privileges")
+def test_gzip_tree_stage_and_fasta_use_independent_names(tmp_path):
+    storage = tmp_path / "tree.bin"
+    storage.write_bytes(gzip.compress(b"((A,B),C);"))
+    tree = tmp_path / "tree.gz"
+    tree.symlink_to(storage)
+    fasta = tmp_path / "input.fa"
+    fasta.write_text(">A\nAC\n>B\nGT\n")
+    output = tmp_path / "result.fa"
+    argv = ["intersection", "-i", str(tree), "--seqin", str(fasta), "--seqout"]
+    original = storage.read_bytes()
+    with pytest.raises(ValueError, match="overwrite"):
+        main([*argv, str(output), "-o", str(storage)])
+    assert storage.read_bytes() == original and not output.exists()
+    main([*argv, str(output), "-o", str(tree)])
+    assert tree.is_symlink() and gzip.decompress(storage.read_bytes()).endswith(b";")
+    assert output.read_bytes() == fasta.read_bytes()
+
+
 class TestGetLeafNames:
     def test_unique_names(self):
         tree = Tree("((A,B),(C,D));", parser=1)

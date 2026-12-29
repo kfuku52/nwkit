@@ -15,7 +15,7 @@ from matplotlib.textpath import TextToPath
 from nwkit.draw import _validate_draw_paths, draw_main
 from nwkit.draw_helpers import _resolve_image_format
 from nwkit.image import load_cairosvg_module
-from nwkit.output_transaction import output_transaction
+from nwkit.output_transaction import output_transaction, validate_gzip_tree_paths
 
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 HREF = "{http://www.w3.org/1999/xlink}href"
@@ -184,6 +184,11 @@ def draw_panels(args):
         if value:
             inputs[name] = value
     _validate_draw_paths(args.outfile, None, inputs)
+    validate_gzip_tree_paths(
+        (path for _, path in sources),
+        (args.outfile,),
+        file_inputs=inputs.values(),
+    )
     fmt = _resolve_image_format(args.outfile, args.image_format)
     cairo = load_cairosvg_module() if fmt != "svg" else None
     image_paths = set()

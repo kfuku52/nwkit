@@ -1,10 +1,10 @@
 """Convert one tree between Newick, NHX, FigTree and MCMCtree containers."""
 
+import os
 import sys
 from decimal import Decimal
-from pathlib import Path
 
-from nwkit.output_transaction import output_transaction
+from nwkit.output_transaction import write_tree_text
 from nwkit.rooting_state import (
     ROOTED_PROP,
     extract_rooting_token,
@@ -22,7 +22,13 @@ from nwkit.tree_formats import (
     tokens,
     transform_annotations,
 )
-from nwkit.util import read_input_text, read_tree, validate_unique_named_leaves
+from nwkit.util import (
+    DecodedNewick,
+    parse_tree_text,
+    read_input_text,
+    read_tree,
+    validate_unique_named_leaves,
+)
 
 
 def _select_statement(source, statements, tree_index):
@@ -111,9 +117,8 @@ def convert_tree_text(
             # block whose requested key is missing and must remain unchanged.
             tree_format = 1
     _validate_reserved_properties(statement)
-    tree = read_tree(
-        statement, tree_format, quoted_node_names, quiet=True, rooted=rooted
-    )
+    parse = parse_tree_text if isinstance(text, DecodedNewick) else read_tree
+    tree = parse(statement, tree_format, quoted_node_names, quiet=True, rooted=rooted)
     validate_unique_named_leaves(tree, "--infile", context=" for convert")
     for node in tree.traverse():
         if node.dist is not None and node.dist < 0:
@@ -163,7 +168,7 @@ def convert_tree_text(
     # Verify the emitted numeric values and the exact downstream reader boundary.
     # The input quoting policy was checked above. Generated labels are always
     # safely quoted, independent of whether input quotes were permitted.
-    restored = read_tree(converted, 1 if node_label else tree_format, True, quiet=True)
+    restored = parse(converted, 1 if node_label else tree_format, True, quiet=True)
     if get_rooting_info(restored).rooted is not info.rooted:
         raise ValueError("Converted tree lost its rooting interpretation.")
     if target == "figtree":
@@ -174,7 +179,7 @@ def convert_tree_text(
 
 def convert_main(args):
     converted = convert_tree_text(
-        read_input_text(args.infile),
+        read_input_text(args.infile, tree=True),
         source=getattr(args, "from"),
         target=args.to,
         time_factor=args.time_factor,
@@ -191,5 +196,6 @@ def convert_main(args):
     if args.outfile == "-":
         sys.stdout.write(converted)
     else:
-        with output_transaction([args.outfile]) as staged:
-            Path(staged[args.outfile]).write_text(converted, encoding="utf-8")
+        write_tree_text(
+            args.outfile, converted.replace("\n", os.linesep), inputs=(args.infile,)
+        )

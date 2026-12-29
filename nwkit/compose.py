@@ -150,6 +150,8 @@ def _configured_sources(args):
 
 
 def compose_main(args):
+    from nwkit.tree_outputs import validate_tree_bundle, write_tree_with_tables
+
     validate_distinct_output_paths(
         [
             ("--outfile", getattr(args, "outfile", None)),
@@ -157,6 +159,17 @@ def compose_main(args):
         ]
     )
     sources = _configured_sources(args)
+    validate_tree_bundle(
+        args,
+        (getattr(args, "report", None),),
+        sources=(
+            sources["root"],
+            sources["name"],
+            sources["support"],
+            sources["length"],
+            *(entry["path"] for entry in sources["properties"]),
+        ),
+    )
     if (
         not any(sources[key] for key in ("root", "name", "support", "length"))
         and not sources["properties"]
@@ -327,8 +340,6 @@ def compose_main(args):
     )
     if outformat == "auto" and has_internal_names:
         outformat = 1
-    from nwkit.tree_outputs import write_tree_with_tables
-
     write_tree_with_tables(
         target,
         args,

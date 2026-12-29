@@ -209,6 +209,7 @@ def _prepare_tree_view(
         validate_distinct_output_paths,
         validate_outputs_do_not_replace_inputs,
     )
+    from nwkit.output_transaction import validate_gzip_tree_paths
     from nwkit.time_tree import (
         infer_node_ages_from_branch_lengths,
         prepare_time_tree_annotations,
@@ -237,6 +238,11 @@ def _prepare_tree_view(
         [("layout_report", layout_report)] if layout_report else []
     )
     validate_distinct_output_paths(outputs)
+    validate_gzip_tree_paths(
+        (infile,),
+        (path for _, path in outputs),
+        file_inputs=(path for name, path in inputs if name != "tree"),
+    )
     validate_outputs_do_not_replace_inputs(inputs, outputs)
     if outfile.suffix.lower() not in {".pdf", ".svg", ".png"}:
         raise ValueError("Presentation plots support PDF, SVG and PNG.")

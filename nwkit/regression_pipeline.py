@@ -68,7 +68,7 @@ from nwkit.ordinary_regression import (
     _global_bounded_scalar_minimize,
     estimate_marginal_evolution_parameter,
 )
-from nwkit.output_transaction import output_transaction
+from nwkit.output_transaction import output_transaction, validate_gzip_tree_paths
 from nwkit.phylogenetic_glmm import (
     SCALAR_RESPONSE_FAMILIES,
     fit_phylogenetic_glmm,
@@ -3205,12 +3205,35 @@ def _validate_matched_inputs(args, predictors, non_gaussian):
         raise ValueError("Matched coverage does not support sensitivity refits.")
 
 
+def _check_tree_destinations(args):
+    paths = vars(args)
+    trees = (
+        paths.get("gene_tree"),
+        paths.get("gene_tree_ensemble"),
+        paths.get("reconciliation_tree"),
+        paths.get("species_tree"),
+    )
+    if prefix := paths.get("out_prefix"):
+        validate_gzip_tree_paths(trees, regression_bundle_paths(prefix).values())
+    else:
+        names = (
+            "outfile",
+            "random_effects_out",
+            "sensitivity_out",
+            "trait_origins_out",
+        )
+        validate_gzip_tree_paths(
+            trees, (paths.get(n) for n in names if paths.get(n) != "-")
+        )
+
+
 def build_regression_pipeline(
     args: Any,
     responses: list[str],
     predictors: list[str],
 ) -> RegressionPipelineArtifacts:
     """Run reconciliation, both PIC transforms, and regression in memory."""
+    _check_tree_destinations(args)
     raw_args = _effective_raw_args(args)
     if raw_args.allow_missing_responses and not raw_args.multivariate_responses:
         raise ValueError(
@@ -3601,6 +3624,7 @@ def build_regression_ensemble_pipeline(
     predictors: list[str],
 ) -> RegressionPipelineArtifacts:
     """Fit a Newick sample and combine within- and between-tree uncertainty."""
+    _check_tree_destinations(args)
     tree_strings = read_tree_strings(args.gene_tree_ensemble)
     if len(tree_strings) < 2:
         raise ValueError("--gene-tree-ensemble requires at least two Newick trees.")

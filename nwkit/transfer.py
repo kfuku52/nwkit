@@ -1229,6 +1229,8 @@ def transfer_properties(
 
 
 def transfer_main(args):
+    from nwkit.tree_outputs import validate_tree_bundle, write_tree_with_tables
+
     if args.infile2 in ("", None):
         raise ValueError("'--infile2' is required for 'transfer'.")
     validate_distinct_output_paths(
@@ -1237,6 +1239,8 @@ def transfer_main(args):
             ("--report", getattr(args, "report", None)),
         ]
     )
+    # A strict failure can publish a diagnostic before the tree writer runs.
+    validate_tree_bundle(args, (getattr(args, "report", None),))
     property_specs = parse_property_specs(
         properties=getattr(args, "property", None),
         property_maps=getattr(args, "property_map", None),
@@ -1287,8 +1291,6 @@ def transfer_main(args):
         target_prop == "name" for _, target_prop in property_specs
     ):
         outformat = 1
-    from nwkit.tree_outputs import write_tree_with_tables
-
     write_tree_with_tables(
         result["tree"],
         args,

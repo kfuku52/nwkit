@@ -1,4 +1,5 @@
 import math
+import os
 import sys
 from itertools import repeat
 
@@ -184,4 +185,7 @@ def table2nwk_main(args):
             nodes[parents[branch_id]].add_child(child=node)
     tree = nodes[root_id]
     apply_input_rooting(tree)
-    write_tree_with_roundtrip_lengths(tree, args)
+    inputs = []
+    if isinstance(args.infile, (str, bytes, os.PathLike)) and args.infile != "-":
+        inputs.append(os.path.expanduser(args.infile))
+    write_tree_with_roundtrip_lengths(tree, args, table_inputs=inputs)

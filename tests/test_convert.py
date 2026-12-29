@@ -1,6 +1,9 @@
 """Real conversion contracts, including annotation loss and malformed inputs."""
 
+import gzip
 import io
+import json
+import os
 from decimal import Decimal
 
 import pytest
@@ -18,6 +21,50 @@ from nwkit.util import read_tree
 
 def parsed(text):
     return read_tree(text, "auto", True, quiet=True)
+
+
+@pytest.mark.parametrize("ending", ["/.", "/child/.."])
+def test_convert_rejects_directory_spelling_and_records_failure(tmp_path, ending):
+    archive = tmp_path / "existing.nwk.gz"
+    original = gzip.compress(b"(A,B);")
+    archive.write_bytes(original)
+    audit = tmp_path / "audit.jsonl"
+    with pytest.raises(OSError):
+        main(
+            [
+                "convert",
+                "-i",
+                "(X,Y);",
+                "-o",
+                str(archive) + ending,
+                "--audit",
+                str(audit),
+            ]
+        )
+    assert archive.read_bytes() == original
+    record = json.loads(audit.read_text())
+    assert record["status"] == "error"
+    assert record["error"]["type"] == "IsADirectoryError"
+    assert record["outputs"] == []
+
+
+def test_gzip_convert_in_place_and_stdio(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "tree.nwk.gz"
+    source = "[&R]('葉 A':1.20,B:2);"
+    monkeypatch.setattr("sys.stdin", io.StringIO(source))
+    main(["convert", "-o", str(path), "--to", "figtree"])
+    assert gzip.decompress(path.read_bytes()).startswith(b"#NEXUS")
+    main(["convert", "-i", str(path), "-o", str(path), "--rooting-token", "yes"])
+    assert gzip.decompress(path.read_bytes()).decode().splitlines() == [source]
+    main(["convert", "-i", str(path), "--rooting-token", "yes"])
+    assert capsys.readouterr().out == source + "\n"
+    previous = path.read_bytes()
+    with pytest.raises(ValueError, match="Multiple input trees"):
+        main(["convert", "-i", "(X,Y);(A,B);", "-o", str(path)])
+    assert path.read_bytes() == previous
+    with pytest.raises(OSError):
+        main(["convert", "-i", "(X,Y);", "-o", str(path) + os.sep])
+    assert path.read_bytes() == previous
 
 
 @pytest.mark.parametrize(

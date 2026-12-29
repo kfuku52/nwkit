@@ -6411,6 +6411,59 @@ def _validate_stdin_ownership(args):
         )
 
 
+def _validate_gzip_file_roles(args):
+    """Check file aliases missed by ordinary path checks before opening an audit."""
+    import os
+
+    from nwkit.file_paths import validate_outputs_do_not_replace_inputs
+    from nwkit.output_transaction import has_gzip_suffix
+    from nwkit.provenance import (
+        _IN_PLACE_TREE_COMMANDS,
+        _TABLE_INPUT_COMMANDS,
+        INPUT_PATH_ARGUMENTS,
+        _declared_output_paths,
+        _input_path_candidates,
+    )
+    from nwkit.util import tree_input_roles
+
+    tree_roles = tree_input_roles(args)
+    stdin = {name for name, _ in get_stdin_input_options(args)}
+    # These readers open filenames even for '-' and pandas expands '~'.
+    pandas_files = {"draw": ("reconciliation",), "regress-select": ("data", "folds")}
+    files = []
+    for role in pandas_files.get(args.command, ()):
+        stdin.discard(role)
+        path = getattr(args, role, None)
+        if path and path.startswith("~"):
+            files.append((role, Path(os.path.expanduser(path))))
+    for role in INPUT_PATH_ARGUMENTS - stdin - tree_roles:
+        if getattr(args, role, None) == "-" and role != "infile":
+            files.append((role, Path("-")))
+    audit = getattr(args, "audit", None)
+    if audit and getattr(args, "view_out", None) == "-":
+        # The document renderer writes this companion as a literal file.
+        files.append(("view-out", Path("-")))
+    if not files:
+        return
+    trees = (
+        path
+        for role, path in _input_path_candidates(args)
+        if role in tree_roles or role.startswith(("manifest:", "panel_table:"))
+    )
+    # Some commands inherit --outformat but write a non-tree report.
+    tree_output = None
+    if args.command in _IN_PLACE_TREE_COMMANDS | _TABLE_INPUT_COMMANDS | {"consensus"}:
+        tree_output = args.outfile
+    elif args.command == "asr":
+        tree_output = args.tree_out
+    if any(has_gzip_suffix(path) for path in trees) or has_gzip_suffix(
+        tree_output or ""
+    ):
+        validate_outputs_do_not_replace_inputs(
+            files, [*_declared_output_paths(args), ("audit", audit)]
+        )
+
+
 LEGACY_OPTION_CANONICAL_OVERRIDES = {
     "dist": {
         "-d": "--metric",
@@ -6569,6 +6622,7 @@ def main(argv=None):
             _validate_stdin_ownership(args)
             _check_plot_dependencies(args)
             validate_command_path_roles(args)
+            _validate_gzip_file_roles(args)
 
             def invoke_handler(parsed_args):
                 if parsed_args.command == "draw":

@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from nwkit import __version__
-from nwkit.conventions import get_stdin_input_options, uses_primary_infile
+from nwkit.conventions import (
+    _IN_PLACE_TREE_COMMANDS,
+    INPUT_PATH_ARGUMENTS,
+    get_stdin_input_options,
+    uses_primary_infile,
+)
 from nwkit.output_transaction import _track_committed_targets
 from nwkit.rooting_state import get_rooting_info
 from nwkit.tsv_records import _decode_tsv_fields, _raw_tsv_records
@@ -106,94 +111,6 @@ OUTPUT_ARGUMENTS = frozenset(
         "latent_out",
         "trait_origins_out",
         "tree_ensemble_out",
-    )
-)
-
-INPUT_PATH_ARGUMENTS = frozenset(
-    (
-        "document",
-        "comparison",
-        "view_config",
-        "angiocal_file",
-        "calibration_map_tsv",
-        "branch_fit",
-        "parameters",
-        "model_in",
-        "locus_model",
-        "branch_models",
-        "branch_regimes",
-        "regime_models",
-        "counts",
-        "detection_tsv",
-        "rate_groups_tsv",
-        "fixed_events_tsv",
-        "count_model",
-        "ks_tsv",
-        "resume_model",
-        "folds",
-        "predictor_file",
-        "infile",
-        "infile2",
-        "keep_file",
-        "data",
-        "expression",
-        "evolution_covariance",
-        "gene_tree",
-        "generax_nhx",
-        "reconciliation_species_tree",
-        "notung_parsable",
-        "species_node_bounds_tsv",
-        "species_node_intervals_tsv",
-        "species_tree_ensemble",
-        "alignment",
-        "genetic_code_tsv",
-        "likelihood_summary",
-        "latent_regime_config",
-        "gene_tree_ensemble",
-        "length_source",
-        "manifest",
-        "mcmctree_posterior",
-        "name_source",
-        "name_tsv",
-        "measurement_covariance",
-        "misclassification_matrix",
-        "posterior",
-        "property_source",
-        "predictor_contrasts",
-        "predictor_sampling_covariance",
-        "rate_design",
-        "rate_matrix",
-        "replicate_observations",
-        "reconciliation",
-        "reconciliation_tree",
-        "reference",
-        "regime_map",
-        "regime_parameters",
-        "response_contrasts",
-        "response_sampling_covariance",
-        "root_source",
-        "seqin",
-        "constraint",
-        "species_list",
-        "species_map_tsv",
-        "species_name_tsv",
-        "verified_images_tsv",
-        "species_tree",
-        "species_traits",
-        "support_source",
-        "table",
-        "taxid_tsv",
-        "tip_image_manifest",
-        "circular_annotations",
-        "panel_table",
-        "tip_likelihoods",
-        "trait",
-        "transition_graph",
-        "tree",
-        "tree_ensemble",
-        "vertlife_file",
-        "weight_tsv",
-        "densitree_trees",
     )
 )
 
@@ -1049,32 +966,6 @@ def _audit_collision_candidates(args, audit_path):
             )
         )
     return candidates
-
-
-_IN_PLACE_TREE_COMMANDS = frozenset(
-    (
-        "annotate",
-        "collapse",
-        "compose",
-        "constrain",
-        "convert",
-        "drop",
-        "intersection",
-        "label",
-        "mark",
-        "nhx2nwk",
-        "prune",
-        "rename",
-        "rescale",
-        "root",
-        "sample",
-        "sanitize",
-        "shuffle",
-        "skim",
-        "subtree",
-        "transfer",
-    )
-)
 
 
 def validate_command_path_roles(args):

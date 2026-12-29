@@ -2,6 +2,7 @@
 
 import csv
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import pandas as pd
 
 from nwkit.file_paths import validate_outputs_do_not_replace_inputs
 from nwkit.ordinary_regression import build_phylogenetic_covariance
-from nwkit.output_transaction import output_transaction
+from nwkit.output_transaction import output_transaction, validate_gzip_tree_paths
 from nwkit.penalized_phylogenetic import (
     SelectionFit,
     fit_elastic_net,
@@ -417,6 +418,18 @@ def selection_main(args):
     inputs = [("tree", args.tree), ("data", args.data), ("folds", args.folds)]
     if args.predictor_file:
         inputs.append(("predictor_file", args.predictor_file))
+    # _read_table checks raw records with open(), then pandas expands '~'.
+    validate_gzip_tree_paths(
+        (args.tree,),
+        outputs,
+        file_inputs=(
+            args.data,
+            args.folds,
+            os.path.expanduser(args.data),
+            os.path.expanduser(args.folds),
+            args.predictor_file,
+        ),
+    )
     validate_outputs_do_not_replace_inputs(
         inputs, list(zip(suffixes, map(str, outputs), strict=True))
     )

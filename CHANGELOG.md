@@ -4,6 +4,11 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.23] - 2026-12-29
+
+- Support a final `.gz` suffix in the shared Newick and NHX readers and
+  writer, including collection input, staged tree output and `convert`.
+
 ## [0.50.22] - 2026-12-29
 
 - Add [`regress-scan`](docs/guides/REGRESSION_SCAN.md) and the Python

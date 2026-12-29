@@ -67,6 +67,7 @@ from nwkit.optimization import ScalarFitCache
 from nwkit.optimization import (
     global_bounded_scalar_minimize as _global_bounded_scalar_minimize,
 )
+from nwkit.output_transaction import validate_gzip_tree_paths
 from nwkit.phylogenetic_glmm import (
     SCALAR_RESPONSE_FAMILIES,
     fit_phylogenetic_glmm,
@@ -3557,6 +3558,9 @@ def validate_ordinary_regression_output_paths(args) -> None:
         predictor_tip_summary_path,
         comparison_path,
     ]
+    validate_gzip_tree_paths(
+        (getattr(args, "tree", None),), (p for p in output_paths if p != "-")
+    )
     _validate_outputs_do_not_replace_inputs(
         [
             getattr(args, "tree", None),

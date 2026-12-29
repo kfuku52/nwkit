@@ -152,4 +152,5 @@ def nj_main(args):
         matrix, names = _read_matrix(handle)
     tree = _build(matrix, names, args.method, args.negative_lengths)
     tree.props[TREE_FORMAT_PROP] = 1
-    write_tree_with_roundtrip_lengths(tree, args)
+    inputs = () if args.infile == "-" else (args.infile,)
+    write_tree_with_roundtrip_lengths(tree, args, table_inputs=inputs)

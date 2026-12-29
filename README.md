@@ -96,6 +96,19 @@ small tree and trait table, checks the input, and runs continuous ancestral
 reconstruction. It explains the generated columns, units, missing values and
 rerun behavior without requiring downloaded example data or external programs.
 
+The shared Newick and NHX readers (including tree collections) and tree
+writer use gzip when the supplied filename ends in `.gz` (case-insensitive).
+For example, `nwkit convert -i tree.nwk.gz -o tree.nhx.gz` reads and writes
+gzip. The supplied name also controls compression through a symlink. Use
+separate files to change compression. Avoid output paths that cross a
+symlink and then use `..` because staging can resolve them differently.
+Inline trees and standard streams (`-`) use plain text. In Python, a
+caller-provided text stream keeps its own encoding and compression.
+Use `read_input_text(path, tree=True)` to decode a tree file and
+`parse_tree_text(text, "auto", True)` to parse edited text without a
+filename lookup. Tables, FASTA and command-specific exporters keep their
+own rules.
+
 ## Subcommands
 See [Wiki](https://github.com/kfuku52/nwkit/wiki) for usage.
 

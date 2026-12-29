@@ -1,4 +1,5 @@
 import math
+import os
 import re
 import sys
 from collections import defaultdict
@@ -12,6 +13,7 @@ import pandas as pd
 from ete4 import Tree
 from pandas.io.common import get_handle
 
+from nwkit.output_transaction import validate_gzip_tree_paths
 from nwkit.rooting_state import get_rooting_info, set_rooting_info
 from nwkit.rooting_state import require_rooted as check_rooted
 from nwkit.tsv_records import _decode_tsv_fields, _raw_tsv_records
@@ -24,6 +26,7 @@ from nwkit.util import (
     iter_tree_strings,
     read_tree,
     remove_singleton,
+    tree_output_files,
     validate_threads,
     validate_unique_named_leaves,
     write_tree,
@@ -708,7 +711,19 @@ def _annotate_reference_tree(
     return reference_tree
 
 
+def _validate_collection_output(args, *, table):
+    """A derived result cannot replace the collection, even without CLI parsing."""
+    output = args.outfile
+    if output != "-" and isinstance(output, (str, os.PathLike)):
+        validate_gzip_tree_paths(
+            (args.infile, args.reference),
+            (os.path.expanduser(output) if table else output,),
+            file_inputs=tree_output_files(args),
+        )
+
+
 def consensus_main(args):
+    _validate_collection_output(args, table=False)
     method = getattr(args, "method", "greedy")
     annotate_reference = args.reference not in ("", None)
     branch_length = (

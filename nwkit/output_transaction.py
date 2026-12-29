@@ -5,7 +5,9 @@ the whole set. This is not a crash-atomic multi-file filesystem transaction.
 Locks serialize NWKIT writers, while inode checks reject replaced staging files.
 """
 
+import gzip
 import hashlib
+import io
 import os
 import secrets
 import shutil
@@ -14,8 +16,13 @@ import tempfile
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 
-from nwkit.file_paths import normalized_missing_path_key, validate_distinct_output_paths
+from nwkit.file_paths import (
+    normalized_missing_path_key,
+    validate_distinct_output_paths,
+    validate_outputs_do_not_replace_inputs,
+)
 
 
 def regular_output_mode(path):
@@ -82,7 +89,15 @@ class _Stage:
     mode: int
 
 
-_ACTIVE_STAGES: ContextVar[dict[str, _Stage] | None] = ContextVar(
+@dataclass(frozen=True)
+class _ActiveStage:
+    requested: str
+    stage: _Stage
+    bundle: tuple[str, ...]
+
+
+# Neither the stage name nor the resolved target determines gzip.
+_ACTIVE_STAGES: ContextVar[dict[str, _ActiveStage] | None] = ContextVar(
     "nwkit_output_stages", default=None
 )
 _COMMITTED_TARGETS: ContextVar[set[str] | None] = ContextVar(
@@ -138,6 +153,94 @@ def _open_stage(stage):
         raise
 
 
+def has_gzip_suffix(path):
+    """Use the supplied filename, independent of the resolved symlink target."""
+    return os.fsdecode(path).lower().endswith(".gz")
+
+
+def _requested_path(path):
+    active = _active_stage(path)
+    return active.requested if active else os.fsdecode(path)
+
+
+def _check_tree_destination(path):
+    # Staging collapses '..' before following links. A gzip operation must
+    # never select a different file or turn a directory spelling into a file.
+    active = _active_stage(path)
+    path = _requested_path(path)
+    if os.path.basename(path) in ("", os.curdir, os.pardir):
+        raise IsADirectoryError(f"Output requires a filename: '{path}'.")
+    target = os.path.realpath(active.stage.target if active else os.path.abspath(path))
+    if os.path.realpath(path) != target:
+        raise ValueError(f"Output path is ambiguous through a symlink: '{path}'.")
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        if os.path.lexists(target):
+            raise
+        # A final link can name a new file only in an accessible directory.
+        # Check its target before realpath can erase a missing component.
+        while os.path.islink(path):
+            path = os.path.join(os.path.dirname(path), os.readlink(path))
+            if not os.path.basename(path):
+                raise
+            os.stat(os.path.dirname(path) or os.curdir)
+        for parent in Path(path).parents:
+            if parent.exists():
+                break
+            if parent.is_symlink() or parent.name == os.pardir:
+                raise
+    else:
+        if not os.path.samestat(info, os.stat(target)):
+            raise ValueError(f"Output path is ambiguous through a symlink: '{path}'.")
+    return target
+
+
+def validate_gzip_tree_paths(
+    tree_inputs, outputs=(), *, tree_output=None, file_inputs=()
+):
+    """Protect the files actually installed by a gzip Newick operation.
+
+    Callers omit standard streams from the destinations. A stage or a file-only
+    option can represent a real file named '-'.
+    """
+    paths = [
+        (i, p)
+        for i, p in enumerate(tree_inputs)
+        if isinstance(p, (str, bytes, os.PathLike)) and p not in ("", b"", "-")
+    ]
+    name = _requested_path(tree_output) if tree_output is not None else ""
+    if not has_gzip_suffix(os.path.normpath(name)) and not any(
+        has_gzip_suffix(p) for _, p in paths
+    ):
+        return False
+    inputs = [
+        (i, Path(os.fsdecode(p)))
+        for i, p in paths
+        if has_gzip_suffix(p) or os.path.isfile(p)
+    ]
+    # File-only readers treat even a literal '-' as a filename.
+    files = [("file", Path(os.fsdecode(path))) for path in file_inputs if path]
+    protected = files + [("tree", path) for _, path in inputs]
+    for path in outputs:
+        if isinstance(path, (str, bytes, os.PathLike)) and path:
+            target = _check_tree_destination(path)
+            validate_outputs_do_not_replace_inputs(protected, [(path, target)])
+    if tree_output is not None:
+        target = _check_tree_destination(tree_output)
+        # Only the primary tree can be edited in place, in the same encoding.
+        validate_outputs_do_not_replace_inputs(
+            files
+            + [
+                ("tree", path)
+                for index, path in inputs
+                if index or has_gzip_suffix(path) != has_gzip_suffix(name)
+            ],
+            [(name, target)],
+        )
+    return True
+
+
 class _StagedOutputs(dict):
     def __init__(self, targets, stages):
         self._stages = dict(zip(targets, stages, strict=True))
@@ -168,19 +271,62 @@ class _StagedOutputs(dict):
             stream.write(data)
 
 
+def _active_stage(path):
+    return (_ACTIVE_STAGES.get() or {}).get(os.path.abspath(os.fsdecode(path)))
+
+
+def active_tree_bundle(paths):
+    """Reuse an enclosing transaction when it owns the tree and every table."""
+    active = [_active_stage(path) for path in paths]
+    if not any(active):
+        return None
+    if not all(active) or any(item.bundle != active[0].bundle for item in active):
+        raise ValueError("Tree and companion files must share one output transaction.")
+    return _StagedOutputs(paths, [item.stage for item in active])
+
+
 def write_text_output(path, writer):
     """Publish text atomically, or write through its enclosing verified stage.
 
     Shared serializers can be called by either standalone commands or a
     multi-output transaction. Replacing an enclosing stage would invalidate
-    its inode guard, so reuse that stage's descriptor instead.
+    its inode guard, so reuse that stage's descriptor and requested filename.
     """
-    stage = (_ACTIVE_STAGES.get() or {}).get(os.path.abspath(os.fspath(path)))
-    if stage is not None:
-        _StagedOutputs([path], [stage]).write_text(path, writer)
+    active = _active_stage(path)
+    if active is not None:
+        _StagedOutputs([path], [active.stage]).write_text(path, writer)
     else:
         with output_transaction([path]) as staged:
             staged.write_text(path, writer)
+
+
+@contextmanager
+def tree_output_stream(stream, requested):
+    """Wrap a newly opened stage only. Its owner still flushes and syncs it."""
+    if not has_gzip_suffix(requested):
+        yield stream
+        return
+    with (
+        gzip.GzipFile(filename="", mode="wb", fileobj=stream.buffer, mtime=0) as gz,
+        io.TextIOWrapper(gz, encoding="utf-8", newline="") as text,
+    ):
+        yield text
+
+
+def write_tree_text(path, text, *, inputs=(), file_inputs=()):
+    """Publish serialized Newick, using the requested name even inside a transaction."""
+    active = _active_stage(path)
+    companions = (p for p in active.bundle if p != active.stage.path) if active else ()
+    validate_gzip_tree_paths(
+        inputs, companions, tree_output=path, file_inputs=file_inputs
+    )
+    requested = active.requested if active else os.fsdecode(path)
+
+    def write(stream):
+        with tree_output_stream(stream, requested) as destination:
+            destination.write(text)
+
+    write_text_output(path, write)
 
 
 def _finish_stage(stage):
@@ -330,9 +476,13 @@ def output_transaction(
                 )
             for target in targets.values():
                 stages.append(_new_stage(target))
+            bundle = tuple(stage.path for stage in stages)
             active = {
                 **(_ACTIVE_STAGES.get() or {}),
-                **{stage.path: stage for stage in stages},
+                **{
+                    stage.path: _ActiveStage(os.fsdecode(requested), stage, bundle)
+                    for requested, stage in zip(targets, stages, strict=True)
+                },
             }
             token = _ACTIVE_STAGES.set(active)
             try:

@@ -1,8 +1,10 @@
 import math
+import os
 from typing import Any
 
 import pandas as pd
 
+from nwkit.output_transaction import validate_gzip_tree_paths
 from nwkit.rooting_state import get_rooting_info
 from nwkit.table_output import write_table_output
 from nwkit.util import (
@@ -10,10 +12,8 @@ from nwkit.util import (
     get_species_group_records,
     inspect_tree_text,
     is_rooted,
-    normalize_phylogenetic_tree_text,
-    read_input_text,
     read_tree,
-    split_newick_stream,
+    read_tree_strings,
     support_is_missing,
 )
 
@@ -326,11 +326,9 @@ def _build_valid_tree_row(tree_id, tree, inspection, issues, references, options
 
 def validate_main(args):
     options = _validation_options(args)
-    raw_text = normalize_phylogenetic_tree_text(
-        read_input_text(args.infile),
-        collection=True,
-    )
-    tree_strings = split_newick_stream(raw_text)
+    if args.outfile != "-" and isinstance(args.outfile, (str, os.PathLike)):
+        validate_gzip_tree_paths((args.infile,), (os.path.expanduser(args.outfile),))
+    tree_strings = read_tree_strings(args.infile)
     if len(tree_strings) == 0:
         raise Exception("Failed to parse the input trees.")
     rows = list()

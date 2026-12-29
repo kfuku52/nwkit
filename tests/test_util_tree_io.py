@@ -1,3 +1,4 @@
+import gzip
 import io
 import os
 import sys
@@ -20,6 +21,148 @@ from tests.helpers import make_args
 
 
 class TestReadTree:
+    @pytest.mark.parametrize("reader", [read_tree, read_trees, iter_tree_strings])
+    def test_plain_tree_file_descriptor(self, reader, tmp_nwk):
+        path = tmp_nwk("(A:1,B:1,C:1,D:1);")
+        fd = os.open(path, os.O_RDONLY)
+        if reader is iter_tree_strings:
+            (record,) = reader(fd)
+            tree = read_tree(record, 1, True)
+        elif reader is read_trees:
+            (tree,) = reader(fd, 1, True)
+        else:
+            tree = reader(fd, 1, True)
+        assert list(tree.leaf_names()) == ["A", "B", "C", "D"]
+
+    @pytest.mark.parametrize("fmt", ["auto", 1])
+    def test_plain_inputs_keep_ete_filename_handling(self, tmp_path, monkeypatch, fmt):
+        monkeypatch.chdir(tmp_path)
+        name = "literal.nwk"
+        (tmp_path / name).write_text("(A,B);")
+        plain = tmp_path / "plain.nwk"
+        plain.write_text(name)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(name))
+        for source in (plain, "-", f" {name} "):
+            tree = read_tree(source, fmt, True, quiet=True)
+            assert list(tree.leaf_names()) == ["A", "B"]
+        assert util_mod.inspect_tree_text(name, format=fmt)["parse_ok"]
+
+    @pytest.mark.parametrize("fmt", ["auto", 1])
+    def test_gzip_payload_cannot_open_a_filename(self, tmp_path, monkeypatch, fmt):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "literal.nwk").write_text("(A,B);")
+        source = tmp_path / "tree.gz"
+        source.write_bytes(gzip.compress(b"  literal.nwk\n"))
+        text = util_mod.read_input_text(source, tree=True)
+        assert not util_mod.inspect_tree_text(text, format=fmt)["parse_ok"]
+        for value in (source, text):
+            with pytest.raises(Exception, match="Failed to parse|no .*;"):
+                read_tree(value, fmt, True, quiet=True)
+
+    @pytest.mark.parametrize(
+        "mode", ["collection", "convert", "consensus", "subtree", "validate"]
+    )
+    def test_gzip_records_are_literal_newick(self, tmp_path, monkeypatch, mode):
+        from nwkit.cli import main
+
+        monkeypatch.chdir(tmp_path)
+        text = "((A,B),C);"
+        (tmp_path / text).write_text("((X,X),Z,T);")
+        source = tmp_path / "trees.gz"
+        source.write_bytes(gzip.compress(text.encode()))
+        if mode == "collection":
+            (tree,) = read_trees(source, "auto", True, quiet=True)
+        elif mode == "validate":
+            report = tmp_path / "report.tsv"
+            main([mode, "-i", str(source), "-o", str(report)])
+            fields, row = report.read_text().splitlines()
+            assert row.split("\t")[fields.split("\t").index("num_leaves")] == "3"
+            return
+        else:
+            result = tmp_path / "result.gz"
+            extra = (
+                ["--smallest", "yes", "--leaves", "A,B,C"] if mode == "subtree" else []
+            )
+            main([mode, "-i", str(source), "-o", str(result), *extra])
+            tree = read_tree(result, "auto", True, quiet=True)
+        assert set(tree.leaf_names()) == {"A", "B", "C"}
+
+    def test_decoded_tree_stays_text_through_shared_helpers(
+        self, tmp_path, monkeypatch
+    ):
+        from nwkit.convert import convert_tree_text
+
+        monkeypatch.chdir(tmp_path)
+        nwk = "(A,B);"
+        (tmp_path / nwk).write_text("(X,X);")
+        source = tmp_path / "tree.gz"
+        source.write_bytes(gzip.compress((nwk + "\n").encode()))
+        text = util_mod.read_input_text(source, tree=True)
+        for record in (
+            str(text.strip()),
+            util_mod.normalize_phylogenetic_tree_text(text),
+            util_mod.split_newick_stream(text)[0],
+        ):
+            assert list(read_tree(record, 1, True).leaf_names()) == ["A", "B"]
+            assert convert_tree_text(record).strip() == nwk
+        # Arbitrary edits can produce an ordinary string. The explicit parser
+        # never performs filename lookup, even for ordinary strings.
+        edited = text.replace("\n", "")
+        assert list(util_mod.parse_tree_text(edited, 1, True).leaf_names()) == [
+            "A",
+            "B",
+        ]
+        assert list(read_tree(nwk, 1, True).leaf_names()) == ["X", "X"]
+
+    def test_gzip_tree_input_uses_only_final_suffix(self, tmp_path):
+        text = "[&U]('葉;A':1[&&NHX:note=ok],B:2);"
+        source = tmp_path / "input.nhx.GZ"
+        source.write_bytes(gzip.compress(text.encode("utf-8-sig")))
+        assert util_mod.read_input_text(source, tree=True) == text
+        tree = read_tree(str(source), "auto", True, quiet=True)
+        assert get_rooting_info(tree).rooted is False
+        assert [(tip.name, tip.dist) for tip in tree.leaves()] == [
+            ("葉;A", 1),
+            ("B", 2),
+        ]
+        assert tree.children[0].props["note"] == "ok"
+        plain = tmp_path / "input.gz.nwk"
+        plain.write_text(text, encoding="utf-8")
+        assert util_mod.read_input_text(plain, tree=True) == text
+        assert util_mod.read_input_text("literal.gz") == "literal.gz"
+        source.write_text(text, encoding="utf-8")
+        with pytest.raises(gzip.BadGzipFile):
+            read_tree(source, "auto", True, quiet=True)
+
+    def test_tree_gzip_does_not_change_trait_input(self, tmp_path):
+        source = tmp_path / "traits.tsv.gz"
+        source.write_text("leaf_name\tvalue\nA\t3\n", encoding="utf-8")
+        assert (
+            util_mod.read_tsv_preserving_leaf_name(source).iloc[0]["leaf_name"] == "A"
+        )
+
+    def test_gzip_collection_streams_plain_newick(self, tmp_path, monkeypatch):
+        text = "('a;b',B);\r\n(C,\ufeffD);"
+        source = tmp_path / "collection.gz"
+        source.write_bytes(gzip.compress(text.encode("utf-8-sig")))
+        trees = read_trees(source, "auto", True, quiet=True)
+        assert [list(t.leaf_names()) for t in trees] == [["a;b", "B"], ["C", "\ufeffD"]]
+        original_open = gzip.open
+
+        def bounded_open(*args, **kwargs):
+            handle = original_open(*args, **kwargs)
+            read = handle.read
+
+            def bounded_read(size=-1):
+                assert size > 0
+                return read(min(size, 4))
+
+            handle.read = bounded_read
+            return handle
+
+        monkeypatch.setattr(gzip, "open", bounded_open)
+        assert list(iter_tree_strings(source)) == ["('a;b',B);", "(C,\ufeffD);"]
+
     @pytest.mark.parametrize("name", ["葉", "\ufeff葉", "A\ufeffB"])
     def test_one_tip_bom_is_only_removed_at_input_start(
         self, tmp_path, monkeypatch, name
@@ -45,6 +188,10 @@ class TestReadTree:
         path = tmp_path / "trees"
         path.write_bytes(text.encode("utf-8-sig"))
         expected = util_mod.read_tree_strings(path)
+        compressed = tmp_path / "trees.gz"
+        compressed.write_bytes(gzip.compress(path.read_bytes()))
+        assert util_mod.read_tree_strings(compressed) == expected
+        assert list(iter_tree_strings(compressed)) == expected
         monkeypatch.setattr(sys, "stdin", io.StringIO("\ufeff" + text))
         assert util_mod.read_tree_strings("-") == expected
         monkeypatch.setattr(sys, "stdin", io.StringIO("\ufeff" + text))

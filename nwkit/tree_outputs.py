@@ -5,9 +5,15 @@ import os
 import shutil
 import sys
 import tempfile
+from contextlib import nullcontext
 
-from nwkit.output_transaction import output_transaction, validate_output_targets
-from nwkit.util import write_tree
+from nwkit.output_transaction import (
+    active_tree_bundle,
+    output_transaction,
+    validate_gzip_tree_paths,
+    validate_output_targets,
+)
+from nwkit.util import tree_output_files, tree_output_inputs, write_tree
 
 
 def rename_report_inputs(trait_df, generated_columns):
@@ -37,6 +43,27 @@ def write_table_report(table, path):
         )
 
 
+def validate_tree_bundle(args, companions, *, sources=()):
+    """Check the original CLI spellings before any output is staged."""
+    original = getattr(args, "_nwkit_original_output_paths", {})
+    tree_path = original.get("outfile", args.outfile)
+    paths = list(companions)
+    if "report" in original:
+        paths.append(original["report"])
+    if "group_table_prefix" in original:
+        # Skim appends the suffix even when the final component is '..'.
+        prefix = original["group_table_prefix"]
+        paths.extend(f"{prefix}.{suffix}.tsv" for suffix in ("all", "sampled"))
+    return validate_gzip_tree_paths(
+        (*tree_output_inputs(args), *sources),
+        paths,
+        tree_output=None
+        if tree_path == "-" or hasattr(tree_path, "write")
+        else tree_path,
+        file_inputs=tree_output_files(args),
+    )
+
+
 def write_tree_with_tables(
     tree,
     args,
@@ -50,14 +77,20 @@ def write_tree_with_tables(
     tables = [(path, table) for path, table in tables if path not in (None, "")]
     if any(path == "-" for path, _ in tables):
         raise ValueError("Companion tables require file paths, not '-'.")
+    paths = [path for path, _ in tables]
+    compressed = validate_tree_bundle(args, paths)
     if not tables:
         write_tree(tree, args, format=format, props=props, parser=parser)
         return
     stream_output = args.outfile == "-" or hasattr(args.outfile, "write")
-    paths = [path for path, _ in tables]
     if not stream_output:
         paths.append(args.outfile)
     targets = validate_output_targets(paths)
+    existing = active_tree_bundle(paths) if compressed else None
+    if existing is not None and stream_output:
+        # Only the transaction owner can emit a stream after installation and
+        # roll the files back on failure. Never publish it from a nested writer.
+        raise ValueError("Stream output must be managed by the enclosing transaction.")
     if create_table_parents:
         for path, _ in tables:
             os.makedirs(os.path.dirname(targets[path]), exist_ok=True)
@@ -74,9 +107,14 @@ def write_tree_with_tables(
             shutil.copyfileobj(buffer, destination)
             destination.flush()
 
-        with output_transaction(
-            paths, after_install=emit_stream if stream_output else None
-        ) as staged:
+        transaction = (
+            nullcontext(existing)
+            if existing is not None
+            else output_transaction(
+                paths, after_install=emit_stream if stream_output else None
+            )
+        )
+        with transaction as staged:
             for path, table in tables:
                 staged.write_text(
                     path,
@@ -92,11 +130,5 @@ def write_tree_with_tables(
                     # no newline when given a file-like object.
                     buffer.write("\n")
             else:
-
-                def write_staged_tree(handle):
-                    output_args.outfile = handle
-                    write_tree(
-                        tree, output_args, format=format, props=props, parser=parser
-                    )
-
-                staged.write_text(args.outfile, write_staged_tree)
+                output_args.outfile = staged[args.outfile]
+                write_tree(tree, output_args, format=format, props=props, parser=parser)

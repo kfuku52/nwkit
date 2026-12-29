@@ -9,6 +9,7 @@ from nwkit.consensus import (
     _collect_clade_stats_from_tree_strings,
     _read_tree_weights,
     _scale_support,
+    _validate_collection_output,
     _weight_units,
 )
 from nwkit.rooting_state import require_rooted
@@ -26,6 +27,7 @@ CLADEFREQ_COLUMNS = ("descendant_taxa", "num_taxa", "weight_sum", "frequency")
 
 
 def cladefreq_main(args):
+    _validate_collection_output(args, table=True)
     raw_tree_strings = iter(iter_tree_strings(args.infile))
     try:
         first_tree_string = next(raw_tree_strings)

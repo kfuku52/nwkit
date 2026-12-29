@@ -1,5 +1,6 @@
 import copy
 import errno
+import gzip
 import hashlib
 import math
 import os
@@ -24,9 +25,15 @@ from urllib.parse import quote, urljoin, urlparse
 import ete4
 from ete4 import Tree
 from ete4.parser.newick import PARSERS
+from ete4.parser.newick import loads as load_newick
 
 from nwkit import __version__
-from nwkit.conventions import DEFAULT_TABLE_MISSING_VALUES
+from nwkit.conventions import (
+    _IN_PLACE_TREE_COMMANDS,
+    DEFAULT_TABLE_MISSING_VALUES,
+    INPUT_PATH_ARGUMENTS,
+    uses_primary_infile,
+)
 from nwkit.fasta import open_fasta_text, parse_fasta, write_fasta
 from nwkit.file_paths import (
     normalized_missing_path_key as normalized_missing_path_key,
@@ -40,8 +47,10 @@ from nwkit.file_paths import (
 from nwkit.file_paths import (
     validate_outputs_do_not_replace_inputs as validate_outputs_do_not_replace_inputs,
 )
+from nwkit.output_transaction import has_gzip_suffix, write_tree_text
 from nwkit.rooting_state import (
     ROOTED_PROP,
+    ROOTING_INPUT_OPTIONS,
     ROOTING_PROPERTIES,
     apply_input_rooting,
     extract_rooting_token,
@@ -122,13 +131,43 @@ def copy_tree_iteratively(tree, *, inherit_rooting=True):
     return copied_root
 
 
-def read_input_text(infile):
-    """Skip one initial BOM on UTF-8 files and decoded stdin. Keep inline text literal."""
+def _has_gzip_input_suffix(path):
+    # isfile() and open() also accept integer descriptors, which have no suffix.
+    return isinstance(path, (str, bytes, os.PathLike)) and has_gzip_suffix(path)
+
+
+def _open_input_file(path, *, compressed):
+    if compressed:
+        return gzip.open(path, "rt", encoding="utf-8-sig")
+    return open(path, encoding="utf-8-sig")
+
+
+class DecodedNewick(str):
+    """Literal tree content passed through a filename-or-text argument.
+
+    Ensemble and streaming consumers pass individual strings back to read_tree,
+    sometimes in another process. Keep the distinction from a filename there
+    without changing file precedence for ordinary string arguments.
+    """
+
+    def __str__(self):
+        return self
+
+    def strip(self, chars=None):
+        return DecodedNewick(super().strip(chars))
+
+
+def read_input_text(infile, *, tree=False):
+    """Read UTF-8 text or stdin, opting into suffix-based gzip for tree files."""
+    if isinstance(infile, DecodedNewick):
+        return infile
     if infile == "-":
         return sys.stdin.read().removeprefix("\ufeff")
     if os.path.isfile(infile):
-        with open(infile, encoding="utf-8-sig") as handle:
-            return handle.read()
+        compressed = tree and _has_gzip_input_suffix(infile)
+        with _open_input_file(infile, compressed=compressed) as handle:
+            text = handle.read()
+        return DecodedNewick(text) if compressed else text
     return str(infile)
 
 
@@ -190,7 +229,12 @@ def normalize_phylogenetic_tree_text(tree_text, collection=False):
                     )
                 )
             text = "\n".join(trees[:expected_tree_count] if collection else trees[:1])
-    return _convert_paml_figtree_intervals(text)
+    normalized = _convert_paml_figtree_intervals(text)
+    return (
+        DecodedNewick(normalized)
+        if isinstance(tree_text, DecodedNewick)
+        else normalized
+    )
 
 
 def read_tsv_frame(text, *, dtype, option_name, allow_unnamed_duplicates=False):
@@ -689,7 +733,13 @@ def _explicit_tree_format(value, option):
     return number
 
 
-def _read_tree_auto(infile):
+def _newick_parser(text):
+    # ETE's Tree constructor can open a filename even after normalization.
+    # Keep that behavior for plain inputs, but never dereference decoded data.
+    return load_newick if isinstance(text, DecodedNewick) else Tree
+
+
+def _read_tree_auto(infile, parse):
     quoted_internal_names, numeric_internal_names, other_internal_names = (
         _internal_node_label_kinds(infile)
     )
@@ -698,7 +748,7 @@ def _read_tree_auto(infile):
     )
     for candidate_format in preferred_formats:
         try:
-            tree = Tree(infile, parser=candidate_format)
+            tree = parse(infile, parser=candidate_format)
         except Exception:
             continue
         ambiguity_message = (
@@ -709,7 +759,7 @@ def _read_tree_auto(infile):
         return candidate_format, tree, ambiguity_message
     for candidate_format in [2, 3, 4, 5, 6, 7, 8, 9, 100]:
         try:
-            return candidate_format, Tree(infile, parser=candidate_format), None
+            return candidate_format, parse(infile, parser=candidate_format), None
         except Exception:
             pass
     raise Exception("Failed to parse the input tree.")
@@ -1424,6 +1474,28 @@ def get_ete_ncbitaxa(args=None):
         return ete4.NCBITaxa(dbfile=dbfile, update=False)
 
 
+def parse_tree_text(
+    text,
+    format,
+    quoted_node_names,
+    quiet=False,
+    allow_non_finite=False,
+    *,
+    rooted="auto",
+    warn_rooting=True,
+):
+    """Parse a decoded tree without interpreting its contents as a path or stdin."""
+    return read_tree(
+        DecodedNewick(text),
+        format,
+        quoted_node_names,
+        quiet,
+        allow_non_finite,
+        rooted=rooted,
+        warn_rooting=warn_rooting,
+    )
+
+
 def read_tree(
     infile,
     format,
@@ -1434,9 +1506,10 @@ def read_tree(
     rooted="auto",
     warn_rooting=True,
 ):
-    infile = normalize_phylogenetic_tree_text(
-        read_input_text(infile), collection=False
-    ).strip()
+    text = read_input_text(infile, tree=True)
+    parse = _newick_parser(text)
+    # The ETE extension requires an exact str once file selection is complete.
+    infile = str.strip(normalize_phylogenetic_tree_text(text, collection=False))
     infile, rooting_declaration = extract_rooting_token(infile)
     if infile == "":
         raise Exception("Failed to parse the input tree.")
@@ -1446,7 +1519,7 @@ def read_tree(
         )
     if format in ("auto", "auto-strict"):
         format_original = format
-        format, tree, ambiguity_message = _read_tree_auto(infile)
+        format, tree, ambiguity_message = _read_tree_auto(infile, parse)
         if ambiguity_message is not None:
             if format_original == "auto-strict":
                 raise ValueError(ambiguity_message)
@@ -1454,7 +1527,7 @@ def read_tree(
                 sys.stderr.write("Warning: {}\n".format(ambiguity_message))
     else:
         format = _explicit_tree_format(format, "--format")
-        tree = Tree(infile, parser=format)
+        tree = parse(infile, parser=format)
     apply_input_rooting(tree, rooted, rooting_declaration, warn=warn_rooting)
     # Keep per-node format metadata so writing a subtree keeps the original parser.
     for node in tree.traverse():
@@ -1517,7 +1590,68 @@ def _tree_output_properties(tree, args, props):
     return sorted(properties)
 
 
-def write_tree_with_roundtrip_lengths(tree, args, *, format=None, props=None):
+def tree_input_roles(args):
+    """Options passed to the shared tree readers, which accept '-' as stdin."""
+    roles = set(ROOTING_INPUT_OPTIONS)
+    roles.update(("constraint", "tree_ensemble", "reconciliation_species_tree"))
+    command = getattr(args, "command", None)
+    if command in {
+        "ksd",
+        "nj",
+        "table2nwk",
+        "wgd-detection",
+    } or not uses_primary_infile(args):
+        roles.discard("infile")
+    # root_main also accepts a namespace without a CLI command name.
+    method = getattr(args, "method", None)
+    if command == "root" or (command is None and method is not None):
+        if method != "transfer":
+            roles.discard("infile2")
+        if method != "reconciliation":
+            roles.discard("species_tree")
+    return roles
+
+
+def tree_output_inputs(args):
+    """Keep the primary slot even when only a read-only reference is present."""
+    roles = tree_input_roles(args)
+    return tuple(
+        getattr(args, role, None) if role in roles else None
+        for role in ("infile", "infile2", "reference", "species_tree", "tree_ensemble")
+    )
+
+
+def tree_output_files(args):
+    """Protect auxiliary files even when a caller invokes a handler directly."""
+    from nwkit.conventions import get_stdin_input_options
+
+    command = getattr(args, "command", None)
+    stdin = {name for name, _ in get_stdin_input_options(args)}
+    trees = tree_input_roles(args)
+    # The primary tree has a separate same-encoding check for in-place edits.
+    editable = command is None or command in _IN_PLACE_TREE_COMMANDS
+    if command == "root" and getattr(args, "method", None) == "reconciliation":
+        editable = False
+    for role in INPUT_PATH_ARGUMENTS:
+        if role == "infile" and editable:
+            continue
+        if role == "comparison" and command != "draw":
+            continue
+        path = getattr(args, role, None)
+        if not isinstance(path, (str, bytes, os.PathLike)) or role in stdin:
+            continue
+        if path == "-" and role in trees:
+            continue
+        # Weight files are opened by pandas, unlike the shared tip-table reader.
+        if role == "weight_tsv":
+            path = os.path.expanduser(path)
+        if path and os.path.isfile(path):
+            yield path
+
+
+def write_tree_with_roundtrip_lengths(
+    tree, args, *, format=None, props=None, table_inputs=None
+):
     """Write distances without ETE's six-digit rounding, which can break ultrametricity."""
     if format is None:
         format = args.outformat
@@ -1528,7 +1662,16 @@ def write_tree_with_roundtrip_lengths(tree, args, *, format=None, props=None):
     for fields in parser.values():
         if fields[1]["pname"] == "dist":
             fields[1]["write"] = lambda x: repr(float(x)).removesuffix(".0")
-    _write_tree(tree, args, fmt, prefix, option, props=props, parser=parser)
+    _write_tree(
+        tree,
+        args,
+        fmt,
+        prefix,
+        option,
+        props=props,
+        parser=parser,
+        table_inputs=table_inputs,
+    )
 
 
 def write_tree(
@@ -1570,6 +1713,7 @@ def _write_tree(
     props=None,
     name_quote=None,
     parser=None,
+    table_inputs=None,
 ):
     if not quiet:
         num_leaves = len(list(tree.leaves()))
@@ -1660,9 +1804,14 @@ def _write_tree(
     elif hasattr(args.outfile, "write"):
         args.outfile.write(tree_str)
     else:
-        from nwkit.output_transaction import write_text_output
-
-        write_text_output(args.outfile, lambda handle: handle.write(tree_str))
+        write_tree_text(
+            args.outfile,
+            tree_str,
+            inputs=tree_output_inputs(args) if table_inputs is None else (),
+            file_inputs=tree_output_files(args)
+            if table_inputs is None
+            else table_inputs,
+        )
 
 
 def split_newick_stream(newick_text):
@@ -1702,6 +1851,8 @@ def split_newick_stream(newick_text):
         )
     if quote_char is not None or "".join(buffer).strip() != "":
         raise ValueError("Input tree collection ended before a terminal semicolon.")
+    if isinstance(newick_text, DecodedNewick):
+        return list(map(DecodedNewick, trees))
     return trees
 
 
@@ -1789,11 +1940,15 @@ def _iter_tree_handle(handle, *, strip_bom=False):
 
 
 def iter_tree_strings(infile):
-    if infile == "-":
+    if isinstance(infile, DecodedNewick):
+        yield from read_tree_strings(infile)
+    elif infile == "-":
         yield from _iter_tree_handle(sys.stdin, strip_bom=True)
     elif os.path.isfile(infile):
-        with open(infile, encoding="utf-8-sig") as handle:
-            yield from _iter_tree_handle(handle)
+        compressed = _has_gzip_input_suffix(infile)
+        with _open_input_file(infile, compressed=compressed) as handle:
+            records = _iter_tree_handle(handle)
+            yield from map(DecodedNewick, records) if compressed else records
     else:
         yield from split_newick_stream(
             normalize_phylogenetic_tree_text(str(infile), collection=True)
@@ -1827,15 +1982,13 @@ def read_trees(
 
 
 def read_tree_strings(infile):
-    tree_text = normalize_phylogenetic_tree_text(
-        read_input_text(infile),
-        collection=True,
-    )
-    return split_newick_stream(tree_text)
+    text = read_input_text(infile, tree=True)
+    return split_newick_stream(normalize_phylogenetic_tree_text(text, collection=True))
 
 
 def inspect_tree_text(newick_text, format="auto", quoted_node_names=True):
-    text = normalize_phylogenetic_tree_text(str(newick_text), collection=False).strip()
+    parse = _newick_parser(newick_text)
+    text = str.strip(normalize_phylogenetic_tree_text(newick_text, collection=False))
     if text == "":
         return {
             "parse_ok": False,
@@ -1859,7 +2012,9 @@ def inspect_tree_text(newick_text, format="auto", quoted_node_names=True):
     try:
         text, rooting_declaration = extract_rooting_token(text)
         if format in ("auto", "auto-strict"):
-            inferred_format, parsed_tree, ambiguity_message = _read_tree_auto(text)
+            inferred_format, parsed_tree, ambiguity_message = _read_tree_auto(
+                text, parse
+            )
             input_format = inferred_format
             format_ambiguous = ambiguity_message is not None
             if format == "auto-strict" and format_ambiguous:
@@ -1873,7 +2028,7 @@ def inspect_tree_text(newick_text, format="auto", quoted_node_names=True):
                 }
         else:
             input_format = _explicit_tree_format(format, "--format")
-            parsed_tree = Tree(text, parser=input_format)
+            parsed_tree = parse(text, parser=input_format)
             format_ambiguous = False
         apply_input_rooting(parsed_tree, declared=rooting_declaration, warn=False)
     except Exception as exc:

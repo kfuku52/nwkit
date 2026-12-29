@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
 from nwkit.file_paths import validate_outputs_do_not_replace_inputs
-from nwkit.output_transaction import output_transaction
+from nwkit.output_transaction import output_transaction, validate_gzip_tree_paths
 from nwkit.reconciliation_composition import apply_view, comparison_scene
 from nwkit.reconciliation_document import (
     read_document,
@@ -92,6 +93,15 @@ def _validate_options(args):
         )
 
 
+def _validate_reconciliation_gzip_paths(args, outputs):
+    if args.reconciliation:
+        validate_gzip_tree_paths(
+            (args.infile, args.species_tree),
+            (path for _, path in outputs),
+            file_inputs=(os.path.expanduser(args.reconciliation), args.view_config),
+        )
+
+
 def draw_document_main(args):
     _validate_options(args)
     inputs = (
@@ -117,6 +127,7 @@ def draw_document_main(args):
         ("document-out", args.document_out),
         ("view-out", args.view_out),
     ]
+    _validate_reconciliation_gzip_paths(args, outputs)
     validate_outputs_do_not_replace_inputs(inputs, outputs)
     document = (
         None

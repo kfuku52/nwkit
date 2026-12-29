@@ -7,11 +7,17 @@ import tempfile
 from bisect import bisect_left
 from typing import Any
 
-from nwkit.output_transaction import commit_outputs, new_output_mode
+from nwkit.output_transaction import (
+    commit_outputs,
+    new_output_mode,
+    tree_output_stream,
+    validate_gzip_tree_paths,
+)
 from nwkit.util import (
     read_seqs,
     read_tree,
     remove_singleton,
+    tree_output_files,
     validate_distinct_output_paths,
     validate_unique_named_leaves,
     write_seqs,
@@ -270,14 +276,21 @@ def _write_fasta_stage(handle, seqout, records, seqformat):
 
 
 def _write_outputs_atomically(tree, args, new_seqs, seqout):
+    validate_gzip_tree_paths(
+        (args.infile, getattr(args, "infile2", None)),
+        (seqout,) if new_seqs is not None and seqout != "-" else (),
+        tree_output=args.outfile if args.outfile != "-" else None,
+        file_inputs=tree_output_files(args),
+    )
     staged_outputs = []
     try:
         tree_args = copy.copy(args)
         tree_target = _resolve_output_target(args.outfile)
 
         def write_staged_tree(handle):
-            tree_args.outfile = handle
-            write_tree(tree, tree_args, format=args.outformat)
+            with tree_output_stream(handle, args.outfile) as stream:
+                tree_args.outfile = stream
+                write_tree(tree, tree_args, format=args.outformat)
 
         staged_tree = _stage_file(
             tree_target,
