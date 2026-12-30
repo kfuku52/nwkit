@@ -1,5 +1,7 @@
 """Lightweight command registration and staged TSV output for regress-scan."""
 
+from argparse import SUPPRESS
+
 
 def register_regression_scan(subparsers, audit, table_output, strtobool, finite_float):
     parser = subparsers.add_parser(
@@ -43,7 +45,11 @@ def register_regression_scan(subparsers, audit, table_output, strtobool, finite_
         "--response-contrasts",
         "--response_contrasts",
         metavar="PATH",
-        help="Required only in reconciled mode. Direct NWKIT complete speciation contrasts with tree_id, exact traits and original Brownian lengths.",
+        help=(
+            "Reconciled mode requires direct NWKIT contrasts with tree_id, exact traits "
+            "and original Brownian lengths. Supply complete eligible speciations for "
+            "conditional-ctmc or all internal PICs (--event-type all --eligible-only no) for pic-sign."
+        ),
     )
     parser.add_argument("--foreground", required=True, help="One binary 0/1 column.")
     parser.add_argument(
@@ -66,14 +72,40 @@ def register_regression_scan(subparsers, audit, table_output, strtobool, finite_
         "--mode",
         choices=("clade-effect", "branch-change", "reconciled"),
         default="clade-effect",
-        help="Joint foreground effects (default), reconstructed stem increments or reconciled sister contrasts (conditional-ctmc only, no covariates).",
+        help="Joint foreground effects (default), reconstructed stem increments or reconciled contrasts (conditional-ctmc or pic-sign, no covariates).",
+    )
+    parser.add_argument(
+        "--copy-aggregation",
+        "--copy_aggregation",
+        choices=("extreme", "mean", "directional", "adaptive"),
+        help=(
+            "Reconciled mode only. Use the signed absolute extreme (CTMC default), "
+            "signed mean, or search each direction separately for the strongest "
+            "copy (directional) or best top-m sum divided by sqrt(m) (adaptive). "
+            "pic-sign allows only directional (default) or adaptive."
+        ),
+    )
+    parser.add_argument(
+        "--copy-conditioning",
+        "--copy_conditioning",
+        choices=("covered", "copies"),
+        default=SUPPRESS,
+        help=(
+            "Reconciled conditional-ctmc only. Retain draws matching the observed count "
+            "of covered foreground clades (covered) or also the total candidate "
+            "PIC count (copies). By default, keep all draws."
+        ),
     )
     parser.add_argument(
         "--null-model",
         "--null_model",
-        choices=("conditional-ctmc", "parametric-bootstrap"),
+        choices=("conditional-ctmc", "parametric-bootstrap", "pic-sign"),
         default="conditional-ctmc",
-        help="Resample labels conditional on tip and clade counts (default) or simulate Gaussian traits at fixed labels.",
+        help=(
+            "Resample labels conditional on tip and clade counts (default), simulate "
+            "Gaussian traits or randomize PIC signs on post-speciation duplication paths "
+            "(pic-sign, reconciled only, fixed labels, no strata or copy conditioning)."
+        ),
     )
     parser.add_argument(
         "--support-sizes",
@@ -110,10 +142,18 @@ def register_regression_scan(subparsers, audit, table_output, strtobool, finite_
         "--replicates",
         type=int,
         default=9999,
-        help="Number of null draws (default 9999). Finite resolution can limit catalog discoveries.",
+        help=(
+            "Requested null draws (default 9999). With pic-sign the budget is draws "
+            "plus one, including the observation. Enumerate all sign patterns if "
+            "they fit. Otherwise use antipodal pairs. Finite resolution can limit "
+            "catalog discoveries."
+        ),
     )
     parser.add_argument(
-        "--seed", type=int, default=1, help="Nonnegative integer seed (default 1)."
+        "--seed",
+        type=int,
+        default=1,
+        help="Nonnegative integer seed (default 1). Exact pic-sign enumeration ignores it.",
     )
     parser.add_argument(
         "--alpha",
@@ -143,7 +183,7 @@ def register_regression_scan(subparsers, audit, table_output, strtobool, finite_
         "--clades-out",
         "--clades_out",
         metavar="PATH",
-        help="Optional TSV of clade IDs, estimates, scores and descriptive membership.",
+        help="Optional TSV of clade IDs, estimates, scores, descriptive membership and reconciled copy IDs.",
     )
     parser.set_defaults(handler=regression_scan_main)
 
@@ -167,12 +207,16 @@ def regression_scan_main(args):
             raise ValueError(f"{option} requires a nonempty file path.")
     paths = [path for path in files.values() if path not in (None, "-")]
     validate_output_targets(paths)
+    copy_conditioning = getattr(args, "copy_conditioning", None)
     _validate_mode(
         args.mode,
         args.evolution_model,
         args.null_model,
         args.covariates,
         args.response_contrasts,
+        args.copy_aggregation,
+        copy_conditioning,
+        args.strata,
     )
     tree = read_tree(
         args.tree, args.format, args.quoted_node_names, rooted=args.input_rooted
@@ -186,6 +230,8 @@ def regression_scan_main(args):
         covariates=args.covariates,
         strata=args.strata,
         mode=args.mode,
+        copy_aggregation=args.copy_aggregation,
+        copy_conditioning=copy_conditioning,
         null_model=args.null_model,
         evolution_model=args.evolution_model,
         support_sizes=args.support_sizes,

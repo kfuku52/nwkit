@@ -44,6 +44,20 @@ def statistics(scores, sizes):
     )
 
 
+def reconciled_statistics(scores, sizes, patterns=None):
+    """Rescan the cached edge scores for the observation or each distinct draw."""
+    if scores.ndim == 1:
+        return statistics(scores if patterns is None else scores[patterns], sizes)
+    # Each column is already oriented and nonnegative. Gather and sort one
+    # direction at a time within the existing single-response workspace.
+    parts = []
+    for direction in scores.T:
+        ordered = direction.copy() if patterns is None else direction[patterns]
+        ordered.sort(axis=-1)
+        parts.append(ordered[..., -sizes])
+    return np.concatenate(parts, axis=-1)
+
+
 def lower_bound(values, tolerance, *, relative=False):
     """PICs retain trait units, so only studentized scores get an absolute floor."""
     magnitude = np.abs(values)
@@ -55,6 +69,7 @@ class Calibration:
     raw: np.ndarray
     calibrated: np.ndarray
     minimum_attainable: float
+    pool_size: int | None = None
 
     @property
     def global_p(self):
@@ -102,7 +117,7 @@ def _single_calibration(observed, simulated, tolerance, relative):
         minima[active] = np.minimum(minima[active], bins)
     cdf = np.bincount(minima, minlength=len(targets)).cumsum()
     return Calibration(
-        raw / n, cdf[np.searchsorted(targets, raw)] / n, float(cdf[0] / n)
+        raw / n, cdf[np.searchsorted(targets, raw)] / n, float(cdf[0] / n), n
     )
 
 
@@ -139,7 +154,7 @@ def calibrate(observed, simulated, tolerance, *, relative=False):
     ranks, minima = _shared_ranks(observed, simulated, tolerance, relative)
     for raw, minimum in zip(ranks, minima, strict=True):
         cdf = np.bincount(minimum, minlength=n + 1).cumsum()
-        yield Calibration(raw / n, cdf[raw] / n, float(cdf[minimum.min()] / n))
+        yield Calibration(raw / n, cdf[raw] / n, float(cdf[minimum.min()] / n), n)
 
 
 def bootstrap_calibrations(model, design, observed, sizes, replicates, seed):

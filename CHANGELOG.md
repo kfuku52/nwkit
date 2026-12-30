@@ -4,6 +4,14 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.26] - 2026-12-30
+
+- Extend reconciled `regress-scan` with directional copy subsets, null draws
+  matched on clade coverage or copy counts, and paths through duplications
+  after speciation. Add exact and paired PIC sign tests for these paths.
+  See the [scan guide](docs/guides/REGRESSION_SCAN.md) for assumptions and
+  compatible options.
+
 ## [0.50.25] - 2026-12-30
 
 - Let `subtree` write the selected tree, a companion tree and matching FASTA

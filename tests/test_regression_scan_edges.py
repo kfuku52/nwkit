@@ -677,6 +677,7 @@ def test_minimum_rank_cdf_matches_inclusive_counts_with_tied_extremes(relative):
             (result,) = regression_scan_null.calibrate(
                 sample[[i]], np.delete(sample, i, axis=0), tolerance, relative=relative
             )
+            assert result.pool_size == n
             np.testing.assert_array_equal(result.raw, ranks[i] / n)
             np.testing.assert_array_equal(
                 result.calibrated, (minimum[:, None] <= ranks[i]).mean(axis=0)

@@ -969,16 +969,59 @@ directions and sizes. `--clades-out` uses stable `branch_clade_id` and sorted
 `descendant_taxa`. Both auxiliary options require files.
 
 With [`--mode reconciled`](REGRESSION_SCAN.md#reconciled-sister-contrasts),
-`--data` supplies species labels and optional binary strata. Specify
-`--response-contrasts` as a direct Brownian `contrast` TSV of complete,
-eligible speciation events using original lengths and exact traits.
+`--data` supplies species labels. Specify `--response-contrasts` as a
+direct reconciled Brownian `contrast` TSV using original lengths and exact
+traits. The default `conditional-ctmc` accepts complete eligible speciation
+events and optional binary strata.
 Keep one header, nonempty `tree_id` values, canonical orientations and
 all original columns. `--responses` lists trait names. The three outputs
 carry `tree_id` and `response`. A joint catalog covers all family and
 trait pairs. Summary rows add `num_covered_clades`. Clade rows give the
-parent `species_event_id`, coverage, candidate count, tie flag and paired
-winning gene and lineage IDs. Regression estimates and degrees of freedom
-are empty. Only the conditional CTMC label null is available.
+parent `species_event_id`, coverage and candidate count. Regression estimates
+and degrees of freedom are empty.
+
+The opt-in [post-speciation duplication scan](REGRESSION_SCAN.md#post-speciation-duplication-scan)
+uses `--null-model pic-sign` and requires the **full** `contrast --event-type all
+--eligible-only no` export with every internal gene split, one root and at
+least one eligible complete speciation anchor per selected family and
+trait. It fixes labels and coverage. Strata and copy conditioning are
+unavailable. Choose `directional` (default for this null) or `adaptive`.
+The `pic-sign` summary adds `num_signs` (distinct used PICs, including
+zeros) and `pic_sign_method` (`exact` or `paired`). The budget of
+`replicates` plus one includes the observation. The scan uses every
+pattern once if they fit. Otherwise it uses the largest even pool within
+budget, pairing each pattern with its global negative. Each family and
+trait reports its actual `pool_size` and reciprocal `p_resolution`.
+The `pic-sign` clade table also adds `num_path_candidates`, `num_expanded_anchors`,
+`positive_terminal_gene_clade_ids` and `positive_terminal_gene_taxa`, with
+corresponding negative fields. Terminal IDs follow the contributing
+anchor IDs in order. Terminal taxa are JSON arrays of sorted gene-label
+arrays, one group per ID, or `[]` for zero support.
+
+Only reconciled scans accept
+[`--copy-aggregation`](REGRESSION_SCAN.md#choosing-a-copy-aggregation).
+The CTMC default `extreme` retains the original columns, signed `score`, tie flag
+and paired winning gene and lineage IDs. `mean`, `directional` and `adaptive`
+add `copy_aggregation` to all three tables. On clade rows read
+`selected_positive` and `selected_negative` with the respective nonnegative
+`positive_score` and `negative_score`. Both may be selected. Only `mean`
+also reports a single signed `score` among these three rules.
+`num_positive_copies` counts the entries in the comma-separated
+`positive_gene_clade_ids` and `positive_lineage_clade_ids`, paired by
+position in sorted gene ID order. Negative fields follow the same rule.
+On selected components, `selected_copy_counts` groups the paired
+`selected_gene_clade_ids` and `selected_lineage_clade_ids` in sorted
+`selected_clade_ids` order. See [scan outputs](REGRESSION_SCAN.md#read-the-results)
+for zero support, candidate counts and membership boundaries.
+
+Reconciled CTMC scans can also use
+[`--copy-conditioning covered|copies`](REGRESSION_SCAN.md#conditioning-on-coverage)
+with any aggregation. Only this option adds `copy_conditioning` to all
+three tables and `num_candidates` and `retained_replicates` to the summary.
+`covered` matches `num_covered_clades`. `copies` also matches the sum of
+observed clade `num_candidates` before copy selection, including zeros.
+`replicates` counts requested draws. Each pair's `pool_size` counts retained
+draws plus the observation and `p_resolution` is its reciprocal.
 
 The scan stages the three TSVs together, collapsing `..` before following
 symlinks. Inputs, outputs and `--audit` must be distinct. Audit records

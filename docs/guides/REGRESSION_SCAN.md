@@ -152,7 +152,7 @@ the hybrid method. Omitting the method with a count uses Bonferroni.
   diagnostic or to analyze a foreground with only one maximal clade.
   The minimum constrains the search, without certifying a count of effects.
 - Set `--replicates` (default **9,999**) and a nonnegative integer `--seed`
-  (default 1). At least one null draw is required. Budget for the catalog,
+  (default 1). Request at least one replicate. Budget for the catalog,
   especially with many planned responses. A small budget can make a
   discovery impossible even with very large effects.
 - `--alpha` defaults to 0.05. `--adjustment by` is the default for
@@ -165,6 +165,8 @@ the hybrid method. Omitting the method with a count uses Bonferroni.
   $2^{53}-1$, so both the size and its successor are exactly representable.
   Repeating scans over trees, foregrounds, covariates, modes or null models
   and selecting favorable analyses creates additional multiplicity.
+  In reconciled mode also prespecify the [copy aggregation](#choosing-a-copy-aggregation)
+  and any [coverage conditioning](#conditioning-on-coverage).
 - To test a coefficient count, prespecify one `--partial-conjunction K`
   (`partial_conjunction=K` in Python) with `--mode clade-effect`. This
   option is off by default. Prespecify `--partial-method bonferroni`
@@ -358,9 +360,11 @@ Use `--mode reconciled` to test whether unusually large oriented
 gene-trait contrasts occur at the parents of the labeled species clades.
 Use a rooted species tree for `--tree`, a species table for `--data`
 and the direct output of [reconcile followed by contrast](PHYLOGENETIC_REGRESSION.md#inspecting-or-reusing-individual-stages)
-for `--response-contrasts`. This mode accepts only `conditional-ctmc`.
-Optional binary `--strata` conditions the labels only. Covariates,
-parametric bootstrap and partial conjunction are unavailable.
+for `--response-contrasts`. The default `conditional-ctmc` workflow below
+resamples species labels, optionally with binary `--strata`. The opt-in
+[post-speciation duplication scan](#post-speciation-duplication-scan)
+uses a different contrast export and randomizes PIC signs at fixed labels.
+Neither workflow accepts covariates, parametric bootstrap or partial conjunction.
 
 #### Run the complete workflow
 
@@ -441,8 +445,9 @@ trait inputs with `--reconciliation <id>.reconciliation.tsv`, the same
 `--tree-id` and `--event-type speciation --speciation-coverage complete`.
 Use the resulting TSV without hand filtering.
 
-Use strictly positive original gene lengths with Brownian PICs, complete
-eligible mapped speciations and exact unreplicated measurements. The scan
+For `conditional-ctmc`, use strictly positive original gene lengths with
+Brownian PICs, complete eligible mapped speciations and exact unreplicated
+measurements. The scan
 rejects other transforms and measurement-error columns. Selected traits
 within one family must have matching sets of gene splits, mappings and
 variances. A duplicate gene split for a pair is an error. The reader
@@ -460,28 +465,297 @@ producer's ordering is the numerator. For a daughter $d$ and mapped
 gene split $i$, take the standardized phylogenetic independent contrast
 $z_i=\mathrm{raw}_i/\sqrt{\mathrm{contrast\_variance}_i}$ with sign
 chosen for **daughter minus sister**. A mixed sister still contributes
-in full. Use the signed contrast with greatest $|z_i|$. Equal extremes
-of opposite signs give score zero and an explicit flag. Same-sign ties
-retain the common direction. Each foreground clade can supply at most
-one score, regardless of copy count. A split with no complete mapped
-contrast supplies zero support. Apply the same lookup and zero rule to
-every draw, even when none of its clades is covered. No draw is discarded
-or resampled. The effective coverage count may vary with the labels.
+in full. Each eligible complete speciation PIC at that species event is
+one copy contrast for this family and trait. An earlier duplication can
+leave several such contrasts. A duplication downstream of the split
+can affect the ancestral estimate inside a PIC. Its individual copy
+effects cannot be separated from that PIC alone.
 
-This is a conditional randomization test of oriented sister contrasts.
-It fits no new coefficient or hierarchical model and makes no inference
-about individual paralogs, independent gains or historical changes.
-Within-event maximization favors events with more candidates. Gene loss,
-lineage-specific rates and uneven sampling can change both coverage and
-extremes. Holding this panel fixed preserves those differences during
-randomization. It cannot correct label-dependent ascertainment or a
-misspecified conditional label law. Prespecify the families, traits and
-coverage protocol independently of the observed association.
+#### Choosing a copy aggregation
+
+Only `--mode reconciled` accepts `--copy-aggregation` (Python
+`copy_aggregation`). With `conditional-ctmc`, omitting the option and
+explicitly specifying `extreme` give the same results and columns. For each edge let
+$s=+1$ or $-1$. The score for direction $s$ is a nonnegative magnitude.
+
+| Aggregation | Support on this edge in direction $s$ |
+|---|---|
+| `extreme` (default) | Use the signed contrast $S$ with greatest absolute value. Equal extremes of opposite signs give zero and an explicit flag. Same-sign ties retain their direction. Support is $\max(0,sS)$. |
+| `mean` | $S$ is the signed arithmetic mean of **all** copies, including zeros and opposing copies. Support is $\max(0,sS)$. |
+| `directional` | Use the largest strictly positive $s z_i$, or zero when there is none. |
+| `adaptive` | Sort the strictly positive $s z_i$ as $x_1\ge\cdots\ge x_q$. Use $\max_{1\le m\le q} (\sum_{i=1}^m x_i)/\sqrt{m}$, or zero for $q=0$. Each edge and direction has its own maximizing $m$. |
+
+In the last two rules, equal copy scores are ordered by ascending
+`gene_clade_id`. Directional chooses one copy. Adaptive checks **every**
+prefix, even after a decrease, and keeps the smallest $m$ on an exact
+score tie. It compares squared prefix scores exactly for the supplied
+double-precision PICs and checks the winning score against the finite
+range before rounding. Two prefixes can have the same displayed score
+and still differ in this comparison. The numerical tolerance used for
+null ranks and clade membership does not apply to choosing $m$.
+The square-root divisor weights support from several copies.
+It supplies no independence assumption or normal reference distribution.
+Changing the focal daughter reverses the signs and exchanges the two
+support records. Zeros never enter a positive prefix.
+
+For example, rerun the [workflow above](#run-the-complete-workflow) with
+`--copy-aggregation adaptive` after `--mode reconciled`, or pass
+`copy_aggregation="adaptive"` to `regress_scan`. A then supplies positive
+support $7/\sqrt{2}$ and negative support $1/\sqrt{2}$ simultaneously.
+With oriented values $10,9,1,-12$, adaptive support is $19/\sqrt{2}$
+from two positive copies and $12$ from one negative copy. Each clade
+enters the foreground order statistic **once per direction**.
+
+The CTMC test asks whether a subset of the labeled foreground clades shows
+unusual same-direction support under the conditional label law, allowing
+that support to come from different subsets of copies. The search uses
+the same fixed panel and aggregation on the observed and sampled labels.
+An uncovered edge gives zero in both directions. Coverage can vary with
+the labels. By default even a draw with no covered foreground clades stays
+in the pool.
+The test fits no gene coefficient or hierarchical model. A rejection
+does not identify particular paralogs, establish a number of affected
+copies or clades, or imply independent gains. Reported contributors and
+maximizing sizes are descriptive and subject to selection bias.
+
+More copies give more chances for an extreme or a large adaptive sum.
+Gene loss, lineage-specific rates, dependence among copies and uneven
+sampling can all affect the scores. Holding the panel fixed preserves
+these differences during randomization. Validity still requires that
+the observed labels follow the [conditional CTMC law](#conditional-ctmc)
+given the panel and conditioning counts under the null. Label-dependent
+ascertainment and misspecification can invalidate that assumption.
+Prespecify families, traits, coverage and the aggregation independently
+of the association. The calibration does not cover choosing among the
+four rules after viewing their results.
+
+#### Conditioning on coverage
+
+With reconciled `conditional-ctmc` you can compare labels with the same number of
+observable foreground clades. This option works with all four aggregations.
+Omitting `--copy-conditioning` (Python `copy_conditioning=None`) keeps every
+draw and the original columns.
+
+- `--copy-conditioning covered` retains a draw if exactly as many maximal
+  foreground clades as observed have at least one candidate PIC.
+- `--copy-conditioning copies` also requires the same **total** number of
+  candidate PIC rows across those clades. Count every eligible row before
+  aggregation, including zeros, opposing signs and copies that never win.
+  The identities of the clades and the distribution of copies among them
+  can change.
+
+NWKIT generates the same shared [conditional CTMC](#conditional-ctmc)
+draws for a fixed input, `--replicates` and `--seed`, including any stratum
+constraints. It filters them separately for each `(tree_id, trait)` and
+does not replace discarded draws. Each pool includes the observed row
+once and every matching random draw, including duplicates of the
+observation. The scan keeps the prespecified support sizes and assigns
+zero support to uncovered edges.
+
+For example, in the [workflow above](#run-the-complete-workflow) label
+only A and C positive by changing E to 0. Keep `--replicates 199 --seed 7`.
+Both clades are covered, with two candidate PICs at A and one at C.
+`--copy-conditioning covered` retains all 199 draws. Adding the candidate
+count requirement with `--copy-conditioning copies` (Python
+`copy_conditioning="copies"`) retains 127 draws. The latter pool has 128
+rows, so its P-value spacing is 1/128.
+
+Small pools give coarse, unstable P-values. If no draw matches, the pool
+contains only the observation. All P-values and the resolution equal one,
+and nothing is selected. Plan the budget in advance and report the seed and
+retained counts. Matching coverage still assumes the conditional label
+law is appropriate given the panel and matched counts. Sign-symmetric
+volatility on foreground branches can still look associated. Larger
+contrasts in either direction can drive the search even with zero mean
+change.
+
+### Post-speciation duplication scan
+
+Use **`--mode reconciled --null-model pic-sign`** to search for signed
+changes along retained gene copies in a **fixed** foreground. Choose
+`--copy-aggregation directional` (the default for this null) or `adaptive`.
+The API uses `null_model="pic-sign"` with `mode="reconciled"` and the same
+`response_contrasts` DataFrame argument. Neither `--copy-conditioning`
+nor `--strata` applies. Labels, maximal foreground clades, coverage and
+candidate paths stay fixed.
+
+#### Produce all internal contrasts
+
+Here the A lineage duplicated after the A/B split. The two A genes
+have opposite deviations from their mean, which equals the B value.
+
+```sh
+work=$(mktemp -d)
+printf '%s\n' '(((A:1,B:1):1,(C:1,D:1):1):1,(E:1,F:1):1);' > "$work/species.nwk"
+printf '%s\n' '((((A1:1,A2:1):1,B1:1):1,(C1:1,D1:1):1):1,(E1:1,F1:1):1);' > "$work/genes.nwk"
+printf '%s\n' 'leaf_name fg' 'A 1' 'B 0' 'C 1' 'D 0' 'E 1' 'F 0' | tr ' ' '\t' > "$work/labels.tsv"
+printf '%s\n' 'leaf_name y' 'A1 10' 'A2 -8' 'B1 1' 'C1 5' 'D1 1' \
+  'E1 4' 'F1 0' | tr ' ' '\t' > "$work/traits.tsv"
+python -m nwkit reconcile -i "$work/genes.nwk" --species-tree "$work/species.nwk" \
+  --species-parser legacy --species-regex '^[A-F]' --event-source lca \
+  --tree-id family1 -o "$work/map.tsv"
+python -m nwkit contrast -i "$work/genes.nwk" --trait "$work/traits.tsv" \
+  --columns y --reconciliation "$work/map.tsv" --event-type all --eligible-only no \
+  --branch-length original --evolution-model brownian -o "$work/all.tsv"
+python -m nwkit regress-scan --tree "$work/species.nwk" --data "$work/labels.tsv" \
+  --foreground fg --mode reconciled --response-contrasts "$work/all.tsv" \
+  --responses y --null-model pic-sign --copy-aggregation directional \
+  --seed 7 --replicates 9999 --outfile "$work/summary.tsv" \
+  --components-out "$work/components.tsv" --clades-out "$work/clades.tsv" \
+  --audit "$work/audit.jsonl"
+```
+
+Supply the **unfiltered** direct reconciled Brownian table with original
+positive lengths and exact, unreplicated observations. Keep all internal
+nodes, including excluded speciations, duplications, unresolved and
+unmapped events. Each selected family and trait must contain one complete
+rooted binary gene hierarchy and **at least one eligible complete
+speciation** somewhere in it. A missing internal child, duplicate PIC,
+inconsistent clade hash, partition, lineage, mapping or contrast fails the
+scan. Contrast and reconciliation gene branch IDs must each follow
+level order from root 0. Sister order can differ between the two runs.
+Species branch IDs must be in range for the supplied tree, with 0
+reserved for its root. Clade hashes identify nodes across runs.
+The reader checks automatic LCA and species-overlap event calls against
+the descendant mappings. An eligible speciation requires mapped tips
+throughout its subtree. An internal NHX annotation can still be unmapped.
+Only NHX annotations can specify transfers. Exclusion reasons must match
+the mapping and event status. For example, a mapped, resolved duplication
+has `reason=event_not_speciation`. An unmapped duplication keeps the
+mapping failure reason and stops the path. For mapped NHX speciations,
+the scan checks exclusions against the exported daughter species sets.
+For example, two eligible daughters establish that every tip below their
+parent is mapped. If their species sets fall on opposite sides of the
+parent species split, the speciation must be eligible, even with partial
+coverage. Species counts alone cannot establish this because a conflicting
+tip annotation can invalidate a mapping while leaving the counts intact.
+
+For `pic-sign`, each `standardized_contrast` must equal
+`raw_contrast / sqrt(contrast_variance)` in double precision. Where both
+daughters have rows, subtracting their ancestral estimates in numerator
+minus denominator order must reproduce the parent raw contrast exactly.
+Rounding these fields can break ties and change the global P-value.
+Pass the producer DataFrame directly or read the TSV as text with
+`dtype=str, keep_default_na=False` as in the Python example above.
+
+With just one internal daughter, a finite tip value
+must reproduce the signed raw contrast within floating-point rounding.
+With two tips, the reader rejects differences incompatible with the
+floating-point spacing near the ancestral estimate, allowing for rounding
+and changes in spacing. The parent estimate must lie between the two
+daughter values up to rounding. Selected traits in a family must agree
+on splits, event metadata and variances. Where ancestral weights can be
+inferred, their intervals must overlap across traits. The reader rounds
+these bounds outward to allow for very small weights. Each contrast
+variance must be at least twice the smallest positive double, since both
+daughter edges have positive lengths. The scan also checks inherited
+Brownian variance bounds up to rounding. With adjusted daughter variances
+$a,b$, a split contributes $ab/(a+b)$ to its edge above, in addition to
+the positive original length. The reader rounds the inherited lower bound
+down at each split to allow for accumulated rounding along long duplication
+paths. These checks detect contradictions in the exported fields.
+The table alone cannot establish whether a whole family
+or trait was omitted, recover unexported tip values or mappings, or verify
+the original branch lengths and NHX annotations independently.
+Use the same catalog planning rules as above.
+
+#### Trace a retained path
+
+For each maximal foreground clade, take **every** eligible complete
+speciation PIC at its parent species split as an anchor. Orient its
+standardized value $Z$ toward the foreground gene daughter. Starting there,
+expand both children of each consecutive resolved duplication mapped to
+the foreground clade and spanning that same species set. Stop at a
+collapsed event boundary, a speciation, a leaf or any other nonqualifying
+node. Both children must
+retain the full foreground set, as recorded in their
+`descendant_species_taxa`. A single gene leaf can cover only a singleton
+species. Loss on one side ends the path at the unsplit subclade.
+The terminal candidate can therefore be a tip or an internal clade.
+
+For $d$ traversed duplications let $z_j$ be each standardized PIC and
+$u_j$ be $+1$ on its numerator branch and $-1$ on its denominator branch.
+The signed path score in trait units is
+
+$$
+L=\frac{Z+\sum_{j=1}^d u_j z_j}{\sqrt{1+d}}.
+$$
+
+The scan normalizes before rounding an otherwise overflowing sum. A final
+score outside floating-point range fails the scan. The score combines
+standardized changes. Its sign can differ from the sign of
+a raw tip versus sister expression difference. At $d=0$ the score is $Z$.
+In the example the A anchor has
+$Z=0$ and the duplication PIC is $18/\sqrt{2}$. A1 supplies positive
+support 9 and A2 supplies negative support 9.
+
+For each sign $s$ keep only the largest strictly positive $sL$ per
+anchor, breaking exact ties by smallest terminal `gene_clade_id`. Apply
+the [directional or adaptive rule](#choosing-a-copy-aggregation) to those
+anchor maxima, separately per clade and sign. Adaptive scoring uses the
+same compensated prefix sums for the observation and every draw. The
+exact prefix comparison determines the reported contributors, even when
+prefix scores round alike. Descendants of one anchor can contribute at
+most once per sign. An uncovered clade contributes zero
+in both directions. Even if no foreground clade is covered, the pair stays
+in the catalog with global P-value one.
 
 ## Choose a null model
 
-The two nulls condition on different data. A result under one need not agree
-with a result under the other.
+The three nulls condition on different data and test different hypotheses.
+
+### PIC sign randomization
+
+Under `pic-sign`, conditional on all PIC magnitudes and the fixed design,
+the joint distribution must be invariant to flipping any subset of used
+PICs. Equivalently, distinct nonzero PICs have independent fair signs.
+This tests directional alignment conditional on the observed magnitudes.
+The CTMC label-association question instead concerns where the labels
+occur given the trait panel. A large magnitude by itself can be common
+under sign randomization. Gene-tree error, noisy reconciliation, incorrect
+branch lengths or rate variation can induce dependence between PICs.
+Correlated PIC signs or common group effects can inflate false positives.
+Selection of the design or panel using observed signs can also invalidate
+the test.
+
+For each family and trait, order the $m$ distinct used anchor and duplication
+PICs by ascending `gene_clade_id`, including zero PICs. Each pattern assigns
+one multiplier per PIC, shared by **every** path through it. Terminal scores
+are dependent and never flipped separately. Repeat the path and copy search
+over clades, signs and sizes. Globally negating a pattern exchanges the two
+directional results exactly, so only one search per pair is needed.
+
+Let $R$ be `--replicates`. The budget of $R+1$ includes the unchanged
+observation (all multipliers $+1$). NWKIT chooses the panel automatically.
+
+- **Exact** when $2^m \le R+1$. Use all $N=2^m$ patterns once each,
+  independent of seed. Without foreground coverage, $m=0$, $N=1$ and
+  the global P-value is one. The workflow above has four coordinates,
+  including the zero anchor, and uses 16 patterns.
+- **Paired** otherwise. Use $N=2\lfloor(R+1)/2\rfloor$ patterns. Keep
+  the observation and its global negative. Restart `rng = numpy.random.default_rng(seed)`
+  for each family and trait. Draw `rng.integers(0, 2, size=(N//2 - 1, m)) * 2 - 1`
+  in bounded row blocks and include each vector and its global negative.
+  These additional antipodal pairs are sampled independently with replacement.
+  Keep duplicates, including repeats of the observed pair. With $R=1$ or
+  $2$ only the observed pair fits. At fixed seed and design, increasing
+  the paired budget preserves earlier draws. On reaching the exact budget,
+  enumeration replaces sampling entirely.
+
+Under sign invariance, the observed antipodal pair and the sampled pairs
+are exchangeable. Rank **all** $N$ rows together. Opposite patterns have
+identical minimum ranks across the two signs. This preserves tail ties and
+makes the global P-value a multiple of $2/N$ for $m>0$, even though raw
+component ranks have spacing $1/N$. Zero PICs, repeated patterns and tied
+scores can make the attainable grid much coarser. Increasing the budget
+cannot refine an exact panel.
+
+The [joint minP calibration](#from-scores-to-a-catalog-decision) covers the
+search over both directions and all prespecified sizes. BH and BY apply to
+the joint catalog of global family and trait tests. They give no per-copy,
+terminal or clade inference. Testing additional nulls, aggregations,
+foregrounds or unrelated methods and reporting the most favorable result
+requires separate multiplicity planning.
 
 ### Conditional CTMC
 
@@ -546,9 +820,17 @@ non-Brownian evolution or uncertain topology can invalidate the interpretation.
 
 ## From scores to a catalog decision
 
-1. Let $N=B+1$ for $B$ null draws and the observed row $b=0$.
+1. Let $N$ be the actual pool size including the observation $b=0$.
+   For `pic-sign` use the exact or paired panel above. Otherwise $N=B+1$
+   for $B$ retained draws. Use each pair's own pool for every rank and
+   minimum below.
    For each sign $s\in\{+1,-1\}$ and requested size $k$, set
-   $T_{b,s,k}=\max(0,\operatorname{kth\ largest}_j\,sS_{b,j})$.
+   $T_{b,s,k}=\max(0,\operatorname{kth\ largest}_j\,sS_{b,j})$
+   for a single signed score. With `directional` or `adaptive` take
+   the $k$th largest clade support in the **separate array for each sign**.
+   Both signs may have positive support on the same edge. The CTMC copy
+   search can cache results for fixed PICs. The PIC sign scan repeats the
+   copy search in each draw. All rules use the same joint ranks below.
    A zero statistic has upper-tail probability one. A largest-score scan
    at $k=1$ and broad directional support at larger $k$ can favor
    different responses.
@@ -565,11 +847,12 @@ non-Brownian evolution or uncertain topology can invalidate the interpretation.
    Component `raw_p` is $r_{0a}/N$, `calibrated_p` is $F(r_{0a})$
    and `p_global` is $F(m_0)$. The latter is the smallest calibrated
    component P-value. This is the inclusive rank of the observed minimum
-   within the exchangeable pool. No extra pseudocount is added.
+   within the pool. No extra pseudocount is added.
    The component calibration uses the global null. It does not test
    whether $k$ true effects exist.
-4. For $M$ planned responses apply BH and BY to `p_global`. For the
-   selected rule let $h=1$ for BH or $h=\sum_{i=1}^{M}1/i$ for BY.
+4. For $M$ planned responses apply BH and BY to `p_global`. Keep each
+   pair's own denominator in this joint catalog even when pool sizes differ.
+   For the selected rule let $h=1$ for BH or $h=\sum_{i=1}^{M}1/i$ for BY.
    With the global P-values sorted in ascending order, take the largest
    $r$ for which $p_{(r)}\le\alpha r/(Mh)$. The catalog cutoff is
    $\alpha r/(Mh)$, or zero if there is no such rank. BH needs independent
@@ -596,6 +879,7 @@ attained by any row in this particular pool is
 several directions, sizes or duplicate rows share the smallest rank.
 Compare both with $\alpha/(Mh)$ when planning whether a single response
 can pass. More discoveries can raise the step-up cutoff. For example, with
+an unfiltered CTMC or bootstrap pool and
 100 planned responses, BH at 0.05 has first cutoff 0.0005. Even the raw
 grid needs at least 1,999 draws to reach it. The BY first cutoff is about
 0.00009639. **The default 9,999 draws give spacing 0.0001, so one
@@ -618,11 +902,11 @@ and the catalog adjustment in mind.
 | Destination | Columns and interpretation |
 |---|---|
 | `-o/--outfile`, default stdout | One row per `response` in input request order. `foreground`, `covariates`, `strata`, `mode`, `evolution_model`, `null_model`, `num_tips`, `num_positive_tips`, `num_clades` and `support_sizes` describe the design. |
-| Same summary | `replicates` is the full null count. `seed`, `pool_size`, `p_resolution`, `minimum_attainable_p`, `planned_responses`, `alpha` and `adjustment` describe calibration. `pooled_coefficient`, `pooled_standard_error`, `pooled_statistic`, `pooled_df` and `pooled_p_value` are the conventional comparison. |
+| Same summary | `replicates` is the requested draw budget. `seed`, `pool_size`, `p_resolution`, `minimum_attainable_p`, `planned_responses`, `alpha` and `adjustment` describe calibration. `pooled_coefficient`, `pooled_standard_error`, `pooled_statistic`, `pooled_df` and `pooled_p_value` are the conventional comparison. |
 | Same summary | `min_p` is the smallest raw component P-value before calibration. Use `p_global`, `p_bh` and `p_by` for inference. `catalog_cutoff` and `catalog_reject` use the selected rule. `selected_k`, `selected_directions`, `num_selected_clades` and the sorted `selected_positive_ids` and `selected_negative_ids` describe the selected support. Absent sizes and lists are empty. |
 | Summary only with `--partial-conjunction K` | `pc_k` and `pc_method` are the prespecified count and method. `pc_p_positive` and `pc_p_negative` test each direction. `pc_p` combines directions. `pc_bh`, `pc_by` and `pc_reject` apply to this separate family. `pc_positive_lower_bound` and `pc_negative_lower_bound` are simultaneous Holm lower bounds on coefficient counts. |
 | `--components-out` | One row per `response`, `direction` and `k`, with `statistic`, `raw_p`, `calibrated_p`, `is_min_p` (all raw minima), `passes_cutoff` and `selected` (broadest passing size). |
-| `--clades-out` | One row per `response` and `branch_clade_id` with `descendant_taxa`, `num_descendant_taxa`, `stem_length`, `estimate`, `scale`, `df`, signed `score`, `selected` and `boundary`. Use the sign of the selected score to match the summary lists. |
+| `--clades-out` | One row per `response` and `branch_clade_id` with `descendant_taxa`, `num_descendant_taxa`, `stem_length`, `estimate`, `scale`, `df`, `score`, `selected` and `boundary`. For methods with one signed score its sign matches the selected summary list. |
 
 In reconciled mode, all three tables add `tree_id` and use the trait as
 `response`. Families sort by ID and traits follow request order.
@@ -630,12 +914,67 @@ In reconciled mode, all three tables add `tree_id` and use the trait as
 one candidate. The pooled fields and clade `estimate`, `scale` and `df`
 are blank. Clade rows add the parent `species_event_id`, `covered`,
 `num_candidates`, `opposite_sign_tie`, `winning_gene_clade_ids` and
-`winning_lineage_clade_ids`. These two comma-separated lists pair by
+`winning_lineage_clade_ids`. For `extreme` these two comma-separated lists pair by
 position in sorted gene ID order and include all tied extremes, even
 when their directions conflict. Zero coverage gives empty lists,
-`num_candidates=0` and a zero support score.
+`num_candidates=0` and zero support.
 
-Tables use UTF-8 TSV with headers. Reported taxa are sorted and CSV-quoted
+With [coverage conditioning](#conditioning-on-coverage), all three tables
+add `copy_conditioning`. The summary adds `num_candidates`, the sum of the
+observed clade counts, and `retained_replicates`, the number of matching
+random draws. For each pair, `pool_size` is `retained_replicates` plus one
+and `p_resolution` is its reciprocal.
+
+With `mean`, `directional` or `adaptive`, all three tables add
+`copy_aggregation`. The following fields describe the observed search.
+
+- Clade rows report `positive_score` and `negative_score` as nonnegative
+  magnitudes. Read `selected_positive` with `positive_score` and
+  `selected_negative` with `negative_score`. Both can be selected. For a
+  signed negative value negate `negative_score`. The single `score` and
+  `winning_*` fields are blank for `directional` and `adaptive`. For `mean`
+  they give the signed mean and all inputs, even if they cancel.
+  `opposite_sign_tie` applies only to `extreme` and is otherwise blank.
+- `num_positive_candidates` and `num_negative_candidates` count strictly
+  signed PICs before aggregation. `num_candidates` also includes zeros.
+  `num_positive_copies`, `positive_gene_clade_ids` and
+  `positive_lineage_clade_ids` describe the contributors to positive
+  support. Replace `positive` with `negative` for the other direction.
+  Each pair of comma-separated lists matches by position in ascending
+  gene ID order. Zero support has count zero and empty lists. A nonzero
+  mean uses all inputs for the direction of its sign.
+- `positive_boundary` and `negative_boundary` mark membership at each
+  selected threshold, including ties. `selected` and `boundary` are the
+  respective unions over directions. Summary `num_selected_clades` counts
+  distinct clades even when an ID appears in both summary lists.
+- Selected component rows give the direction and its $k$th score in
+  `statistic`. `selected_clade_ids` lists all member branch clade IDs in
+  sorted order. `selected_copy_counts` gives one count per ID in that
+  order. Split the paired, comma-separated `selected_gene_clade_ids` and
+  `selected_lineage_clade_ids` into consecutive groups of those lengths
+  to recover each clade's contributors. All four lists are empty on
+  unselected components.
+
+Only `pic-sign` adds summary fields `pic_sign_method` (`exact` or `paired`)
+and `num_signs` ($m$). `replicates` stays at the requested $R$. For each
+pair `pool_size` reports the actual $N$ and `p_resolution` is $1/N$.
+Clade `num_candidates` counts matching speciation anchors.
+`num_positive_candidates` and `num_negative_candidates` count anchors with
+strictly positive support for that direction before aggregation. The
+`*_gene_clade_ids` and `*_lineage_clade_ids` above still describe contributing
+**anchors**. Only this null adds the following clade fields.
+
+- `num_path_candidates` counts all terminals across anchors, including one
+  for each unexpanded anchor. `num_expanded_anchors` counts anchors with at
+  least one traversed duplication.
+- `positive_terminal_gene_clade_ids` lists the actual chosen terminal gene
+  clade IDs, comma-separated in the same order as `positive_gene_clade_ids`.
+  `positive_terminal_gene_taxa` is a JSON array of arrays of sorted gene
+  labels, one array per terminal in that order. Replace `positive` with
+  `negative` for the other direction. No support gives an empty ID field
+  and `[]` for grouped taxa.
+
+Tables use UTF-8 TSV with headers. Other reported taxa are sorted and CSV-quoted
 within their cell. Only one of `--tree`, `--data` and
 `--response-contrasts` can own stdin (`-`).
 Both auxiliary outputs require file paths. Files, inputs and the optional
@@ -657,8 +996,13 @@ The sampler streams label blocks. The scan stores integer clade patterns
 and batches distinct joint fits over designs and responses. With $J$
 tested sizes, the bootstrap shares a $B\times2J$ statistic matrix.
 Conditional memory for the draw pool scales with $B(g+J)$ for a single
-response plus bounded batches. Reconciled mode stores the mapped extremes
-and processes the draw pool one family and trait at a time. The hybrid
+response plus bounded batches. Reconciled mode processes the draw pool
+one family and trait at a time. The CTMC scan caches edge scores and
+contributing IDs. The PIC sign scan stores the sign-by-size statistics
+across draws and limits path and adaptive copy calculations to bounded
+blocks. Its workspace check includes temporary arrays for ranking tied
+scores and conservatively uses the requested budget even when the panel
+is smaller. An unrepresentable aggregate fails the scan. The hybrid
 test uses one $m\times m$ correlation matrix shared across responses.
 
 For conditional clade effects, each distinct draw pattern needs
@@ -694,9 +1038,16 @@ python tools/check.py quick -- -rs -m "slow or not slow" tests/test_regression_s
 The small reference cases compare hybrid tails with dense GLS, enumerate
 subset variance bounds and check that Holm counts and scan results stay
 fixed. Reconciled cases use real producers and compare ranks against
-direct counts over the observation and all draws. They also exercise
-mixed sisters, paralog ties, missing coverage, multiple families,
-corrupted tables and staged output rollback.
+direct counts over the observation and retained draws. They also exercise
+unequal pool sizes in a joint catalog, observation-only pools,
+exhaustive copy subsets, opposing support on one edge, mixed sisters,
+paralog ties, missing coverage, multiple families,
+corrupted tables and staged output rollback. The PIC sign cases trace
+nested paths from both daughters, compare exact and antipodally paired
+panels with explicit path formulas and exhaustive anchor subsets, and
+check terminal provenance and catalogs with different denominators.
+They also check that cancellation preserves small contributions and that
+constant support across thousands of anchors yields a global P-value of one.
 
 See the [ten-clade simulation study](../validation/REGRESSION_SCAN.md)
 for null rejection, power, localization and resolution under specific

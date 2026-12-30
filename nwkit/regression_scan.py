@@ -16,6 +16,7 @@ from nwkit.regression_scan_null import (
     bootstrap_calibrations,
     conditional_calibrations,
     lower_bound,
+    reconciled_statistics,
     statistics,
     validate_workspace,
 )
@@ -161,8 +162,11 @@ def _adjusted(p, planned, pool_size=None):
         # Analytic tails have no Monte Carlo grid. Preserve each float exactly.
         ratios = [float(value).as_integer_ratio() for value in p[order]]
     else:
-        counts = np.rint(p[order] * pool_size).astype(int).tolist()
-        ratios = [(count, pool_size) for count in counts]
+        # Each conditioned pair has its own grid. The workspace bound keeps
+        # every pool small enough to recover its integer rank exactly.
+        sizes = np.broadcast_to(pool_size, p.shape)[order]
+        counts = np.rint(p[order] * sizes).astype(int)
+        ratios = list(zip(counts.tolist(), sizes.tolist(), strict=True))
 
     def step_up(factor):
         top = planned * factor.numerator
@@ -264,18 +268,22 @@ def _selection(
     broadest = int(ks[passing].max()) if np.any(passing) else None
     selected = passing & (ks == broadest)
     membership = np.zeros((2, len(scores)), dtype=bool)
-    boundary = np.zeros(len(scores), dtype=bool)
+    boundary = np.zeros_like(membership)
+    # A two-column matrix supplies independent support for the two signs.
+    oriented = scores.T if scores.ndim == 2 else (scores, -scores)
     for i in np.flatnonzero(selected):
         direction = int(i >= len(sizes))
-        signed = -scores if direction else scores
+        signed = oriented[direction]
         threshold = observed[i]
         membership[direction] = signed >= lower_bound(
             threshold, tolerance, relative=relative
         )
-        boundary |= membership[direction] & (
+        boundary[direction] = membership[direction] & (
             threshold >= lower_bound(signed, tolerance, relative=relative)
         )
-    return broadest, passing, selected, membership, boundary
+    # Match the score shape so each directional record keeps its own boundary.
+    by_edge = boundary.T if scores.ndim == 2 else boundary.any(axis=0)
+    return broadest, passing, selected, membership, by_edge
 
 
 def _tables(
@@ -292,6 +300,7 @@ def _tables(
     pooled=None,
     partial=None,
     pairs=None,
+    copy_conditioning=None,
 ):
     global_p = np.array([result.global_p for result in calibrations])
     bh, by, cutoff = _catalog(
@@ -299,7 +308,7 @@ def _tables(
         metadata["planned_responses"],
         metadata["alpha"],
         metadata["adjustment"],
-        metadata["pool_size"],
+        [result.pool_size for result in calibrations],
     )
     directions = ("positive", "negative")
     pooled_p = (
@@ -321,11 +330,26 @@ def _tables(
     for j, (response, result) in enumerate(zip(responses, calibrations, strict=True)):
         key = dict(response=response)
         coverage = {}
-        if pairs is not None:
-            key["tree_id"] = pairs[j].tree_id
-            coverage["num_covered_clades"] = sum(
-                edge in pairs[j].peaks for edge in edges
-            )
+        pair = None if pairs is None else pairs[j]
+        if pair is not None:
+            key["tree_id"] = pair.tree_id
+            if pair.aggregation != "extreme":
+                key["copy_aggregation"] = pair.aggregation
+            coverage["num_covered_clades"] = sum(edge in pair.peaks for edge in edges)
+            if copy_conditioning is not None:
+                key["copy_conditioning"] = copy_conditioning
+                coverage["num_candidates"] = sum(
+                    pair.peaks[edge].num_candidates
+                    for edge in edges
+                    if edge in pair.peaks
+                )
+                coverage["retained_replicates"] = result.pool_size - 1
+            if metadata["null_model"] == "pic-sign":
+                coverage["pic_sign_method"], _ = pair.panel(metadata["replicates"])
+                coverage["num_signs"] = len(pair.values)
+            if copy_conditioning is not None or metadata["null_model"] == "pic-sign":
+                coverage["pool_size"] = result.pool_size
+                coverage["p_resolution"] = 1 / result.pool_size
         minimum = result.raw.min()
         k, passing, chosen, members, boundary = _selection(
             observed[j],
@@ -339,8 +363,7 @@ def _tables(
         summaries.append(
             dict(
                 **key,
-                **metadata,
-                **coverage,
+                **(metadata | coverage),
                 pooled_coefficient=None if pooled is None else pooled.estimate[0, j],
                 pooled_standard_error=None if pooled is None else pooled.scale[0, j],
                 pooled_statistic=None if pooled is None else pooled.score[0, j],
@@ -357,16 +380,24 @@ def _tables(
                 selected_directions=",".join(
                     directions[d] for d in range(2) if members[d].any()
                 ),
-                num_selected_clades=int(members.sum()),
+                num_selected_clades=int(members.any(axis=0).sum()),
                 selected_positive_ids=",".join(sorted(ids[members[0]])),
                 selected_negative_ids=",".join(sorted(ids[members[1]])),
             )
         )
         for i, size in enumerate(np.tile(sizes, 2)):
+            direction = i // len(sizes)
+            copies = (
+                {}
+                if pair is None
+                else pair.component_detail(
+                    edges, ids, direction, members[direction], chosen[i]
+                )
+            )
             components.append(
                 dict(
                     **key,
-                    direction=directions[i // len(sizes)],
+                    direction=directions[direction],
                     k=size,
                     statistic=observed[j, i],
                     raw_p=result.raw[i],
@@ -374,12 +405,13 @@ def _tables(
                     is_min_p=result.raw[i] == minimum,
                     passes_cutoff=passing[i],
                     selected=chosen[i],
+                    **copies,
                 )
             )
         for i, info in enumerate(clade_info):
             detail = {}
-            if pairs is not None:
-                detail = pairs[j].detail(edges[i])
+            if pair is not None:
+                detail = pair.detail(edges[i], members[:, i], boundary[i])
                 detail["species_event_id"] = index.clade_id_for_node(nodes[i].up)
             clades.append(
                 dict(
@@ -389,9 +421,9 @@ def _tables(
                     estimate=None if fit is None else fit.estimate[i, j],
                     scale=None if fit is None else fit.scale[i, j],
                     df=None if fit is None else fit.df,
-                    score=scores[i, j],
+                    score=scores[i, j] if pair is None else pair.signed_score(edges[i]),
                     selected=bool(members[:, i].any()),
-                    boundary=boundary[i],
+                    boundary=bool(np.any(boundary[i])),
                 )
             )
     summary = pd.DataFrame(summaries)
@@ -401,7 +433,16 @@ def _tables(
     return RegressionScanResult(summary, pd.DataFrame(components), pd.DataFrame(clades))
 
 
-def _validate_mode(mode, evolution_model, null_model, covariates, response_contrasts):
+def _validate_mode(
+    mode,
+    evolution_model,
+    null_model,
+    covariates,
+    response_contrasts,
+    copy_aggregation,
+    copy_conditioning=None,
+    strata=None,
+):
     if evolution_model != "brownian" or mode not in (
         "clade-effect",
         "branch-change",
@@ -410,10 +451,49 @@ def _validate_mode(mode, evolution_model, null_model, covariates, response_contr
         raise ValueError(
             "Expected brownian evolution and mode clade-effect, branch-change or reconciled."
         )
-    if null_model not in ("conditional-ctmc", "parametric-bootstrap"):
+    if null_model not in ("conditional-ctmc", "parametric-bootstrap", "pic-sign"):
         raise ValueError(
-            "Expected null_model conditional-ctmc or parametric-bootstrap."
+            "Expected null_model conditional-ctmc, parametric-bootstrap or pic-sign."
         )
+    if null_model == "pic-sign":
+        if mode != "reconciled":
+            raise ValueError("pic-sign requires mode reconciled.")
+        if strata is not None:
+            raise ValueError(
+                "pic-sign fixes foreground labels and does not accept strata."
+            )
+        if copy_aggregation not in (None, "directional", "adaptive"):
+            raise ValueError(
+                "pic-sign requires copy_aggregation directional or adaptive."
+            )
+        if copy_conditioning is not None:
+            raise ValueError(
+                "pic-sign does not accept copy_conditioning (--copy-conditioning)."
+            )
+    if copy_aggregation is not None:
+        if mode != "reconciled":
+            raise ValueError(
+                "copy_aggregation (--copy-aggregation) requires mode reconciled."
+            )
+        if not isinstance(copy_aggregation, str) or copy_aggregation not in (
+            "extreme",
+            "mean",
+            "directional",
+            "adaptive",
+        ):
+            raise ValueError(
+                "Expected copy_aggregation extreme, mean, directional or adaptive."
+            )
+    if copy_conditioning is not None:
+        if mode != "reconciled":
+            raise ValueError(
+                "copy_conditioning (--copy-conditioning) requires mode reconciled."
+            )
+        if not isinstance(copy_conditioning, str) or copy_conditioning not in (
+            "covered",
+            "copies",
+        ):
+            raise ValueError("Expected copy_conditioning covered or copies.")
     if mode == "reconciled":
         if response_contrasts is None:
             raise ValueError(
@@ -421,8 +501,8 @@ def _validate_mode(mode, evolution_model, null_model, covariates, response_contr
             )
         if covariates is not None:
             raise ValueError("Reconciled mode does not accept covariates.")
-        if null_model != "conditional-ctmc":
-            raise ValueError("Reconciled mode requires conditional-ctmc.")
+        if null_model == "parametric-bootstrap":
+            raise ValueError("Reconciled mode requires conditional-ctmc or pic-sign.")
     elif response_contrasts is not None:
         raise ValueError(
             "response_contrasts (--response-contrasts) requires mode reconciled."
@@ -450,14 +530,31 @@ def regress_scan(
     partial_conjunction: int | None = None,
     partial_method: str | None = None,
     response_contrasts: pd.DataFrame | None = None,
+    copy_aggregation: str | None = None,
+    copy_conditioning: str | None = None,
 ) -> RegressionScanResult:
     """Test global directional association over unknown foreground subsets.
 
     Supply a rooted ETE tree and a complete leaf_name DataFrame. Responses
     and covariates accept sequences or comma-separated names. For reconciled
-    mode, supply direct speciation PICs in response_contrasts. Here responses
-    selects traits, each tree_id/trait is tested separately and binary strata
-    only condition CTMC draws. In tip models strata also enter the fit. The Gaussian
+    mode, supply direct speciation PICs in response_contrasts for the default
+    CTMC null. For null_model="pic-sign", supply all internal PICs instead.
+    This fixes labels and randomizes independent PIC signs along retained
+    duplication paths, using "directional" (default) or "adaptive" support.
+    It enumerates all sign patterns within the replicates + 1 budget and
+    otherwise pairs each sampled pattern with its global negative.
+    In either case responses selects traits and each tree_id/trait is tested
+    separately. Binary strata only condition CTMC draws in reconciled mode.
+    Only reconciled mode accepts copy_aggregation.
+    The CTMC default "extreme" and the optional "mean" give one signed PIC score.
+    "directional" maximizes each sign independently, and "adaptive" maximizes
+    the top-m sum divided by sqrt(m) per direction and edge. The clade table
+    pairs selected_positive and selected_negative with positive_score and
+    negative_score. Copy membership is descriptive. For reconciled CTMC,
+    copy_conditioning="covered" matches the observed number of covered
+    foreground clades and "copies" also matches their total candidate PIC
+    count. The default retains every CTMC draw.
+    In tip models strata also enter the fit. The Gaussian
     bootstrap holds labels fixed. A single failed fit aborts the catalog.
     Selected sizes and clades are descriptive, without individual error control.
     For clade-effect only, partial_conjunction=K adds a separate fixed-design
@@ -467,7 +564,16 @@ def regress_scan(
     the scan. Neither result counts historical origins.
     See docs/guides/REGRESSION_SCAN.md for the null hypotheses and assumptions.
     """
-    _validate_mode(mode, evolution_model, null_model, covariates, response_contrasts)
+    _validate_mode(
+        mode,
+        evolution_model,
+        null_model,
+        covariates,
+        response_contrasts,
+        copy_aggregation,
+        copy_conditioning,
+        strata,
+    )
     if strata is not None and null_model != "conditional-ctmc":
         raise ValueError(
             "Binary strata require conditional-ctmc. Use a covariate for fixed labels."
@@ -518,13 +624,26 @@ def regress_scan(
         null_model == "conditional-ctmc",
     )
     pairs = None
-    if mode == "reconciled":
+    if null_model == "pic-sign":
+        from nwkit.regression_scan_sign import prepare_sign, sign_calibrations
+
+        pairs = prepare_sign(
+            forest,
+            edges,
+            response_contrasts,
+            responses,
+            copy_aggregation or "directional",
+        )
+    elif mode == "reconciled":
         from nwkit.regression_scan_reconciled import (
             prepare_reconciled,
             reconciled_calibrations,
         )
 
-        pairs = prepare_reconciled(forest, response_contrasts, responses)
+        pairs = prepare_reconciled(
+            forest, response_contrasts, responses, copy_aggregation or "extreme"
+        )
+    if pairs is not None:
         responses = tuple(pair.trait for pair in pairs)
     planned = (
         len(responses)
@@ -554,11 +673,27 @@ def regress_scan(
         adjustment=adjustment,
     )
     if pairs is not None:
-        scores = np.column_stack([pair.scores(edges) for pair in pairs])
-        observed = statistics(scores.T, sizes)
-        calibrations = reconciled_calibrations(
-            forest, pairs, labels, groups, len(edges), observed, sizes, replicates, seed
+        scores = np.stack([pair.scores(edges) for pair in pairs], axis=1)
+        observed = np.stack(
+            [reconciled_statistics(scores[:, j], sizes) for j in range(len(pairs))]
         )
+        if null_model == "pic-sign":
+            calibrations = sign_calibrations(
+                forest, pairs, edges, observed, sizes, replicates, seed
+            )
+        else:
+            calibrations = reconciled_calibrations(
+                forest,
+                pairs,
+                labels,
+                groups,
+                len(edges),
+                observed,
+                sizes,
+                replicates,
+                seed,
+                copy_conditioning=copy_conditioning,
+            )
         return _tables(
             forest,
             edges,
@@ -569,6 +704,7 @@ def regress_scan(
             list(calibrations),
             metadata,
             pairs=pairs,
+            copy_conditioning=copy_conditioning,
         )
     model = BrownianScan(forest, responses, y, x)
     pooled = model.design("pooled", edges, "Pooled PGLS").fit(
