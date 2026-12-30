@@ -4,6 +4,12 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.25] - 2026-12-30
+
+- Let `subtree` write the selected tree, a companion tree and matching FASTA
+  records in one operation. The two exact intersections preserve sequence
+  order and the original companion tree's support values.
+
 ## [0.50.24] - 2026-12-29
 
 - Reject a regular file before `..` in gzip tree and companion output paths
