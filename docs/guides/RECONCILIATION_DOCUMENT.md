@@ -268,7 +268,7 @@ vertical fork segments separate inside its corridor. These offsets are display
 spacing, not differences in speciation time. An ancestor and its descendant
 copies share lanes;
 serializing a duplication node does not count it as a third simultaneous copy.
-This remains a topology layout, including when species lengths are available.
+The default layout uses topology even when species lengths are available.
 
 An aioi representative's unary speciation can record a marginalized terminal
 side without a placed loss event. When its recorded undated model has D=T=0,
@@ -302,6 +302,66 @@ recompute inference or invent a new origin. Upper-tree pruning is rejected.
 Incoming transfer arrows retain their recorded donor context outside the selected
 lower clade. The selected document remains a complete source document with a
 display selection, rather than a new inferred family.
+
+### Time-scaled species tree in Python
+
+Pass `upper_scale` to `build_scene` for a single embedded gene history in a
+dated species tree. The value gives points per upper branch length unit.
+For example, if the species tree `S` uses Ma and its leaf IDs are `A`, `B`
+and `C`, this draws a 3 Ma branch 240 points long.
+
+```python
+from nwkit.reconciliation_document import read_document
+from nwkit.reconciliation_render import write_scene
+from nwkit.reconciliation_scene import build_scene
+
+document = read_document("history.json")
+view = {"leaf_order": {"S": ["C", "B", "A"]}}
+scene = build_scene(document, upper_scale=80, view=view)
+write_scene(scene, "history.svg")  # Preview the geometry and caption
+```
+
+With `upper_scale`, the ordinary `Scene` contains species corridors, gene
+paths and event markers. The caller draws all species, gene and loss labels.
+There are no `text` primitives or spacing allowances for wrapped labels.
+The original document retains the names. Use the `tree` and `owner` fields
+on the primitives to identify nodes. Look up each recorded event at
+`scene.event_points[(reconciliation_id, event_id)]`. The `text` field on an
+event marker still gives its event type.
+
+The optional order lists each species leaf ID once and keeps the leaves of
+each clade together. The scene can grow wider to retain the requested scale.
+The root marks zero elapsed time. Its stem length is ignored.
+A manuscript renderer can draw its own unit-labelled
+scale bar of `duration * upper_scale` points. The caption and notices identify
+the species time unit. Gene event positions within branches are schematic.
+Fork offsets separate copies and do not imply gene dates.
+
+Use a rooted binary ultrametric species tree with finite positive non-root
+lengths and an explicit time unit such as `Ma`, `Myr`, `years` or `generations`.
+Supply a fully expanded history with one placed event per gene node.
+Only a speciation can occupy the species root.
+
+- At a speciation, the two gene daughters enter the two immediate species
+  branches. Record every intervening split so each copy has its own lane.
+- At a duplication, both daughters start on the duplication branch. Their
+  next events can include a loss within that branch or a speciation at its end.
+- Losses and leaves end a lineage. A loss may occur on an internal or terminal
+  species branch.
+
+Skipped splits, marginalized sides, events that need a stem, transformations,
+multiple histories, selected or collapsed clades and paired, standalone or
+observed layouts raise `ValueError`. Short durations are valid when the scale
+leaves enough space between species corridors, gene tracks and markers.
+Gene tracks share a horizontal spacing within each species branch. A short
+branch does not compress tracks elsewhere in the tree.
+Species branches without gene lineages retain their scaled lengths and
+require only enough space to distinguish the species corridors.
+
+Omitting `upper_scale` or passing `None` keeps the usual topology layout and
+automatic labels. This option belongs to the Python API only.
+
+### Rendering and output
 
 SVG and PDF use the same scene. PDF embeds TrueType fonts and selectable text.
 `--pdf-pages auto|single|tiled` and `--pdf-page-size A4|A3` control pagination;

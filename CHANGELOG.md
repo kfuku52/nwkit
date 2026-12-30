@@ -4,6 +4,14 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.27] - 2026-12-30
+
+- Add the optional `upper_scale` parameter to `build_scene` in Python.
+  For a single embedded reconciliation, it draws the dated species tree
+  with branch lengths proportional to elapsed time. Gene event positions
+  along branches remain schematic.
+  See the [reconciliation guide](docs/guides/RECONCILIATION_DOCUMENT.md#time-scaled-species-tree-in-python).
+
 ## [0.50.26] - 2026-12-30
 
 - Extend reconciled `regress-scan` with directional copy subsets, null draws

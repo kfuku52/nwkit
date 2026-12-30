@@ -20,7 +20,8 @@ def sibling_corridor_widths(tree, widths):
     return result
 
 
-def corridor_pitch(recs, unit, lanes, widths, spacing=12):
+def corridor_pitch(recs, unit, lanes, widths, spacing=12, *, branch_spans=None):
+    """Use one pitch for topology, or an independent pitch per dated edge."""
     counts: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
     offsets: defaultdict[str, float] = defaultdict(float)
     for rec in recs:
@@ -35,6 +36,23 @@ def corridor_pitch(recs, unit, lanes, widths, spacing=12):
             offsets[branch] = max(
                 offsets[branch], abs(lanes[rec["id"], branch, event["lower_node"]])
             )
+    if branch_spans is not None:
+        # Mitered junctions bound x and y independently. Each additional
+        # lane adds 9 points of half-width for at most 6 points of fork offset.
+        pitches = dict.fromkeys(offsets, spacing / 2)
+        for branch, span in branch_spans.items():
+            free, forks = counts[branch]
+            # The last fork or a fixed tip occupies the endpoint. Without
+            # forks, leave one final interval after the centered events.
+            gaps = free + max(1, forks)
+            pitches[branch] = min(spacing / 2, span / gaps)
+            # Circle/square radius plus both half-strokes. Loss crosses
+            # need a separate check against the actual routed turns.
+            if pitches[branch] <= 3 + 1.2:
+                raise ValueError(
+                    f"Insufficient room for gene tracks at {branch}. Increase upper_scale."
+                )
+        return pitches
     return horizontal_pitch(
         unit,
         [sum(c) for c in counts.values()],
@@ -43,7 +61,7 @@ def corridor_pitch(recs, unit, lanes, widths, spacing=12):
     )
 
 
-def corridor_lanes(recs, trees, spacing):
+def corridor_lanes(recs, trees, spacing, *, time_scaled=False):
     """Share lanes across an ancestor and its descendant copy branches."""
     from nwkit.reconciliation_scene import _canonical_order
 
@@ -84,12 +102,17 @@ def corridor_lanes(recs, trees, spacing):
         count = sum(
             len(nodes) + len(empty[branch][rid]) for rid, nodes in frontiers.items()
         )
-        rows = max(
-            max(1, len(textwrap.wrap(lower[rid].nodes[nid]["label"], 24)))
-            for rid, members in histories.items()
-            for nid in members | {e["lower_node"] for e in empty[branch][rid]}
-        )
-        widths[branch] = spacing * rows * count + 8
+        if time_scaled:
+            # A duplication sits halfway between its two daughters. Leave
+            # nine points for its square and a daughter's stroked loss cross.
+            step = 18
+        else:
+            step = spacing * max(
+                max(1, len(textwrap.wrap(lower[rid].nodes[nid]["label"], 24)))
+                for rid, members in histories.items()
+                for nid in members | {e["lower_node"] for e in empty[branch][rid]}
+            )
+        widths[branch] = step * count + 8
         base = 0
         for rid in sorted(histories):
             indices = [ranks[rid][nid] for nid in frontiers[rid]]
@@ -97,15 +120,15 @@ def corridor_lanes(recs, trees, spacing):
                 first = bisect_left(indices, ranks[rid][nid])
                 last = bisect_right(indices, ends[rid][nid]) - 1
                 center = base + (first + last) / 2 - (count - 1) / 2
-                lanes[rid, branch, nid] = spacing * rows * center
+                lanes[rid, branch, nid] = step * center
             for index, event in enumerate(empty[branch][rid]):
                 center = base + len(indices) + index - (count - 1) / 2
-                lanes[rid, branch, event["id"], "empty"] = spacing * rows * center
+                lanes[rid, branch, event["id"], "empty"] = step * center
             base += len(indices) + len(empty[branch][rid])
     return lanes, widths
 
 
-def corridor_centers(tree, leaves, widths, spacing):
+def corridor_centers(tree, leaves, widths, spacing, *, time_scaled=False):
     """Pack subtree envelopes so neighboring corridors retain visible space."""
     rank = {nid: i for i, nid in enumerate(leaves)}
     ranges, heights, centers, offsets = {}, {}, {}, {}
@@ -113,8 +136,10 @@ def corridor_centers(tree, leaves, widths, spacing):
         children = tree.nodes[nid]["children"]
         if not children:
             ranges[nid] = (rank[nid], rank[nid], 1)
-            lines = max(1, len(textwrap.wrap(tree.nodes[nid]["label"], 24)))
-            heights[nid] = max(widths.get(nid, 12) + spacing, 2 * spacing * lines)
+            heights[nid] = widths.get(nid, 12) + spacing
+            if not time_scaled:
+                lines = max(1, len(textwrap.wrap(tree.nodes[nid]["label"], 24)))
+                heights[nid] = max(heights[nid], 2 * spacing * lines)
             centers[nid] = heights[nid] / 2
             continue
         children = sorted(children, key=lambda c: ranges[c][0])
@@ -123,12 +148,17 @@ def corridor_centers(tree, leaves, widths, spacing):
             max(ranges[c][1] for c in children),
             sum(ranges[c][2] for c in children),
         )
+        # In a dated tree put the incoming corridor between its two subtrees.
+        gap = spacing + widths[nid] if time_scaled else spacing
         cursor = 0.0
         for child in children:
             offsets[child] = cursor
-            cursor += heights[child] + spacing
-        cursor -= spacing
-        center = sum(offsets[c] + centers[c] for c in children) / len(children)
+            cursor += heights[child] + gap
+        cursor -= gap
+        if time_scaled:
+            center = offsets[children[1]] - gap / 2
+        else:
+            center = sum(offsets[c] + centers[c] for c in children) / len(children)
         half = widths.get(nid, 12) / 2 + spacing / 2
         low, high = min(0, center - half), max(cursor, center + half)
         for child in children:
@@ -136,6 +166,10 @@ def corridor_centers(tree, leaves, widths, spacing):
         centers[nid], heights[nid] = center - low, high - low
     if any(hi - lo + 1 != count for lo, hi, count in ranges.values()):
         # An explicit interleaved leaf order cannot be packed as planar subtrees.
+        if time_scaled:
+            raise ValueError(
+                "upper_scale requires a leaf order that keeps each clade together."
+            )
         # Preserve that order with conservative clearance rather than reorder it.
         step = max(widths.values(), default=12) + 2 * spacing
         y = {nid: (i + 0.5) * step for i, nid in enumerate(leaves)}
@@ -166,7 +200,8 @@ def speciation_forks(recs, xy, unit, lanes, widths, *, pitch=None):
     forks = {}
     for branch, events in groups.items():
         events.sort()
-        tracks = horizontal_tracks(xy[branch][0], len(events), pitch)
+        step = pitch[branch] if isinstance(pitch, dict) else pitch
+        tracks = horizontal_tracks(xy[branch][0], len(events), step)
         for (_, rid, eid), x in zip(events, tracks, strict=True):
             forks[rid, eid] = x
     return forks

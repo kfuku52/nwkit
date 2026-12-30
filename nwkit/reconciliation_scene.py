@@ -1,10 +1,10 @@
-"""Topological two-level geometry, independent of matplotlib and inference."""
+"""Two-level geometry, independent of matplotlib and inference."""
 
 from __future__ import annotations
 
 import math
 import textwrap
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass, field
 
 from nwkit.reconciliation_colors import GENE_COLORS
@@ -17,6 +17,11 @@ from nwkit.reconciliation_corridors import (
 )
 from nwkit.reconciliation_document import ReconciliationDocument
 from nwkit.reconciliation_labels import model_label, source_label, summary_label
+from nwkit.reconciliation_time import (
+    check_corridor_clearance,
+    check_loss_clearance,
+    scaled_upper_x,
+)
 from nwkit.reconciliation_view import default_view
 
 
@@ -77,7 +82,12 @@ def _signatures(tree):
 
 
 def _coordinates(
-    tree, width, weights=None, spacing=12, leaf_order=None, branch_widths=None
+    tree,
+    width,
+    spacing=12,
+    leaf_order=None,
+    branch_widths=None,
+    time_x=None,
 ):
     signatures = _signatures(tree)
     depth, leaves, stack = {}, [], [(tree.root, 1)]
@@ -90,18 +100,23 @@ def _coordinates(
         stack.extend((c, d + 1) for c in reversed(children))
     if leaf_order is not None:
         leaves = list(leaf_order)
-    y, current = {}, 0.0
-    for nid in leaves:
-        lines = max(1, len(textwrap.wrap(tree.nodes[nid]["label"], 24)))
-        weight = max(lines, (weights or {}).get(nid, 1))
-        y[nid] = current + spacing * weight
-        current += 2 * spacing * weight
-    for nid in reversed(tree.order):
-        children = tree.nodes[nid]["children"]
-        if children:
-            y[nid] = sum(y[c] for c in children) / len(children)
     if branch_widths is not None:
-        y, current = corridor_centers(tree, leaves, branch_widths, spacing)
+        y, current = corridor_centers(
+            tree, leaves, branch_widths, spacing, time_scaled=time_x is not None
+        )
+    else:
+        y, current = {}, 0.0
+        for nid in leaves:
+            lines = max(1, len(textwrap.wrap(tree.nodes[nid]["label"], 24)))
+            y[nid] = current + spacing * lines
+            current += 2 * spacing * lines
+        for nid in reversed(tree.order):
+            children = tree.nodes[nid]["children"]
+            if children:
+                y[nid] = sum(y[c] for c in children) / len(children)
+    if time_x is not None:
+        # The incoming root path has no duration in a crown-time layout.
+        return {nid: (time_x[nid], y[nid]) for nid in depth}, 0.0, current
     unit = (width - 160) / max(depth.values())
     xy = {nid: (30 + d * unit, y[nid]) for nid, d in depth.items()}
     if branch_widths is not None:
@@ -120,6 +135,38 @@ def _upper_paths(tree, xy, unit):
         else:
             result[nid] = [(x - unit, y), (x, y)]
     return result
+
+
+def _upper_primitives(scene, upper, xy, unit, widths, *, time_scaled):
+    for nid, points in _upper_paths(upper, xy, unit).items():
+        width = widths[nid]
+        scene.primitives.append(
+            Primitive(
+                "upper",
+                f"upper:{upper.id}:{nid}",
+                points,
+                color="#e1e8ee",
+                width=width,
+                owner=(upper.id, nid),
+                tree=upper.id,
+                outline_color="#a6b6c4",
+            )
+        )
+        node = upper.nodes[nid]
+        if not time_scaled and node["label"]:
+            x, y = xy[nid]
+            y -= max(9, width / 2 + 5)
+            scene.primitives.append(
+                Primitive(
+                    "text",
+                    f"upper-label:{nid}",
+                    [(x, y)],
+                    text=node["label"],
+                    color="#596b80",
+                    owner=(upper.id, nid),
+                    tree=upper.id,
+                )
+            )
 
 
 def _descendant_path(tree, start, end):
@@ -176,7 +223,7 @@ def _canonical_order(tree):
     return result
 
 
-def _event_geometry(rec, lower, upper, xy, unit, lanes, forks, pitch):
+def _event_geometry(rec, lower, upper, xy, unit, lanes, forks, pitches):
     by_node, by_branch = defaultdict(list), defaultdict(list)
     rank = {nid: index for index, nid in enumerate(_canonical_order(lower))}
     event_rank = {e["id"]: index for index, e in enumerate(rec["events"])}
@@ -193,6 +240,7 @@ def _event_geometry(rec, lower, upper, xy, unit, lanes, forks, pitch):
         )
     positions, branches = {}, {}
     for branch, events in by_branch.items():
+        pitch = pitches[branch] if isinstance(pitches, dict) else pitches
         events.sort(key=lambda e: (rank[e["lower_node"]], event_rank[e["id"]]))
         interior_end = min(
             (forks[rec["id"], e["id"]] for e in events if e["type"] == "speciation"),
@@ -231,7 +279,9 @@ def _event_geometry(rec, lower, upper, xy, unit, lanes, forks, pitch):
     return by_node, positions, branches
 
 
-def _lower_primitives(scene, rec, lower, upper, xy, unit, offset, lanes, forks, pitch):
+def _lower_primitives(
+    scene, rec, lower, upper, xy, unit, offset, lanes, forks, pitch, *, time_scaled
+):
     by_node, positions, branches = _event_geometry(
         rec, lower, upper, xy, unit, lanes, forks, pitch
     )
@@ -322,13 +372,17 @@ def _lower_primitives(scene, rec, lower, upper, xy, unit, offset, lanes, forks, 
                     tree=lower.id,
                 )
             )
-        if not lower.nodes[nid]["children"] and lower.nodes[nid]["label"]:
-            point = positions[events[-1]["id"]]
+        if (
+            not time_scaled
+            and not lower.nodes[nid]["children"]
+            and lower.nodes[nid]["label"]
+        ):
+            x, y = positions[events[-1]["id"]]
             scene.primitives.append(
                 Primitive(
                     "text",
                     f"lower-label:{rec['id']}:{nid}",
-                    [(point[0] + 5, point[1])],
+                    [(x + 5, y)],
                     text=lower.nodes[nid]["label"],
                     color=color,
                     owner=(rec["id"], nid),
@@ -411,15 +465,25 @@ def _display_selection(scene, document):
 
 
 def build_scene(
-    document: ReconciliationDocument, *, width=720.0, font_size=8, view=None
+    document: ReconciliationDocument,
+    *,
+    width=720.0,
+    font_size=8,
+    view=None,
+    upper_scale: float | None = None,
 ) -> Scene:
+    """Lay out a history. With upper_scale (points per upper time unit),
+    return geometry and metadata for a caller that draws its own labels.
+    """
     if not math.isfinite(width) or width < 360:
         raise ValueError("Document width must be at least 5 inches.")
     if not math.isfinite(font_size) or not 0 < font_size <= 72:
         raise ValueError("Font size must be positive and at most 72 points.")
     if view is None:
         view = default_view(document)
-    spacing = max(12, font_size * 1.5)
+    time_scaled = upper_scale is not None
+    time_x = scaled_upper_x(document, view, upper_scale) if time_scaled else None
+    spacing = 12 if time_scaled else max(12, font_size * 1.5)
     recs = document.record["reconciliations"]
     upper_ids = {r["upper_tree"] for r in recs}
     lower_ids = {r["lower_tree"] for r in recs}
@@ -448,55 +512,40 @@ def build_scene(
             "Expectation maps require a separate view; N2 renders histories, not expectation values as events."
         )
     upper = document.trees[next(iter(upper_ids))]
-    occupancy: Counter = Counter()
-    for rec in recs:
-        lower = document.trees[rec["lower_tree"]]
-        for event in rec["events"]:
-            if event["type"] == "leaf":
-                label = lower.nodes[event["lower_node"]]["label"]
-                occupancy[event["upper_node"]] += max(1, len(textwrap.wrap(label, 24)))
-    lanes, widths = corridor_lanes(recs, document.trees, spacing)
+    lanes, widths = corridor_lanes(
+        recs, document.trees, spacing, time_scaled=time_scaled
+    )
     corridor_width = max(spacing + 8, max(widths.values(), default=0))
     for nid in upper.nodes:
         widths[nid] = corridor_width
     xy, unit, height = _coordinates(
         upper,
         width,
-        {nid: max(1, count) for nid, count in occupancy.items()},
-        spacing,
+        spacing=spacing,
         leaf_order=(view or {}).get("leaf_order", {}).get(upper.id),
         branch_widths=widths,
+        time_x=time_x,
     )
+    branch_spans = None
+    if time_x is not None:
+        check_corridor_clearance(upper, xy, corridor_width)
+        width = max(width, max(time_x.values()) + 130)
+        # Only gene edges need track spacing. A gene root fixed at a species
+        # split has no incoming track, even if the species has a parent.
+        rec = recs[0]
+        lower = document.trees[rec["lower_tree"]]
+        routed = {
+            e["upper_node"] for e in rec["events"] if e["lower_node"] in lower.parents
+        }
+        branch_spans = {
+            n: time_x[n] - time_x[p] for n, p in upper.parents.items() if n in routed
+        }
     scene = Scene(width, height)
-    pitch = corridor_pitch(recs, unit, lanes, widths, spacing)
+    pitch = corridor_pitch(
+        recs, unit, lanes, widths, spacing, branch_spans=branch_spans
+    )
     forks = speciation_forks(recs, xy, unit, lanes, widths, pitch=pitch)
-    for nid, points in _upper_paths(upper, xy, unit).items():
-        scene.primitives.append(
-            Primitive(
-                "upper",
-                f"upper:{upper.id}:{nid}",
-                points,
-                color="#e1e8ee",
-                width=max(12, widths.get(nid, 12)),
-                owner=(upper.id, nid),
-                tree=upper.id,
-                outline_color="#a6b6c4",
-            )
-        )
-        node = upper.nodes[nid]
-        x, y = xy[nid]
-        if node["label"]:
-            scene.primitives.append(
-                Primitive(
-                    "text",
-                    f"upper-label:{nid}",
-                    [(x, y - max(9, widths.get(nid, 12) / 2 + 5))],
-                    text=node["label"],
-                    color="#596b80",
-                    owner=(upper.id, nid),
-                    tree=upper.id,
-                )
-            )
+    _upper_primitives(scene, upper, xy, unit, widths, time_scaled=time_scaled)
     for index, rec in enumerate(sorted(recs, key=lambda r: r["id"])):
         _lower_primitives(
             scene,
@@ -509,6 +558,7 @@ def build_scene(
             lanes,
             forks,
             pitch,
+            time_scaled=time_scaled,
         )
         scene.notices.append(model_label(rec))
         if (
@@ -529,12 +579,24 @@ def build_scene(
     }
     scene.height = (max(ys) - low + 35) if ys else height
     scene.notices.append(source_label(document.record))
-    scene.notices.append(
-        "Retained branch units (not used as layout time): "
-        + ", ".join(
-            f"{t.id}={t.record['branch_length_unit']}" for t in document.trees.values()
+    if time_x is not None:
+        check_loss_clearance(scene, recs[0], time_x)
+        time_unit = upper.record["branch_length_unit"]
+        scene.caption = (
+            f"Species time ({time_unit}). Gene event positions are schematic."
         )
-    )
+        scene.notices.append(
+            f"Upper tree {upper.id} uses {upper_scale} points per {time_unit}. "
+            "Event positions within branches do not imply gene dates."
+        )
+    else:
+        scene.notices.append(
+            "Retained branch units (not used as layout time): "
+            + ", ".join(
+                f"{t.id}={t.record['branch_length_unit']}"
+                for t in document.trees.values()
+            )
+        )
     return _display_selection(scene, document)
 
 
