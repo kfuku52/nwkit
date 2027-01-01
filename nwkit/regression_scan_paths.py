@@ -465,7 +465,7 @@ def _paths(rows, children, observed, foreground):
     return groups, sorted(used)
 
 
-def path_designs(forest, edges, frame, responses):
+def validated_paths(forest, edges, frame, responses):
     """Share one validated path design across the exact traits of each family."""
     rows = _full_contrasts(frame, responses)
     index = forest.index
@@ -510,5 +510,12 @@ def path_designs(forest, edges, frame, responses):
         groups, used = _paths(nodes, children, observed, foreground)
         for trait in responses:
             if trait in by_trait:
-                values = {g: by_trait[trait][g]["standardized_contrast"] for g in used}
-                yield tree_id, trait, groups, values
+                yield tree_id, trait, groups, used, by_trait[trait]
+
+
+def path_designs(forest, edges, frame, responses):
+    for tree_id, trait, groups, used, records in validated_paths(
+        forest, edges, frame, responses
+    ):
+        values = {g: records[g]["standardized_contrast"] for g in used}
+        yield tree_id, trait, groups, values

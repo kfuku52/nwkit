@@ -153,6 +153,16 @@ def _aligned(forest, data, responses, foreground, covariates, strata, *, reconci
     return labels, groups, y, x
 
 
+def _planned_count(requested, count):
+    planned = (
+        count if requested is None else _integer(requested, "planned_responses", count)
+    )
+    # M and M+1 must both be exactly representable for the harmonic sum.
+    if planned > 2**53 - 1:
+        raise ValueError("planned_responses must be at most 2^53 - 1.")
+    return planned
+
+
 def _adjusted(p, planned, pool_size=None):
     """BH and BY over the planned family, including any omitted P=1 entries."""
     # Keep integer ranks until the last division. Multiplying .05 by 3
@@ -442,6 +452,7 @@ def _validate_mode(
     copy_aggregation,
     copy_conditioning=None,
     strata=None,
+    copy_targets=None,
 ):
     if evolution_model != "brownian" or mode not in (
         "clade-effect",
@@ -451,10 +462,24 @@ def _validate_mode(
         raise ValueError(
             "Expected brownian evolution and mode clade-effect, branch-change or reconciled."
         )
-    if null_model not in ("conditional-ctmc", "parametric-bootstrap", "pic-sign"):
+    if null_model not in (
+        "conditional-ctmc",
+        "parametric-bootstrap",
+        "pic-sign",
+        "copy-match",
+    ):
         raise ValueError(
-            "Expected null_model conditional-ctmc, parametric-bootstrap or pic-sign."
+            "Expected null_model conditional-ctmc, parametric-bootstrap, pic-sign or copy-match."
         )
+    if null_model == "copy-match":
+        if mode != "reconciled" or copy_targets is None:
+            raise ValueError("copy-match requires mode reconciled and --copy-targets.")
+        if any(x is not None for x in (strata, copy_conditioning, copy_aggregation)):
+            raise ValueError(
+                "copy-match fixes the clades and copies. Omit strata, copy_conditioning and copy_aggregation."
+            )
+    elif copy_targets is not None:
+        raise ValueError("copy_targets (--copy-targets) requires copy-match.")
     if null_model == "pic-sign":
         if mode != "reconciled":
             raise ValueError("pic-sign requires mode reconciled.")
@@ -502,7 +527,9 @@ def _validate_mode(
         if covariates is not None:
             raise ValueError("Reconciled mode does not accept covariates.")
         if null_model == "parametric-bootstrap":
-            raise ValueError("Reconciled mode requires conditional-ctmc or pic-sign.")
+            raise ValueError(
+                "Reconciled mode requires conditional-ctmc or pic-sign or copy-match."
+            )
     elif response_contrasts is not None:
         raise ValueError(
             "response_contrasts (--response-contrasts) requires mode reconciled."
@@ -532,6 +559,7 @@ def regress_scan(
     response_contrasts: pd.DataFrame | None = None,
     copy_aggregation: str | None = None,
     copy_conditioning: str | None = None,
+    copy_targets: pd.DataFrame | None = None,
 ) -> RegressionScanResult:
     """Test global directional association over unknown foreground subsets.
 
@@ -543,7 +571,12 @@ def regress_scan(
     duplication paths, using "directional" (default) or "adaptive" support.
     It enumerates all sign patterns within the replicates + 1 budget and
     otherwise pairs each sampled pattern with its global negative.
-    In either case responses selects traits and each tree_id/trait is tested
+    For null_model="copy-match", provide all internal PICs and a copy_targets
+    table of post-duplication terminals chosen independently of the tested
+    contrasts. With a priority column, the largest value wins per clade. An analytic
+    test compares their signed differences from immediate sisters across
+    the fixed clades. It ignores replicates and seed.
+    In reconciled mode responses selects traits and each tree_id/trait is tested
     separately. Binary strata only condition CTMC draws in reconciled mode.
     Only reconciled mode accepts copy_aggregation.
     The CTMC default "extreme" and the optional "mean" give one signed PIC score.
@@ -573,6 +606,7 @@ def regress_scan(
         copy_aggregation,
         copy_conditioning,
         strata,
+        copy_targets,
     )
     if strata is not None and null_model != "conditional-ctmc":
         raise ValueError(
@@ -615,6 +649,40 @@ def regress_scan(
             raise ValueError(
                 f"partial_conjunction exceeds the foreground clade count ({len(edges)})."
             )
+    if null_model == "copy-match":
+        from nwkit.regression_scan_match import match_tables
+
+        if (
+            not isinstance(support_sizes, str)
+            or support_sizes != "auto"
+            or _integer(min_support, "min_support", 1) != 2
+        ):
+            raise ValueError(
+                "copy-match requires default support_sizes and min_support."
+            )
+        summary, components, clades = match_tables(
+            forest, edges, response_contrasts, responses, copy_targets
+        )
+        planned = _planned_count(planned_responses, len(summary))
+        p = summary.p_global.to_numpy()
+        bh, by, cutoff = _catalog(p, planned, alpha, adjustment, None)
+        summary = summary.assign(
+            foreground=foreground,
+            mode=mode,
+            evolution_model=evolution_model,
+            null_model=null_model,
+            num_tips=len(labels),
+            num_positive_tips=int(labels.sum()),
+            num_clades=len(edges),
+            planned_responses=planned,
+            alpha=alpha,
+            adjustment=adjustment,
+            p_bh=bh,
+            p_by=by,
+            catalog_cutoff=cutoff,
+            catalog_reject=p <= cutoff,
+        )
+        return RegressionScanResult(summary, components, clades)
     sizes = _sizes(support_sizes, min_support, len(edges))
     validate_workspace(
         replicates,
@@ -645,14 +713,7 @@ def regress_scan(
         )
     if pairs is not None:
         responses = tuple(pair.trait for pair in pairs)
-    planned = (
-        len(responses)
-        if planned_responses is None
-        else _integer(planned_responses, "planned_responses", len(responses))
-    )
-    # M and M+1 must both be exactly representable for the harmonic sum.
-    if planned > 2**53 - 1:
-        raise ValueError("planned_responses must be at most 2^53 - 1.")
+    planned = _planned_count(planned_responses, len(responses))
     metadata = dict(
         foreground=foreground,
         covariates=",".join(covariates),

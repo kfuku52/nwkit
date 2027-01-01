@@ -48,7 +48,18 @@ def register_regression_scan(subparsers, audit, table_output, strtobool, finite_
         help=(
             "Reconciled mode requires direct NWKIT contrasts with tree_id, exact traits "
             "and original Brownian lengths. Supply complete eligible speciations for "
-            "conditional-ctmc or all internal PICs (--event-type all --eligible-only no) for pic-sign."
+            "conditional-ctmc or all internal PICs (--event-type all --eligible-only no) for pic-sign or copy-match."
+        ),
+    )
+    parser.add_argument(
+        "--copy-targets",
+        "--copy_targets",
+        metavar="PATH",
+        default=SUPPRESS,
+        help=(
+            "Required only for reconciled copy-match. TSV of independently chosen "
+            "tree_id, trait, branch_clade_id, terminal_gene_clade_id. Optional priority ranks candidates (largest wins). One post-duplication "
+            "terminal per targeted clade, at least two clades. Use default support settings."
         ),
     )
     parser.add_argument("--foreground", required=True, help="One binary 0/1 column.")
@@ -72,7 +83,7 @@ def register_regression_scan(subparsers, audit, table_output, strtobool, finite_
         "--mode",
         choices=("clade-effect", "branch-change", "reconciled"),
         default="clade-effect",
-        help="Joint foreground effects (default), reconstructed stem increments or reconciled contrasts (conditional-ctmc or pic-sign, no covariates).",
+        help="Joint foreground effects (default), reconstructed stem increments or reconciled contrasts (conditional-ctmc, pic-sign or copy-match, no covariates).",
     )
     parser.add_argument(
         "--copy-aggregation",
@@ -99,12 +110,14 @@ def register_regression_scan(subparsers, audit, table_output, strtobool, finite_
     parser.add_argument(
         "--null-model",
         "--null_model",
-        choices=("conditional-ctmc", "parametric-bootstrap", "pic-sign"),
+        choices=("conditional-ctmc", "parametric-bootstrap", "pic-sign", "copy-match"),
         default="conditional-ctmc",
         help=(
             "Resample labels conditional on tip and clade counts (default), simulate "
             "Gaussian traits or randomize PIC signs on post-speciation duplication paths "
-            "(pic-sign, reconciled only, fixed labels, no strata or copy conditioning)."
+            "(pic-sign, reconciled only, fixed labels, no strata or copy conditioning). "
+            "Analytic copy-match compares fixed sister differences across clades "
+            "under independent centered Gaussian nulls. Ignores seed and replicates."
         ),
     )
     parser.add_argument(
@@ -208,6 +221,7 @@ def regression_scan_main(args):
     paths = [path for path in files.values() if path not in (None, "-")]
     validate_output_targets(paths)
     copy_conditioning = getattr(args, "copy_conditioning", None)
+    targets = getattr(args, "copy_targets", None)
     _validate_mode(
         args.mode,
         args.evolution_model,
@@ -217,6 +231,7 @@ def regression_scan_main(args):
         args.copy_aggregation,
         copy_conditioning,
         args.strata,
+        targets,
     )
     tree = read_tree(
         args.tree, args.format, args.quoted_node_names, rooted=args.input_rooted
@@ -232,6 +247,9 @@ def regression_scan_main(args):
         mode=args.mode,
         copy_aggregation=args.copy_aggregation,
         copy_conditioning=copy_conditioning,
+        copy_targets=_read_tsv(targets, "--copy-targets")
+        if targets is not None
+        else None,
         null_model=args.null_model,
         evolution_model=args.evolution_model,
         support_sizes=args.support_sizes,

@@ -976,7 +976,8 @@ events and optional binary strata.
 Keep one header, nonempty `tree_id` values, canonical orientations and
 all original columns. `--responses` lists trait names. The three outputs
 carry `tree_id` and `response`. A joint catalog covers all family and
-trait pairs. Summary rows add `num_covered_clades`. Clade rows give the
+trait pairs. For the resampling methods, summary rows add
+`num_covered_clades`. Clade rows give the
 parent `species_event_id`, coverage and candidate count. Regression estimates
 and degrees of freedom are empty.
 
@@ -998,7 +999,17 @@ corresponding negative fields. Terminal IDs follow the contributing
 anchor IDs in order. Terminal taxa are JSON arrays of sorted gene-label
 arrays, one group per ID, or `[]` for zero support.
 
-Only reconciled scans accept
+The [fixed-target test](REGRESSION_SCAN.md#independently-targeted-copies)
+uses `--null-model copy-match` with the same full PIC export. Provide
+`--copy-targets` with `tree_id`, `trait`, `branch_clade_id`,
+`terminal_gene_clade_id` and optionally `priority`. List at least two
+maximal foreground clades per pair. Specify one post-duplication terminal
+per clade or supply independent priorities (largest wins). The analytic
+summary reports `num_targets`, `direction`, `match_ratio` and catalog
+P-values. Each pair has one component and one row per targeted clade
+with the chosen ID, sister contrast, scale and score.
+
+Only reconciled resampling scans accept
 [`--copy-aggregation`](REGRESSION_SCAN.md#choosing-a-copy-aggregation).
 The CTMC default `extreme` retains the original columns, signed `score`, tie flag
 and paired winning gene and lineage IDs. `mean`, `directional` and `adaptive`

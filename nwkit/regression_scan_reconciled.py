@@ -154,7 +154,7 @@ def _full_contrasts(frame, responses):
     keys = ["tree_id", "trait"]
     if len(anchors[keys].drop_duplicates()) != len(rows[keys].drop_duplicates()):
         raise ValueError(
-            "pic-sign requires at least one eligible complete speciation anchor per tree_id and trait."
+            "Full PIC scans require at least one eligible complete speciation anchor per tree_id and trait."
         )
     _validate_anchors(anchors, responses)
     return rows

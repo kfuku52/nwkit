@@ -364,7 +364,9 @@ for `--response-contrasts`. The default `conditional-ctmc` workflow below
 resamples species labels, optionally with binary `--strata`. The opt-in
 [post-speciation duplication scan](#post-speciation-duplication-scan)
 uses a different contrast export and randomizes PIC signs at fixed labels.
-Neither workflow accepts covariates, parametric bootstrap or partial conjunction.
+For a fixed external ranking of daughter copies, see
+[independently targeted copies](#independently-targeted-copies).
+Reconciled workflows exclude covariates, parametric bootstrap and partial conjunction.
 
 #### Run the complete workflow
 
@@ -757,6 +759,103 @@ terminal or clade inference. Testing additional nulls, aggregations,
 foregrounds or unrelated methods and reporting the most favorable result
 requires separate multiplicity planning.
 
+### Independently targeted copies
+
+Use `--mode reconciled --null-model copy-match` when separate data can
+specify **which clades and which copies** to compare before examining
+the test contrasts. This is a fixed test of relative deviations between
+sisters after duplication. It can be used with as few as two maximal
+foreground clades. For a search using the response itself, see
+[the PIC sign scan](#post-speciation-duplication-scan).
+
+Supply the same full, unrounded PIC table as for `pic-sign`. Add a
+`--copy-targets` TSV with exactly these columns, optionally including
+`priority`. In Python pass the same table as the `copy_targets` DataFrame,
+with string identifiers. Keep leading zeros and literal labels.
+
+| Column | Meaning |
+|---|---|
+| `tree_id`, `trait` | Match each family and response in the selected contrast table. |
+| `branch_clade_id` | Stable clade ID of a maximal foreground species clade. Use at least two distinct clades per pair. |
+| `terminal_gene_clade_id` | Stable gene clade ID reached through one or more retained duplications after the speciation anchor. |
+| `priority` (optional) | Finite external score. Largest wins within a clade, with ties broken by smallest terminal ID. Without this column provide exactly one terminal per targeted clade. |
+
+For instance, use a separate experiment to rank daughters by log expression
+in digestive tissue minus log expression in photosynthetic tissue. Fix the
+ranking rule, inclusion criteria and clades before testing. Derive the
+species IDs from the species tree and map candidate genes to the terminal
+`numerator_clade_id` or `denominator_clade_id` at a retained duplication
+in the gene table. The [retention rules](#trace-a-retained-path) apply.
+A terminal may represent several genes. Supply its priority once.
+Every listed candidate must be valid, including candidates that lose.
+Omitting a clade excludes it from this test. Testing multiple rankings
+or target sets and keeping the lowest P-value needs additional correction.
+
+```sh
+python -m nwkit regress-scan --mode reconciled --null-model copy-match \
+  --tree species.nwk --data labels.tsv --foreground fg --responses y \
+  --response-contrasts all.tsv --copy-targets targets.tsv \
+  --outfile summary.tsv --components-out components.tsv --clades-out clades.tsv
+```
+
+Use the default support settings. Omit copy aggregation, copy conditioning,
+strata, covariates and partial conjunction options. This analytic method
+ignores the simulation seed and replicate count.
+
+#### Statistic and null hypothesis
+
+For each chosen terminal take the raw PIC at its **immediate parent
+duplication**, oriented toward the terminal. Divide by the square root
+of the speciation anchor's contrast variance to get $X_i$. The anchor
+provides a common reference within a lineage. Its observed contrast does
+not enter the score. A high score may reflect a decrease in the other
+daughter. Read the magnitudes as well as the test result. Even very small
+deviations can match, whereas unequal large deviations can fail.
+
+The null allows **at most one arbitrary clade**. Conditional on the
+design and external selection, the other scores must be independent
+centered normals of arbitrary scales and independent of the arbitrary
+clade. Independent mixtures of centered normals also satisfy the bound.
+Independence of the selector under this null is a scientific assumption
+that NWKIT cannot verify. Even disjoint samples may share gene-specific
+bias, correlated biology or batch effects. Reusing the response to choose
+copies, rounding, shared errors or an incorrect reconciliation can invalidate
+the test.
+
+All $k$ scores must have the same strict sign. Otherwise the ratio is
+reported as zero and $P=1$. For matching signs set
+$r=\min_i |X_i|/\max_i |X_i|$. Condition on the arbitrary clade's score
+$x$ (choose any fixed clade if all are null). To attain a ratio of at
+least $r$, every other score must have the sign of $x$ and magnitude in
+$[r|x|, |x|/r]$. Thus no extra choice of direction remains. For a null
+score of standard deviation $\sigma$, the probability of this interval
+is $\Phi(h)-\Phi(qh)$ with $q=r^2$ and $h=|x|/(r\sigma)$.
+Maximizing over the unknown scale by setting the derivative to zero gives
+$h_* = \sqrt{-2\log(q)/(1-q^2)}$. Independence bounds the tail by
+
+$$
+P = [\Phi(h_*)-\Phi(qh_*)]^{k-1}.
+$$
+
+The bound is nonincreasing in $r$ because the intervals shrink.
+For numeric safety the reported P-value has a floor of $10^{-12}$.
+Ratios within $10^{-12}$ of one return $P=1$ as a conservative tie guard.
+This does not correct for generally discretized inputs. A rejection gives
+evidence against the stated null. It cannot establish a shared function,
+identify the changing daughter, or count independent gains.
+
+#### Fixed-test outputs
+
+The summary gives `num_targets`, `direction` (positive, negative or none),
+`match_ratio` and the analytic bound `p_global`. The standard planned
+catalog and BH/BY columns apply across family and trait pairs.
+There is one component per pair with `k`, `direction`, `statistic` (the
+ratio) and `calibrated_p` (the bound). The clade table has one row per
+targeted clade with species, anchor, duplication and chosen terminal IDs,
+a JSON array of terminal gene names, `num_candidates`, winning `priority`
+(empty when omitted), `oriented_raw_contrast`, `scale` and `score`.
+These rows carry no individual error control.
+
 ### Conditional CTMC
 
 The default `--null-model conditional-ctmc` holds the tree, continuous
@@ -819,6 +918,10 @@ Trait-dependent choice of foreground, measurement error, heteroscedasticity,
 non-Brownian evolution or uncertain topology can invalidate the interpretation.
 
 ## From scores to a catalog decision
+
+The following rank calibration applies to resampling methods. For
+`copy-match`, use the [analytic bound](#statistic-and-null-hypothesis)
+directly in the catalog adjustment.
 
 1. Let $N$ be the actual pool size including the observation $b=0$.
    For `pic-sign` use the exact or paired panel above. Otherwise $N=B+1$
@@ -899,6 +1002,9 @@ and the catalog adjustment in mind.
 
 ## Read the results
 
+See [fixed-test outputs](#fixed-test-outputs) for the separate
+`copy-match` schema. The tables below describe resampling methods.
+
 | Destination | Columns and interpretation |
 |---|---|
 | `-o/--outfile`, default stdout | One row per `response` in input request order. `foreground`, `covariates`, `strata`, `mode`, `evolution_model`, `null_model`, `num_tips`, `num_positive_tips`, `num_clades` and `support_sizes` describe the design. |
@@ -975,7 +1081,7 @@ strictly positive support for that direction before aggregation. The
   and `[]` for grouped taxa.
 
 Tables use UTF-8 TSV with headers. Other reported taxa are sorted and CSV-quoted
-within their cell. Only one of `--tree`, `--data` and
+within their cell. Only one of `--tree`, `--data`, `--copy-targets` and
 `--response-contrasts` can own stdin (`-`).
 Both auxiliary outputs require file paths. Files, inputs and the optional
 `--audit` JSONL log must resolve to distinct destinations. The three result

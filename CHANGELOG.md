@@ -4,6 +4,12 @@ All notable changes made after the `v0.21.1` tagged release are tracked here.
 
 ## [Unreleased]
 
+## [0.50.28] - 2027-01-01
+
+- Add the [`copy-match` test](docs/guides/REGRESSION_SCAN.md#independently-targeted-copies)
+  to `regress-scan`. Use `--copy-targets` to specify fixed, independently
+  prioritized copies in at least two foreground clades.
+
 ## [0.50.27] - 2026-12-30
 
 - Add the optional `upper_scale` parameter to `build_scene` in Python.
